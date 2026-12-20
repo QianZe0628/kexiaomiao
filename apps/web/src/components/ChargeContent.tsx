@@ -44,13 +44,14 @@ export function ChargeAnnouncements({ config }: { config: unknown }) {
     items.push({ title: noticeTitle, image: '', link: '' })
   }
   const [page, setPage] = useState(1)
-  const [offset, setOffset] = useState(0)
   const [moving, setMoving] = useState(false)
   const [touching, setTouching] = useState(false)
   const [open, setOpen] = useState<Announcement | null>(null)
   const [paused, setPaused] = useState(false)
   const viewportRef = useRef<HTMLDivElement>(null)
-  const touchStart = useRef<{ x: number; y: number; time: number; horizontal: boolean } | null>(null)
+  const trackRef = useRef<HTMLDivElement>(null)
+  const dragFrame = useRef(0)
+  const touchStart = useRef<{ x: number; y: number; time: number; horizontal: boolean; base: number } | null>(null)
   const lastSwipeAt = useRef(0)
   const count = items.length
   const loop = count > 1
@@ -70,16 +71,20 @@ export function ChargeAnnouncements({ config }: { config: unknown }) {
       setMoving(true)
       setPage(next)
     }
-    setOffset(0)
   }, [count])
 
   useLayoutEffect(() => {
     touchStart.current = null
     setTouching(false)
     setMoving(false)
-    setOffset(0)
     setPage((current) => Math.max(1, Math.min(count, current)))
   }, [count])
+
+  useLayoutEffect(() => {
+    if (!touchStart.current) trackRef.current?.style.removeProperty('--cc-drag-x')
+  }, [count, moving, page, touching])
+
+  useEffect(() => () => window.cancelAnimationFrame(dragFrame.current), [])
 
   useEffect(() => {
     if (!moving) return
@@ -97,25 +102,29 @@ export function ChargeAnnouncements({ config }: { config: unknown }) {
   function updateTouch(event: TouchEvent<HTMLDivElement>) {
     const start = touchStart.current
     const finger = event.touches[0]
-    if (!start || !finger || !viewportRef.current) return
+    const track = trackRef.current
+    if (!start || !finger || !viewportRef.current || !track) return
     const dx = finger.clientX - start.x
     const dy = finger.clientY - start.y
     if (!start.horizontal && Math.abs(dx) < Math.abs(dy) + 5) return
     start.horizontal = true
     const width = viewportRef.current.clientWidth
-    setOffset(Math.max(-width, Math.min(width, dx)))
+    const offset = Math.max(-width, Math.min(width, start.base + dx))
+    window.cancelAnimationFrame(dragFrame.current)
+    dragFrame.current = window.requestAnimationFrame(() => track.style.setProperty('--cc-drag-x', `${offset}px`))
   }
 
   function finishTouch(event?: TouchEvent<HTMLDivElement>) {
     const start = touchStart.current
     const finger = event?.changedTouches[0]
+    window.cancelAnimationFrame(dragFrame.current)
     touchStart.current = null
     setTouching(false)
     if (!start) return
     const dx = finger ? finger.clientX - start.x : 0
     const dy = finger ? finger.clientY - start.y : 0
     const horizontal = start.horizontal || Math.abs(dx) > Math.abs(dy) + 5
-    if (!horizontal) return
+    if (!horizontal && start.base === 0) return
     lastSwipeAt.current = Date.now()
     const travel = Math.abs(dx)
     const fastFlick = travel >= 28 && travel / Math.max(1, Date.now() - start.time) > .38
@@ -141,8 +150,16 @@ export function ChargeAnnouncements({ config }: { config: unknown }) {
         className="cc-announcement-viewport"
         onTouchStart={(event) => {
           const finger = event.touches[0]
-          if (!loop || moving || event.touches.length !== 1 || !finger) return
-          touchStart.current = { x: finger.clientX, y: finger.clientY, time: Date.now(), horizontal: false }
+          const track = trackRef.current
+          if (!loop || !track || page === 0 || page === count + 1 || event.touches.length !== 1 || !finger) return
+          let base = 0
+          if (moving) {
+            const transform = window.getComputedStyle(track).transform
+            base = new DOMMatrixReadOnly(transform).m41 + page * track.clientWidth
+            track.style.setProperty('--cc-drag-x', `${base}px`)
+            setMoving(false)
+          }
+          touchStart.current = { x: finger.clientX, y: finger.clientY, time: Date.now(), horizontal: false, base }
           setTouching(true)
         }}
         onTouchMove={updateTouch}
@@ -150,9 +167,10 @@ export function ChargeAnnouncements({ config }: { config: unknown }) {
         onTouchCancel={() => finishTouch()}
       >
         <div
+          ref={trackRef}
           className="cc-announcement-track"
           style={{
-            transform: `translate3d(calc(${loop ? -100 * page : 0}% + ${offset}px), 0, 0)`,
+            transform: `translate3d(calc(${loop ? -100 * page : 0}% + var(--cc-drag-x, 0px)), 0, 0)`,
             transitionDuration: moving ? `${duration}ms` : '0ms'
           }}
           onTransitionEnd={(event) => {
