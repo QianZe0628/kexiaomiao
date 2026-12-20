@@ -106,7 +106,7 @@ b, strong { font-weight: 650; }
   background-color: var(--ik-cover-dark);
   color: var(--ik-cover-light);
 }
-.cc-announcement.is-pictured::after {
+.cc-announcement.is-pictured:has(.cc-announcement-caption)::after {
   content: "";
   position: absolute;
   inset: 0;
