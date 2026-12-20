@@ -195,7 +195,7 @@ export function Modal({
         <div className="dialog-top">
           {page ? (
             <AppGlassButton variant="icon" aria-label="返回" onClick={() => closeRef.current()}>
-              <Icon name="back" />
+              <Icon name="left" />
             </AppGlassButton>
           ) : null}
           <h2 id={titleId}>{title}</h2>
