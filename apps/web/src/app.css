@@ -6571,7 +6571,24 @@ b, strong { font-weight: 650; }
 
 /* 列表卡片离屏渲染裁剪，降低长列表滚动开销 */
 .mentor-card,
-.hk-card {
+.hk-res-card,
+.hk-ai-card {
   content-visibility: auto;
   contain-intrinsic-size: 1px 140px;
+}
+
+/* 校园页立体地图暗夜电影晕影过渡（与悬浮微晶玻璃无缝衔接） */
+[data-theme="dark"] .campus-glass-map-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 9, 15, 0.52) 0%,
+    rgba(6, 9, 15, 0.04) 24%,
+    rgba(6, 9, 15, 0.22) 58%,
+    rgba(5, 8, 13, 0.78) 100%
+  );
 }
