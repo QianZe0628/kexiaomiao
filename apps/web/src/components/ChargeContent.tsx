@@ -24,7 +24,7 @@ function httpsUrl(value: unknown, image = false): string {
   }
 }
 
-type Announcement = { title: string; image: string; link: string }
+type Announcement = { title: string; image: string; link: string; label: "公告" | "广告" }
 
 export function ChargeAnnouncements({ config, toast }: { config: unknown; toast: (message: string) => void }) {
   const settings = record(config)
@@ -38,12 +38,12 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
       const title = text(item.title)
       const image = httpsUrl(item.image, true)
       if (title || image) {
-        items.push({ title, image, link: httpsUrl(item.link) })
+        items.push({ title, image, link: httpsUrl(item.link), label: item.label === 'ad' ? '广告' : '公告' })
       }
     }
   }
   if (noticeTitle && !items.some((item) => item.title === noticeTitle)) {
-    items.push({ title: noticeTitle, image: '', link: '' })
+    items.push({ title: noticeTitle, image: '', link: '', label: '公告' })
   }
   const [selected, setSelected] = useState(0)
   const [open, setOpen] = useState<Announcement | null>(null)
@@ -170,9 +170,10 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
   const cardContent = (item: Announcement) => (
     <>
       {item.image ? <img className="cc-announcement-cover" src={item.image} alt="" draggable={false} /> : null}
+      {item.image ? <span className="cc-announcement-cover-label">{item.label}</span> : null}
       {!item.image || item.title ? (
         <span className="cc-announcement-caption">
-          {!item.image ? <span className="cc-announcement-label">公告</span> : null}
+          {!item.image ? <span className="cc-announcement-label">{item.label}</span> : null}
           {item.title ? <strong>{item.title}</strong> : null}
           {!item.image && (
             item.link ? <span className="cc-announcement-more" aria-hidden="true">›</span> :
@@ -199,7 +200,7 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
             return (
               <a key={key} className={className} aria-hidden={!exposed} tabIndex={tabIndex}
                 href={item.link} target="_blank" rel="noopener noreferrer" draggable={false}
-                aria-label={item.title ? undefined : '打开封面链接'}
+                aria-label={item.title ? undefined : `打开${item.label}链接`}
                 onClick={(event) => {
                   if (!window.haust?.openExternal) return
                   event.preventDefault()
@@ -213,7 +214,7 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
           }
           return (
             <button key={key} className={className} type="button"
-              aria-hidden={!exposed} tabIndex={tabIndex} aria-label={item.title ? undefined : '查看公告配图'}
+              aria-hidden={!exposed} tabIndex={tabIndex} aria-label={item.title ? undefined : `查看${item.label}配图`}
               onClick={() => setOpen(item)}>
               {cardContent(item)}
             </button>
@@ -228,7 +229,7 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
         </div>
       ) : null}
       {open ? (
-        <Modal title="充电公告" onClose={() => setOpen(null)}>
+        <Modal title={open.label} onClose={() => setOpen(null)}>
           {open.image ? <img className="cc-content-image" src={open.image} alt="公告配图" /> : null}
           {open.title ? <p className="bodycopy cc-content-text">{open.title}</p> : null}
         </Modal>
