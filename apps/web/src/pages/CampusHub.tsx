@@ -34,6 +34,8 @@ export type CampusHubProps = {
   onOpenCard: () => void
   onOpenGuide: () => void
   onOpenMentors: () => void
+  onOpenChaoxing?: () => void
+  chaoxingTodoCount?: number
   onOpenUjing?: () => void
   onCloseToHome?: () => void
 }
@@ -280,11 +282,16 @@ export function CampusHub(props: CampusHubProps) {
           className="campus-glass-slot-dashed"
           onClick={() => {
             haptic('light')
-            props.onOpenGuide()
+            if (props.onOpenChaoxing) props.onOpenChaoxing()
+            else props.onOpenGuide()
           }}
-          aria-label="预留扩展位，点击查看校园生存指北"
+          aria-label="打开学习通作业与考试同步（可选工具）"
         >
-          <span>+ 预留扩展位 · 待添加</span>
+          <span>
+            {props.onOpenChaoxing
+              ? `学习通 · 作业与考试同步（可选）${props.chaoxingTodoCount ? ` · ${props.chaoxingTodoCount} 项` : ''}`
+              : '+ 预留扩展位 · 待添加'}
+          </span>
         </button>
       </section>
     </div>

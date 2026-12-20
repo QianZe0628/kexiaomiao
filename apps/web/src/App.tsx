@@ -552,8 +552,7 @@ export default function App() {
   const [classroomInitBuilding, setClassroomInitBuilding] = useState<string | undefined>(undefined)
   const [classroomInitCampus, setClassroomInitCampus] = useState<string | undefined>(undefined)
   const [hekehuiRefreshSeq, setHekehuiRefreshSeq] = useState(0)
-  const [studySection, setStudySection] = useState<'chaoxing' | 'resources'>('chaoxing')
-  const [campusSub, setCampusSub] = useState<null | 'chargers' | 'mentors'>(null)
+  const [campusSub, setCampusSub] = useState<null | 'chargers' | 'mentors' | 'chaoxing'>(null)
 
   const [modal, setModal] = useState<
     | null
@@ -851,7 +850,8 @@ export default function App() {
         setSub('exam')
       } else if (route === 'dashboard') {
         setSub(null)
-        setTab('dashboard')
+        setTab('chargers')
+        setCampusSub('chaoxing')
       } else if (route === 'notices') {
         setTab('home')
         setSub('notices')
@@ -1666,7 +1666,6 @@ export default function App() {
 
   const go = (t: Tab, dir?: 'left' | 'right' | null) => {
     const targetTab: Tab = t === 'resources' ? 'dashboard' : t
-    if (t === 'resources') setStudySection('resources')
     if (t === 'chargers' && tab === 'chargers' && campusSub) setCampusSub(null)
     const curIdx = NAV.findIndex(([k]) => k === tab)
     const nextIdx = NAV.findIndex(([k]) => k === targetTab)
@@ -2601,6 +2600,27 @@ export default function App() {
       if (campusSub === 'mentors') {
         return <MentorsPage onBack={() => setCampusSub(null)} onToast={toast} />
       }
+      if (campusSub === 'chaoxing') {
+        return (
+          <Dashboard
+            dashboard={chaoxingDash}
+            loading={chaoxingLoading || (!demoMode && !examSafeMode && supportsChaoxing() && !chaoxingReady)}
+            courseData={chaoxingCourseData}
+            timetableCourseNames={table?.courses?.map((c) => c.name) || []}
+            demoMode={demoMode}
+            supported={supportsChaoxing()}
+            examSafeMode={examSafeMode}
+            onToggleExamSafeMode={toggleExamSafeMode}
+            onToast={toast}
+            onRefresh={() => void refreshChaoxing({ force: true })}
+            onLogin={() => void loginChaoxing()}
+            onLogout={() => setModal({ kind: 'logoutChaoxing' })}
+            onOpenItem={openChaoxingItem}
+            onLaunchApp={() => void launchChaoxingApp()}
+            onBack={() => setCampusSub(null)}
+          />
+        )
+      }
       if (campusSub === 'chargers') {
         return chView ? (
           <ChargersPage
@@ -2665,6 +2685,8 @@ export default function App() {
           onOpenExam={() => setSub('exam')}
           onOpenCard={() => setSub('card')}
           onOpenMentors={() => setCampusSub('mentors')}
+          onOpenChaoxing={() => setCampusSub('chaoxing')}
+          chaoxingTodoCount={(chaoxingDash?.works?.length || 0) + (chaoxingDash?.exams?.length || 0)}
           onOpenGuide={() => {
             void data.openInApp(HAUST_GUIDE_URL, '河科大生存指北').then((ok) => {
               if (!ok) void data.openExternal(HAUST_GUIDE_URL)
@@ -2811,7 +2833,6 @@ export default function App() {
             })
           }}
           onOpenHekehui={() => {
-            setStudySection('resources')
             go('dashboard')
           }}
           onOpenChargers={() => {
@@ -2861,80 +2882,22 @@ export default function App() {
         />
       )
     if (tab === 'dashboard' || tab === 'resources') {
-      const activeStudy = tab === 'resources' ? 'resources' : studySection
-      const todoCount = (chaoxingDash?.works?.length || 0) + (chaoxingDash?.exams?.length || 0)
-      const studySwitcher = (
-        <div className="study-hub-switcher" role="tablist" aria-label="学习功能切换">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeStudy === 'chaoxing'}
-            className={`study-hub-tab${activeStudy === 'chaoxing' ? ' is-active' : ''}`}
-            onClick={() => {
-              haptic('light')
-              setStudySection('chaoxing')
-              if (tab === 'resources') setTab('dashboard')
-            }}
-          >
-            <Icon name="book" />
-            <span>任务</span>
-            {todoCount > 0 ? <em className="study-hub-badge">{todoCount}</em> : null}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeStudy === 'resources'}
-            className={`study-hub-tab${activeStudy === 'resources' ? ' is-active' : ''}`}
-            onClick={() => {
-              haptic('light')
-              setStudySection('resources')
-              if (tab === 'resources') setTab('dashboard')
-            }}
-          >
-            <Icon name="folder" />
-            <span>资料</span>
-          </button>
-        </div>
-      )
       return (
-        <div className="study-hub">
-          {activeStudy === 'resources' ? (
-            <div className="dashboard">
-              <PageHeader
-                title="学习助手"
-                sub="河科汇 · 由 砚渡古今 维护"
-                refreshing={refreshing}
-                onRefresh={() => {
-                  setHekehuiRefreshSeq((n) => n + 1)
-                  manualRefresh()
-                }}
-                extra={<ContributorHeaderPill contributorId="hekehui" onToast={toast} />}
-              />
-              {studySwitcher}
-              <HekehuiHub
-                onToast={toast}
-                refreshSignal={hekehuiRefreshSeq}
-              />
-            </div>
-          ) : (
-            <Dashboard
-              dashboard={chaoxingDash}
-              loading={chaoxingLoading || (!demoMode && !examSafeMode && supportsChaoxing() && !chaoxingReady)}
-              courseData={chaoxingCourseData}
-              timetableCourseNames={table?.courses?.map((c) => c.name) || []}
-              topSlot={studySwitcher}
-              demoMode={demoMode}
-              supported={supportsChaoxing()}
-              examSafeMode={examSafeMode}
-              onToggleExamSafeMode={toggleExamSafeMode}
-              onToast={toast}
-              onRefresh={() => void refreshChaoxing({ force: true })}
-              onLogin={() => void loginChaoxing()}
-              onLogout={() => setModal({ kind: 'logoutChaoxing' })}
-              onOpenItem={openChaoxingItem}
-              onLaunchApp={() => void launchChaoxingApp()}
-            />
-          )}
+        <div className="dashboard">
+          <PageHeader
+            title="学习"
+            sub="河科汇 · 由 砚渡古今 维护"
+            refreshing={refreshing}
+            onRefresh={() => {
+              setHekehuiRefreshSeq((n) => n + 1)
+              manualRefresh()
+            }}
+            extra={<ContributorHeaderPill contributorId="hekehui" onToast={toast} />}
+          />
+          <HekehuiHub
+            onToast={toast}
+            refreshSignal={hekehuiRefreshSeq}
+          />
         </div>
       )
     }
@@ -3098,8 +3061,8 @@ export default function App() {
         >
           <PullToRefresh
             disabled={!!modal || !!sub || tab === 'profile' || tab === 'home'}
-            refreshing={tab === 'dashboard' ? chaoxingLoading : refreshing}
-            onRefresh={() => (tab === 'dashboard' ? refreshChaoxing({ force: true }) : manualRefresh())}
+            refreshing={tab === 'chargers' && campusSub === 'chaoxing' ? chaoxingLoading : refreshing}
+            onRefresh={() => (tab === 'chargers' && campusSub === 'chaoxing' ? refreshChaoxing({ force: true }) : manualRefresh())}
           >
             <div
               className={`page${sub ? ' page-push-enter' : tabSlideDir === 'left' ? ' page-slide-left' : tabSlideDir === 'right' ? ' page-slide-right' : ''}`}
