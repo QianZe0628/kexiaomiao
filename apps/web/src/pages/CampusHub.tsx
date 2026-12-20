@@ -9,11 +9,17 @@ import {
   getCampusPois,
   type MapCampusId
 } from '../campus-map'
-import { KaiyuanMap } from '../components/KaiyuanMap'
+import { KaiyuanMap, type MapCameraPreset } from '../components/KaiyuanMap'
 import mentorsData from '../data/mentors.json'
 
 const MENTOR_TOTAL = (mentorsData.mentors || []).length
 const MENTOR_COLLEGE_COUNT = (mentorsData.colleges || []).length
+
+/** 校园服务抽屉背景：3D 夜景放大聚焦双校区「图书馆」特写镜头 */
+const LIBRARY_NIGHT_CAMERAS: Record<MapCampusId, MapCameraPreset> = {
+  kaiyuan: { center: [112.414526, 34.608917], zoom: 17.15, pitch: 62, bearing: -26 },
+  xiyuan: { center: [112.366399, 34.663231], zoom: 17.35, pitch: 60, bearing: -18 }
+}
 
 export type CampusHubProps = {
   campusId: MapCampusId
@@ -162,7 +168,7 @@ export function CampusHub(props: CampusHubProps) {
 
   return (
     <div className="campus-glass-stage">
-      {/* 底层校园立体地图（使用轻量 2.5D 矢量挤出模式，保留玻璃透视质感且避免切 Tab 重复加载 Three.js/GLB 导致卡顿） */}
+      {/* 底层真实 3D 夜景校园建模：放大聚焦当前校区图书馆，透过上方烟熏玻璃折射暖金灯火 */}
       <div className="campus-glass-map-bg">
         <KaiyuanMap
           campusId={campusId}
@@ -170,9 +176,11 @@ export function CampusHub(props: CampusHubProps) {
           selected={null}
           alwaysShowLabels={false}
           showBadges={false}
-          viewMode="2.5d"
+          viewMode="3d"
+          forceDark
+          cameraPreset={LIBRARY_NIGHT_CAMERAS[campusId]}
           resetSeq={0}
-          bottomPaddingPx={316}
+          bottomPaddingPx={340}
           onSelect={() => undefined}
           onTapEmpty={() => props.onCloseToHome?.()}
         />
