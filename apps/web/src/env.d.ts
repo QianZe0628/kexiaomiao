@@ -52,7 +52,7 @@ declare global {
       chargeRevokeDevice?: () => Promise<void>
       chargeDeviceState?: () => Promise<import('./android/lib/charge-backend').DeviceState>
       chargeAppConfig?: () => Promise<unknown>
-      chargeAppSponsors?: () => Promise<string[]>
+      chargeAppSponsors?: () => Promise<import('./types').ChargeSponsorEntry[]>
       chargeTrackEvents?: (payload: import('./android/lib/charge-track').ChargeTrackBatchPayload) => Promise<{ ok: boolean; accepted?: number; skipped?: boolean }>
       chargeVisitorId?: () => string
       refreshCard: () => Promise<import('./types').CardInfo>

@@ -515,6 +515,19 @@ async function testBackendBoundaries() {
   body = { devices: [{ stationId: 'A', connectors: {} }] }
   await assert.rejects(backend.fetchSiteDetail('大功率', 'isfdz'), { code: 'INVALID_RESPONSE' })
 
+  body = { items: ['匿名同学'] }
+  assert.deepEqual(await backend.appSponsors(), [{ name: '匿名同学', amount: null }])
+  body = { items: ['匿名同学'], entries: [{
+    displayName: '匿名同学', amountText: '12.50', paidAt: '2026-12-18', note: '支持'
+  }] }
+  assert.deepEqual(await backend.appSponsors(), [{
+    name: '匿名同学', amount: 12.5, date: '2026-12-18', note: '支持'
+  }])
+  body = { items: [], entries: [] }
+  assert.deepEqual(await backend.appSponsors(), [])
+  body = { items: ['匿名同学'], entries: [{ displayName: '匿名同学', amountText: '' }] }
+  await assert.rejects(backend.appSponsors(), { code: 'INVALID_RESPONSE' })
+
   await assert.rejects(createDeviceStore(null).save(store.value), /安全存储不可用/)
   let native = {}
   const secure = createDeviceStore({

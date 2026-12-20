@@ -408,3 +408,10 @@ export type AuthResult =
 
 export type GalleryResult = { saved: boolean; message?: string }
 
+
+export type ChargeSponsorEntry = {
+  name: string
+  amount: number | null
+  date?: string
+  note?: string
+}

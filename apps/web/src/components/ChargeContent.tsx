@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type TouchEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Modal } from './ui'
 
 const ORIGIN = 'https://charge.qianze.top'
@@ -43,94 +43,123 @@ export function ChargeAnnouncements({ config }: { config: unknown }) {
   if (noticeTitle && !items.some((item) => item.title === noticeTitle)) {
     items.push({ title: noticeTitle, image: '', link: '' })
   }
-  const [page, setPage] = useState(1)
-  const [moving, setMoving] = useState(false)
-  const [touching, setTouching] = useState(false)
+  const [selected, setSelected] = useState(0)
   const [open, setOpen] = useState<Announcement | null>(null)
   const [paused, setPaused] = useState(false)
   const viewportRef = useRef<HTMLDivElement>(null)
-  const trackRef = useRef<HTMLDivElement>(null)
-  const dragFrame = useRef(0)
-  const touchStart = useRef<{ x: number; y: number; time: number; horizontal: boolean; base: number } | null>(null)
-  const lastSwipeAt = useRef(0)
   const count = items.length
   const loop = count > 1
-  const selected = loop ? (page + count - 1) % count : 0
-  const duration = 320
+  const copies = loop ? [0, 1, 2] : [0]
+  const autoplayPaused = useRef(false)
+  const updateAutoplay = useRef<() => void>(() => {})
+  const slideToRef = useRef<(index: number) => void>(() => {})
 
-  const settle = useCallback(() => {
-    setMoving(false)
-    setPage((current) => current === 0 ? count : current === count + 1 ? 1 : current)
-  }, [count])
-
-  const slideTo = useCallback((next: number) => {
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      setMoving(false)
-      setPage(next === 0 ? count : next === count + 1 ? 1 : next)
-    } else {
-      setMoving(true)
-      setPage(next)
+  useLayoutEffect(() => {
+    const element = viewportRef.current
+    if (!element) return
+    const viewport = element
+    if (!loop) {
+      setSelected(0)
+      return
     }
-  }, [count])
+
+    let width = viewport.getBoundingClientRect().width
+    let position = count
+    let touching = false
+    let scrolling = false
+    let settleTimer = 0
+    let autoplayTimer = 0
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const logicalIndex = (index: number) => (index + count) % count
+    const move = (index: number, instant = false) => {
+      viewport.scrollTo({ left: index * width, behavior: instant || reducedMotion.matches ? 'instant' : 'smooth' })
+    }
+
+    function scheduleAutoplay() {
+      window.clearTimeout(autoplayTimer)
+      if (touching || scrolling || autoplayPaused.current || reducedMotion.matches || document.hidden) return
+      autoplayTimer = window.setTimeout(() => move(position + 1), 6500)
+    }
+
+    function settle() {
+      if (touching || !width) return
+      scrolling = false
+      const index = Math.round(viewport.scrollLeft / width)
+      position = count + logicalIndex(index)
+      setSelected(logicalIndex(index))
+      // The three copies are identical. Recenter only after native scrolling finishes.
+      if (Math.abs(viewport.scrollLeft - position * width) > 1) move(position, true)
+      scheduleAutoplay()
+    }
+
+    function onScroll() {
+      if (!width) return
+      scrolling = true
+      setSelected(logicalIndex(Math.round(viewport.scrollLeft / width)))
+      window.clearTimeout(autoplayTimer)
+      window.clearTimeout(settleTimer)
+      settleTimer = window.setTimeout(settle, 160)
+    }
+
+    function onTouchStart() {
+      touching = true
+      window.clearTimeout(autoplayTimer)
+    }
+
+    function onTouchEnd(event: TouchEvent) {
+      if (event.touches.length) return
+      touching = false
+      window.clearTimeout(settleTimer)
+      settleTimer = window.setTimeout(settle, 160)
+    }
+
+    slideToRef.current = (index) => {
+      if (!width) return
+      const nearest = Math.round(viewport.scrollLeft / width)
+      let offset = index - logicalIndex(nearest)
+      if (offset > count / 2) offset -= count
+      if (offset < -count / 2) offset += count
+      move(nearest + offset)
+    }
+
+    const resize = new ResizeObserver(() => {
+      const nextWidth = viewport.getBoundingClientRect().width
+      if (!nextWidth || nextWidth === width) return
+      position = count + logicalIndex(position)
+      width = nextWidth
+      move(position, true)
+    })
+
+    setSelected(0)
+    move(position, true)
+    resize.observe(viewport)
+    viewport.addEventListener('scroll', onScroll, { passive: true })
+    viewport.addEventListener('scrollend', settle)
+    viewport.addEventListener('touchstart', onTouchStart, { passive: true })
+    viewport.addEventListener('touchend', onTouchEnd, { passive: true })
+    viewport.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    document.addEventListener('visibilitychange', scheduleAutoplay)
+    updateAutoplay.current = scheduleAutoplay
+    scheduleAutoplay()
+    return () => {
+      updateAutoplay.current = () => {}
+      slideToRef.current = () => {}
+      resize.disconnect()
+      window.clearTimeout(settleTimer)
+      window.clearTimeout(autoplayTimer)
+      viewport.removeEventListener('scroll', onScroll)
+      viewport.removeEventListener('scrollend', settle)
+      viewport.removeEventListener('touchstart', onTouchStart)
+      viewport.removeEventListener('touchend', onTouchEnd)
+      viewport.removeEventListener('touchcancel', onTouchEnd)
+      document.removeEventListener('visibilitychange', scheduleAutoplay)
+    }
+  }, [count, loop])
 
   useLayoutEffect(() => {
-    touchStart.current = null
-    setTouching(false)
-    setMoving(false)
-    setPage((current) => Math.max(1, Math.min(count, current)))
-  }, [count])
-
-  useLayoutEffect(() => {
-    if (!touchStart.current) trackRef.current?.style.removeProperty('--cc-drag-x')
-  }, [count, moving, page, touching])
-
-  useEffect(() => () => window.cancelAnimationFrame(dragFrame.current), [])
-
-  useEffect(() => {
-    if (!moving) return
-    const timer = window.setTimeout(settle, duration + 60)
-    return () => window.clearTimeout(timer)
-  }, [moving, page, settle])
-
-  useEffect(() => {
-    if (!loop || open || paused || touching || moving || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
-    const delay = Math.max(6500, 8000 - (Date.now() - lastSwipeAt.current))
-    const timer = window.setTimeout(() => slideTo(page + 1), delay)
-    return () => window.clearTimeout(timer)
-  }, [loop, moving, open, page, paused, slideTo, touching])
-
-  function updateTouch(event: TouchEvent<HTMLDivElement>) {
-    const start = touchStart.current
-    const finger = event.touches[0]
-    const track = trackRef.current
-    if (!start || !finger || !viewportRef.current || !track) return
-    const dx = finger.clientX - start.x
-    const dy = finger.clientY - start.y
-    if (!start.horizontal && Math.abs(dx) < Math.abs(dy) + 5) return
-    start.horizontal = true
-    const width = viewportRef.current.clientWidth
-    const offset = Math.max(-width, Math.min(width, start.base + dx))
-    window.cancelAnimationFrame(dragFrame.current)
-    dragFrame.current = window.requestAnimationFrame(() => track.style.setProperty('--cc-drag-x', `${offset}px`))
-  }
-
-  function finishTouch(event?: TouchEvent<HTMLDivElement>) {
-    const start = touchStart.current
-    const finger = event?.changedTouches[0]
-    window.cancelAnimationFrame(dragFrame.current)
-    touchStart.current = null
-    setTouching(false)
-    if (!start) return
-    const dx = finger ? finger.clientX - start.x : 0
-    const dy = finger ? finger.clientY - start.y : 0
-    const horizontal = start.horizontal || Math.abs(dx) > Math.abs(dy) + 5
-    if (!horizontal && start.base === 0) return
-    lastSwipeAt.current = Date.now()
-    const travel = Math.abs(dx)
-    const fastFlick = travel >= 28 && travel / Math.max(1, Date.now() - start.time) > .38
-    const movedFar = travel >= Math.min(70, (viewportRef.current?.clientWidth || 350) * .2)
-    slideTo(finger && (fastFlick || movedFar) ? page + (dx < 0 ? 1 : -1) : page)
-  }
+    autoplayPaused.current = Boolean(open || paused)
+    updateAutoplay.current()
+  }, [open, paused])
 
   if (!count) return null
   const cardContent = (item: Announcement) => (
@@ -145,56 +174,21 @@ export function ChargeAnnouncements({ config }: { config: unknown }) {
     <section className="cc-editorial" aria-label="充电公告" onFocus={() => setPaused(true)} onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) setPaused(false)
     }}>
-      <div
-        ref={viewportRef}
-        className="cc-announcement-viewport"
-        onTouchStart={(event) => {
-          const finger = event.touches[0]
-          const track = trackRef.current
-          if (!loop || !track || page === 0 || page === count + 1 || event.touches.length !== 1 || !finger) return
-          let base = 0
-          if (moving) {
-            const transform = window.getComputedStyle(track).transform
-            base = new DOMMatrixReadOnly(transform).m41 + page * track.clientWidth
-            track.style.setProperty('--cc-drag-x', `${base}px`)
-            setMoving(false)
-          }
-          touchStart.current = { x: finger.clientX, y: finger.clientY, time: Date.now(), horizontal: false, base }
-          setTouching(true)
-        }}
-        onTouchMove={updateTouch}
-        onTouchEnd={finishTouch}
-        onTouchCancel={() => finishTouch()}
-      >
-        <div
-          ref={trackRef}
-          className="cc-announcement-track"
-          style={{
-            transform: `translate3d(calc(${loop ? -100 * page : 0}% + var(--cc-drag-x, 0px)), 0, 0)`,
-            transitionDuration: moving ? `${duration}ms` : '0ms'
-          }}
-          onTransitionEnd={(event) => {
-            if (event.target === event.currentTarget && event.propertyName === 'transform') settle()
-          }}
-        >
-          {loop ? <div className="card cc-announcement" aria-hidden="true">{cardContent(items[count - 1])}</div> : null}
-          {items.map((item, i) => (
-            <button key={i} className="card cc-announcement" type="button" aria-hidden={i !== selected} tabIndex={i === selected ? 0 : -1} onClick={(event) => {
-              if (i === selected && (event.detail === 0 || (!moving && Date.now() - lastSwipeAt.current > 360))) setOpen(item)
-            }}>
+      <div ref={viewportRef} className="cc-announcement-viewport">
+        {copies.flatMap((copy) => items.map((item, i) => {
+          const exposed = copy === (loop ? 1 : 0) && i === selected
+          return (
+            <button key={copy * count + i} className="card cc-announcement" type="button"
+              aria-hidden={!exposed} tabIndex={exposed ? 0 : -1} onClick={() => setOpen(item)}>
               {cardContent(item)}
             </button>
-          ))}
-          {loop ? <div className="card cc-announcement" aria-hidden="true">{cardContent(items[0])}</div> : null}
-        </div>
+          )
+        }))}
       </div>
       {count > 1 ? (
         <div className="cc-announcement-pages" role="group" aria-label="选择公告">
           {items.map((item, i) => (
-            <button key={i} type="button" aria-label={item.title || `第 ${i + 1} 张公告`} aria-pressed={i === selected} onClick={() => {
-              lastSwipeAt.current = Date.now()
-              slideTo(i + 1)
-            }} />
+            <button key={i} type="button" aria-label={item.title || `第 ${i + 1} 张公告`} aria-pressed={i === selected} onClick={() => slideToRef.current(i)} />
           ))}
         </div>
       ) : null}

@@ -3,6 +3,8 @@ import { Icon } from '../icons'
 import { haptic } from '../haptics'
 import { data, supportsSaveImageToGallery } from '../api'
 import { Modal } from './ui'
+import { SponsorBoard } from './SponsorBoard'
+import type { ChargeSponsorEntry } from '../types'
 import { AppGlassButton } from './AppGlassKit'
 import { getContributor, type ContributorId, type ContributorProfile } from '../contributors'
 
@@ -22,9 +24,8 @@ export function ContributorSupportModal(props: {
   contributor: ContributorProfile | null
   onClose: () => void
   onToast?: (msg: string) => void
-  sponsors?: string[]
 }) {
-  const { contributor, onClose, onToast, sponsors } = props
+  const { contributor, onClose, onToast } = props
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const savedTimer = useRef<number | null>(null)
@@ -153,12 +154,6 @@ export function ContributorSupportModal(props: {
             </span>
           </div>
         )}
-        {sponsors?.length ? (
-          <section className="cc-sponsors" aria-labelledby="charge-sponsors-heading">
-            <h3 id="charge-sponsors-heading">赞助名单</h3>
-            <ul>{sponsors.map((name, index) => <li key={index}>{name}</li>)}</ul>
-          </section>
-        ) : null}
       </div>
     </Modal>
   )
@@ -171,18 +166,28 @@ export function ContributorHeaderPill(props: {
   contributorId: Exclude<ContributorId, 'kexiaomiao'>
   onToast?: (msg: string) => void
 }) {
-  const [open, setOpen] = useState(false)
-  const [sponsors, setSponsors] = useState<string[]>([])
+  const [panel, setPanel] = useState<'roster' | 'support' | null>(null)
+  const [sponsors, setSponsors] = useState<ChargeSponsorEntry[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(false)
+  const [revision, setRevision] = useState(0)
   const contributor = getContributor(props.contributorId)
+  const charge = props.contributorId === 'charge'
 
   useEffect(() => {
-    if (!open || props.contributorId !== 'charge') return
+    if (panel !== 'roster') return
     let active = true
-    void data.chargeAppSponsors().then((names) => {
-      if (active) setSponsors(names)
-    }).catch(() => {})
+    setLoading(true)
+    setError(false)
+    void data.chargeAppSponsors().then((entries) => {
+      if (active) setSponsors(entries)
+    }).catch(() => {
+      if (active) setError(true)
+    }).finally(() => {
+      if (active) setLoading(false)
+    })
     return () => { active = false }
-  }, [open, props.contributorId])
+  }, [panel, revision])
 
   return (
     <>
@@ -193,7 +198,7 @@ export function ContributorHeaderPill(props: {
         icon={<Icon name="heart" />}
         onClick={() => {
           haptic('light')
-          setOpen(true)
+          setPanel(charge ? 'roster' : 'support')
         }}
         style={{
           height: 36,
@@ -206,10 +211,20 @@ export function ContributorHeaderPill(props: {
         支持作者
       </AppGlassButton>
 
+      {panel === 'roster' ? (
+        <Modal title="捐赠支持" page onClose={() => setPanel(null)}>
+          <div className="pf-sponsor-theme cc-sponsor-page">
+            <SponsorBoard title="感谢你的投喂喵～" subtitle="未来也会持续更新优化！"
+              entries={sponsors} loading={loading} onRefresh={() => setRevision((value) => value + 1)}
+              emptyMessage="暂无已公示的贡献记录"
+              status={error ? (sponsors.length ? '刷新失败，显示上一次读取的名单' : '暂时无法读取贡献名单，请重试') : undefined} />
+            <AppGlassButton variant="secondary" onClick={() => setPanel('support')}>查看赞赏码</AppGlassButton>
+          </div>
+        </Modal>
+      ) : null}
       <ContributorSupportModal
-        contributor={open ? contributor : null}
-        sponsors={props.contributorId === 'charge' ? sponsors : undefined}
-        onClose={() => setOpen(false)}
+        contributor={panel === 'support' ? contributor : null}
+        onClose={() => setPanel(charge ? 'roster' : null)}
         onToast={props.onToast}
       />
     </>

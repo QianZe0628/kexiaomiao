@@ -16,6 +16,7 @@ import { PushSettingsView } from '../components/PushSettingsView'
 import { WidgetSettingsView } from '../components/WidgetSettingsView'
 import { AppGlassButton, AppHeader } from '../components/AppGlassKit'
 import { LiquidSegmented } from '../components/LiquidSegmented'
+import { SponsorBoard } from '../components/SponsorBoard'
 import { saveImageAssetToGallery } from '../components/ContributorSupport'
 import { Modal } from '../components/ui'
 import { CONTRIBUTORS, getContributor, type ContributorId } from '../contributors'
@@ -731,11 +732,7 @@ export function Profile(props: ProfileProps) {
 
   /* ── 捐赠支持子页 ── */
   if (page === 'support') {
-    const { manifest, hasCache, loading } = sponsorsState
-    const sorted = manifest.entries
-    const podium = sorted.length >= 3 ? [sorted[1], sorted[0], sorted[2]] : []
-    const rest = sorted.length >= 3 ? sorted.slice(3) : sorted
-    const showInitialLoading = loading && !hasCache && sorted.length === 0
+    const { manifest, loading } = sponsorsState
 
     return (
       <div key="support" className={`profile-system pf-page ${pageAnimClass}`}>
@@ -795,77 +792,9 @@ export function Profile(props: ProfileProps) {
         </section>
 
         {activeContributor.id === 'kexiaomiao' && manifest.published ? (
-          <section className="pf-card pf-sponsor-card" aria-label="感谢投喂">
-            <div className="pf-sponsor-head-row">
-              <div className="pf-sponsor-head">
-                <h2>{manifest.title}</h2>
-                <p>{manifest.subtitle}</p>
-              </div>
-              <button
-                type="button"
-                className="pf-sponsor-refresh"
-                aria-label="刷新致谢名单"
-                disabled={loading}
-                onClick={() => void refreshSponsors(true)}
-              >
-                <Icon name="refresh" className={loading ? 'pf-spin' : undefined} />
-              </button>
-            </div>
-
-            {podium.length === 3 ? (
-              <div className="pf-podium" aria-label="前三名致谢">
-                {podium.map((entry, idx) => {
-                  const rank = idx === 1 ? 1 : idx === 0 ? 2 : 3
-                  return (
-                    <div key={`${entry.name}-${rank}`} className={`pf-podium-col rank-${rank}`}>
-                      <span className="pf-podium-medal" aria-hidden="true">
-                        {rank === 1 ? '🥇' : rank === 2 ? '🥈' : '🥉'}
-                      </span>
-                      <b className="pf-podium-name">{entry.name}</b>
-                      <span className="pf-podium-amt">¥{entry.amount.toFixed(2)}</span>
-                      {entry.note ? (
-                        <small className="pf-podium-note" title={entry.note}>“{entry.note}”</small>
-                      ) : null}
-                      <div className="pf-podium-pillar">{rank}</div>
-                    </div>
-                  )
-                })}
-              </div>
-            ) : null}
-
-            {rest.length > 0 ? (
-              <div className="pf-sponsor-list">
-                <div className="pf-sponsor-list-head">
-                  <span>昵称</span>
-                  <span>赞赏金额</span>
-                </div>
-                {rest.map((entry, idx) => {
-                  const meta = [entry.note, entry.date].filter(Boolean).join(' · ')
-                  const medal = podium.length === 0 ? (idx === 0 ? '🥇' : idx === 1 ? '🥈' : null) : null
-                  return (
-                    <div key={`${entry.name}-${idx}`} className="pf-sponsor-row">
-                      <span className="pf-sponsor-person-wrap">
-                        {medal ? <span className="pf-sponsor-row-medal" aria-hidden="true">{medal}</span> : null}
-                        <span className="pf-sponsor-person">
-                          <span className="pf-sponsor-person-name">{entry.name}</span>
-                          {meta ? <small className="pf-sponsor-person-meta">{meta}</small> : null}
-                        </span>
-                      </span>
-                      <b>¥{entry.amount.toFixed(2)}</b>
-                    </div>
-                  )
-                })}
-              </div>
-            ) : podium.length === 0 ? (
-              <div className="pf-sponsor-empty">
-                <span>
-                  {showInitialLoading
-                    ? '正在同步最新致谢名单…'
-                    : '虚位以待，成为第一位投喂科小喵的同学～'}
-                </span>
-              </div>
-            ) : null}
-          </section>
+          <SponsorBoard title={manifest.title} subtitle={manifest.subtitle}
+            entries={manifest.entries} loading={loading} onRefresh={() => void refreshSponsors(true)}
+            emptyMessage="虚位以待，成为第一位投喂科小喵的同学～" />
         ) : null}
 
         {sponsorGuideOpen && typeof document !== 'undefined'

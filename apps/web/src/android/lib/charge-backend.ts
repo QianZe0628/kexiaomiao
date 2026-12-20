@@ -11,6 +11,7 @@
  * 便于离线单测；生产默认实现见底部 createCapacitorChargeHttp。
  */
 import type { Connector, SiteDetail, StationItem, StationList } from './charge-core'
+import type { ChargeSponsorEntry } from '../../types'
 import type { ChargeTrackBatchPayload } from './charge-track'
 
 export const CHARGE_API_BASE = 'https://charge.qianze.top/api/v1'
@@ -559,13 +560,28 @@ export function createChargeBackend(options: ChargeBackendOptions) {
       return authed(async () => request('GET', '/app/config'))
     },
 
-    async appSponsors(): Promise<string[]> {
+    async appSponsors(): Promise<ChargeSponsorEntry[]> {
       return authed(async () => {
-        const { items } = await request('GET', '/app/sponsors') ?? {}
-        if (!Array.isArray(items) || items.some((name) => typeof name !== 'string')) {
-          throw new ChargeApiError('赞助名单响应格式异常', 0, 'INVALID_RESPONSE')
+        const { items, entries } = await request('GET', '/app/sponsors') ?? {}
+        const invalid = () => new ChargeApiError('赞助名单响应格式异常', 0, 'INVALID_RESPONSE')
+        if (entries === undefined) {
+          if (!Array.isArray(items) || items.some((name) => typeof name !== 'string' || !name.trim())) {
+            throw invalid()
+          }
+          return items.map((name: string) => ({ name, amount: null }))
         }
-        return items
+        if (!Array.isArray(entries)) throw invalid()
+        return entries.map((entry) => {
+          if (!entry || typeof entry.displayName !== 'string' || !entry.displayName.trim() ||
+              typeof entry.amountText !== 'string' || !/^\d+\.\d{2}$/.test(entry.amountText) ||
+              typeof entry.paidAt !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(entry.paidAt) ||
+              (entry.note !== undefined && typeof entry.note !== 'string')) {
+            throw invalid()
+          }
+          const amount = Number(entry.amountText)
+          if (!Number.isFinite(amount) || amount <= 0) throw invalid()
+          return { name: entry.displayName, amount, date: entry.paidAt, note: entry.note }
+        })
       })
     },
 
