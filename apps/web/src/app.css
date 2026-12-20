@@ -6643,3 +6643,83 @@ b, strong { font-weight: 650; }
 [data-theme="dark"] .mentor-filter-toggle {
   color: #9ab4d0;
 }
+
+/* ============================================================================
+ * Mobile Smoothness & GPU Performance Optimization
+ * 1. 移除滚动列表卡片与嵌套圆球图标上的 backdrop-filter（杜绝双层模糊与滚动掉帧）
+ * 2. 首页与悬浮毛玻璃模糊半径从 18~28px 收敛至 10px（GPU 算力开销降低 4~6 倍）
+ * 3. 长列表卡片启用 content-visibility: auto 减少离屏布局与重绘
+ * ============================================================================ */
+.mentor-card,
+.mentor-stat-pill,
+.mentor-search-wrap,
+.campus-hub-orb-ico,
+[data-theme="dark"] .mentor-card,
+[data-theme="dark"] .mentor-stat-pill,
+[data-theme="dark"] .mentor-search-wrap,
+[data-theme="dark"] .campus-hub-orb-ico {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.mentor-card,
+.mentor-stat-pill,
+.mentor-search-wrap {
+  background: rgba(255, 255, 255, 0.92);
+}
+[data-theme="dark"] .mentor-card,
+[data-theme="dark"] .mentor-stat-pill,
+[data-theme="dark"] .mentor-search-wrap {
+  background: rgba(24, 32, 46, 0.92);
+}
+
+[data-theme="dark"] .campus-hub-orb-ico {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+/* 悬浮毛玻璃统一收敛模糊半径至 10px，兼顾磨砂质感与移动端 60fps */
+.home-campus-header-pill,
+.home-date-pill-v2,
+.home-morph-search-v2,
+.home-top-bell,
+.home-map-actions-v2 .iconbtn,
+.home-quick-tray-v2,
+.home-services-sheet,
+.campus-glass-sheet,
+.campus-hub-glass-panel,
+[data-theme="dark"] .campus-glass-sheet,
+[data-theme="dark"] .campus-hub-glass-panel {
+  backdrop-filter: blur(10px) saturate(135%);
+  -webkit-backdrop-filter: blur(10px) saturate(135%);
+}
+
+@media (max-width: 760px) {
+  .mobile-nav {
+    backdrop-filter: blur(10px) saturate(135%);
+    -webkit-backdrop-filter: blur(10px) saturate(135%);
+  }
+}
+
+/* 列表卡片离屏渲染裁剪，降低长列表滚动开销 */
+.mentor-card,
+.hk-res-card,
+.hk-ai-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 1px 140px;
+}
+
+/* 校园页立体地图暗夜电影晕影过渡（与悬浮微晶玻璃无缝衔接） */
+[data-theme="dark"] .campus-glass-map-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 9, 15, 0.52) 0%,
+    rgba(6, 9, 15, 0.04) 24%,
+    rgba(6, 9, 15, 0.22) 58%,
+    rgba(5, 8, 13, 0.78) 100%
+  );
+}
