@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { data } from '../api'
 import { Modal } from './ui'
 
 const ORIGIN = 'https://charge.qianze.top'
@@ -24,7 +25,7 @@ function httpsUrl(value: unknown, image = false): string {
 
 type Announcement = { title: string; image: string; link: string }
 
-export function ChargeAnnouncements({ config }: { config: unknown }) {
+export function ChargeAnnouncements({ config, toast }: { config: unknown; toast: (message: string) => void }) {
   const settings = record(config)
   const notice = record(settings.announcement)
   const carousel = record(settings.carousel)
@@ -48,6 +49,7 @@ export function ChargeAnnouncements({ config }: { config: unknown }) {
   const [paused, setPaused] = useState(false)
   const viewportRef = useRef<HTMLDivElement>(null)
   const count = items.length
+  const hasImages = items.some((item) => item.image)
   const loop = count > 1
   const copies = loop ? [0, 1, 2] : [0]
   const autoplayPaused = useRef(false)
@@ -164,22 +166,43 @@ export function ChargeAnnouncements({ config }: { config: unknown }) {
   if (!count) return null
   const cardContent = (item: Announcement) => (
     <>
-      {item.image ? <img src={item.image} alt="" draggable={false} /> : null}
-      <span className="cc-announcement-label">公告</span>
-      {item.title ? <strong>{item.title}</strong> : null}
-      <span className="cc-announcement-more">全文</span>
+      {item.image ? <img className="cc-announcement-cover" src={item.image} alt="" draggable={false} /> : null}
+      <span className="cc-announcement-caption">
+        <span className="cc-announcement-label">{item.link ? '广告' : '公告'}</span>
+        {item.title ? <strong>{item.title}</strong> : null}
+        {item.link ? <span className="cc-announcement-more" aria-hidden="true">›</span> :
+          !item.image ? <span className="cc-announcement-more">全文</span> : null}
+      </span>
     </>
   )
   return (
     <section className="cc-editorial" aria-label="充电公告" onFocus={() => setPaused(true)} onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) setPaused(false)
     }}>
-      <div ref={viewportRef} className="cc-announcement-viewport">
+      <div ref={viewportRef} className={`cc-announcement-viewport${hasImages ? ' has-images' : ''}`}>
         {copies.flatMap((copy) => items.map((item, i) => {
           const exposed = copy === (loop ? 1 : 0) && i === selected
+          const key = copy * count + i
+          const className = `card cc-announcement${item.image ? ' is-pictured' : ''}`
+          const tabIndex = exposed ? 0 : -1
+          if (item.link) {
+            return (
+              <a key={key} className={className} aria-hidden={!exposed} tabIndex={tabIndex}
+                href={item.link} target="_blank" rel="noopener noreferrer" draggable={false}
+                onClick={(event) => {
+                  if (!window.haust?.openExternal) return
+                  event.preventDefault()
+                  void data.openExternal(item.link).then((opened) => {
+                    if (!opened) toast('无法打开链接')
+                  })
+                }}>
+                {cardContent(item)}
+              </a>
+            )
+          }
           return (
-            <button key={copy * count + i} className="card cc-announcement" type="button"
-              aria-hidden={!exposed} tabIndex={exposed ? 0 : -1} onClick={() => setOpen(item)}>
+            <button key={key} className={className} type="button"
+              aria-hidden={!exposed} tabIndex={tabIndex} onClick={() => setOpen(item)}>
               {cardContent(item)}
             </button>
           )
@@ -196,7 +219,6 @@ export function ChargeAnnouncements({ config }: { config: unknown }) {
         <Modal title="充电公告" onClose={() => setOpen(null)}>
           {open.image ? <img className="cc-content-image" src={open.image} alt="公告配图" /> : null}
           {open.title ? <p className="bodycopy cc-content-text">{open.title}</p> : null}
-          {open.link ? <a className="softbtn" href={open.link} target="_blank" rel="noopener noreferrer">查看详情</a> : null}
         </Modal>
       ) : null}
     </section>

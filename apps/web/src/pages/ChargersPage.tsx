@@ -1580,7 +1580,7 @@ export function ChargersPage(props: {
         onBack={props.onBack}
       />
 
-      <ChargeAnnouncements config={contentConfig} />
+      <ChargeAnnouncements config={contentConfig} toast={props.toast} />
 
       <div style={{ marginBottom: 12 }}>
         <LiquidSegmented

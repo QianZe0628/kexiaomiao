@@ -78,11 +78,45 @@ b, strong { font-weight: 650; }
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
+  border-radius: var(--ik-radius-card);
 }
 .cc-announcement-viewport::-webkit-scrollbar { display: none; }
-.cc-announcement { scroll-snap-align: start; scroll-snap-stop: always; display: flex; flex: 0 0 100%; min-width: 0; align-items: center; gap: 12px; padding: 14px; text-align: left; color: var(--ik-ink); cursor: pointer; }
-.cc-announcement img { width: 62px; height: 44px; flex: 0 0 auto; object-fit: cover; border-radius: 8px; }
-.cc-announcement strong { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.cc-announcement-viewport.has-images { aspect-ratio: 16 / 9; overflow-y: hidden; }
+.cc-announcement {
+  position: relative;
+  display: flex;
+  flex: 0 0 100%;
+  align-items: center;
+  min-width: 0;
+  padding: var(--ik-space-pad);
+  overflow: hidden;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  text-align: left;
+  text-decoration: none;
+  color: var(--ik-ink);
+  cursor: pointer;
+}
+.cc-announcement:focus-visible { outline: 2px solid var(--ik-iris); outline-offset: -3px; }
+.cc-announcement.is-pictured { align-items: flex-end; }
+.cc-announcement-cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.cc-announcement-caption { position: relative; display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
+.cc-announcement.is-pictured .cc-announcement-caption {
+  flex: 0 1 auto;
+  max-width: 100%;
+  padding: 6px 10px 6px 6px;
+  border-radius: var(--ik-radius-full);
+  background: color-mix(in srgb, var(--ik-card) 94%, transparent);
+  box-shadow: var(--ik-shadow-control);
+}
+.cc-announcement strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-width: 0; overflow: hidden; overflow-wrap: anywhere; }
+.cc-announcement:not(.is-pictured) strong { flex: 1; }
 .cc-announcement-label { background: var(--ik-ink); color: var(--ik-card); border-radius: 8px; padding: 4px 8px; white-space: nowrap; font-size: 12px; }
 .cc-announcement-more { font-size: 13px; color: var(--ik-grey); margin-inline-start: auto; white-space: nowrap; }
 .cc-announcement-pages { display: flex; justify-content: center; gap: 8px; }
