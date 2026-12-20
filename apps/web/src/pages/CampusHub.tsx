@@ -160,7 +160,7 @@ export function CampusHub(props: CampusHubProps) {
 
   return (
     <div className="campus-glass-stage">
-      {/* 底层真实 3D 校园地图（直接透过上方毛玻璃面板折射可见） */}
+      {/* 底层校园立体地图（使用轻量 2.5D 矢量挤出模式，保留玻璃透视质感且避免切 Tab 重复加载 Three.js/GLB 导致卡顿） */}
       <div className="campus-glass-map-bg">
         <KaiyuanMap
           campusId={campusId}
@@ -168,7 +168,7 @@ export function CampusHub(props: CampusHubProps) {
           selected={null}
           alwaysShowLabels={false}
           showBadges={false}
-          viewMode="3d"
+          viewMode="2.5d"
           resetSeq={0}
           bottomPaddingPx={316}
           onSelect={() => undefined}

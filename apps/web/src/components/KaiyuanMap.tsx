@@ -516,8 +516,8 @@ export function KaiyuanMap(props: {
           pitch: MAP_VIEW_CAMERA[props.viewMode].pitch,
           bearing: MAP_VIEW_CAMERA[props.viewMode].bearing,
           maxBounds: campusMaxBounds(initialCampus),
-          // 限制高分屏像素比上限至 2x 并关闭 MSAA / 瓦片淡入，显著降低中低端机 GPU 填充率卡顿与显存缓存占用
-          pixelRatio: Math.min(typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1, 2),
+          // 限制高分屏像素比上限至 1.5x 并关闭 MSAA / 瓦片淡入，GPU 像素填充量较 2x 降低 44%，显著提升手机端 3D 拖动流畅度
+          pixelRatio: Math.min(typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1, 1.5),
           fadeDuration: 0,
           maxTileCacheSize: 8,
           canvasContextAttributes: { antialias: false, powerPreference: 'high-performance' },
