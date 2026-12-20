@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { data } from '../api'
+import { Icon } from '../icons'
 import { Modal } from './ui'
 
 const ORIGIN = 'https://charge.qianze.top'
@@ -65,7 +66,9 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
       return
     }
 
-    let width = viewport.getBoundingClientRect().width
+    const measurePageStep = () =>
+      viewport.children[1].getBoundingClientRect().left - viewport.children[0].getBoundingClientRect().left
+    let pageStep = measurePageStep()
     let position = count
     let touching = false
     let scrolling = false
@@ -74,7 +77,7 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
     const logicalIndex = (index: number) => (index + count) % count
     const move = (index: number, instant = false) => {
-      viewport.scrollTo({ left: index * width, behavior: instant || reducedMotion.matches ? 'instant' : 'smooth' })
+      viewport.scrollTo({ left: index * pageStep, behavior: instant || reducedMotion.matches ? 'instant' : 'smooth' })
     }
 
     function scheduleAutoplay() {
@@ -84,20 +87,20 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
     }
 
     function settle() {
-      if (touching || !width) return
+      if (touching || !pageStep) return
       scrolling = false
-      const index = Math.round(viewport.scrollLeft / width)
+      const index = Math.round(viewport.scrollLeft / pageStep)
       position = count + logicalIndex(index)
       setSelected(logicalIndex(index))
       // The three copies are identical. Recenter only after native scrolling finishes.
-      if (Math.abs(viewport.scrollLeft - position * width) > 1) move(position, true)
+      if (Math.abs(viewport.scrollLeft - position * pageStep) > 1) move(position, true)
       scheduleAutoplay()
     }
 
     function onScroll() {
-      if (!width) return
+      if (!pageStep) return
       scrolling = true
-      setSelected(logicalIndex(Math.round(viewport.scrollLeft / width)))
+      setSelected(logicalIndex(Math.round(viewport.scrollLeft / pageStep)))
       window.clearTimeout(autoplayTimer)
       window.clearTimeout(settleTimer)
       settleTimer = window.setTimeout(settle, 160)
@@ -116,8 +119,8 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
     }
 
     slideToRef.current = (index) => {
-      if (!width) return
-      const nearest = Math.round(viewport.scrollLeft / width)
+      if (!pageStep) return
+      const nearest = Math.round(viewport.scrollLeft / pageStep)
       let offset = index - logicalIndex(nearest)
       if (offset > count / 2) offset -= count
       if (offset < -count / 2) offset += count
@@ -125,10 +128,10 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
     }
 
     const resize = new ResizeObserver(() => {
-      const nextWidth = viewport.getBoundingClientRect().width
-      if (!nextWidth || nextWidth === width) return
+      const nextPageStep = measurePageStep()
+      if (!nextPageStep || nextPageStep === pageStep) return
       position = count + logicalIndex(position)
-      width = nextWidth
+      pageStep = nextPageStep
       move(position, true)
     })
 
@@ -156,7 +159,7 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
       viewport.removeEventListener('touchcancel', onTouchEnd)
       document.removeEventListener('visibilitychange', scheduleAutoplay)
     }
-  }, [count, loop])
+  }, [count, hasImages, loop])
 
   useLayoutEffect(() => {
     autoplayPaused.current = Boolean(open || paused)
@@ -170,9 +173,14 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
       <span className="cc-announcement-caption">
         <span className="cc-announcement-label">{item.link ? '广告' : '公告'}</span>
         {item.title ? <strong>{item.title}</strong> : null}
-        {item.link ? <span className="cc-announcement-more" aria-hidden="true">›</span> :
-          !item.image ? <span className="cc-announcement-more">全文</span> : null}
+        {!item.image && (
+          item.link ? <span className="cc-announcement-more" aria-hidden="true">›</span> :
+            <span className="cc-announcement-more">全文</span>
+        )}
       </span>
+      {item.image && item.link ? (
+        <span className="cc-announcement-arrow" aria-hidden="true"><Icon name="arrow" /></span>
+      ) : null}
     </>
   )
   return (
