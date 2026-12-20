@@ -1,5 +1,41 @@
+import { useEffect, useState } from 'react'
+import { data, supportsChargeSponsors } from '../api'
 import { Icon } from '../icons'
 import type { ChargeSponsorEntry } from '../types'
+
+export function useChargeSponsorBoard(enabled: boolean) {
+  const supported = supportsChargeSponsors()
+  const [entries, setEntries] = useState<ChargeSponsorEntry[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [revision, setRevision] = useState(0)
+
+  useEffect(() => {
+    if (!enabled || !supported) return
+    let active = true
+    setLoading(true)
+    setFailed(false)
+    void data.chargeAppSponsors().then((result) => {
+      if (active) setEntries(result)
+    }).catch(() => {
+      if (active) setFailed(true)
+    }).finally(() => {
+      if (active) setLoading(false)
+    })
+    return () => { active = false }
+  }, [enabled, revision, supported])
+
+  if (!supported) return null
+  return {
+    title: '感谢你的投喂喵～',
+    subtitle: '未来也会持续更新优化！',
+    entries: entries ?? [],
+    loading: loading || (enabled && entries === null && !failed),
+    emptyMessage: '暂无已公示的贡献记录',
+    status: failed ? (entries?.length ? '刷新失败，显示上一次读取的名单' : '暂时无法读取贡献名单，请重试') : undefined,
+    onRefresh: () => setRevision((value) => value + 1)
+  }
+}
 
 export function SponsorBoard({
   title,

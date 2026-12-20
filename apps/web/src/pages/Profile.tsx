@@ -16,7 +16,7 @@ import { PushSettingsView } from '../components/PushSettingsView'
 import { WidgetSettingsView } from '../components/WidgetSettingsView'
 import { AppGlassButton, AppHeader } from '../components/AppGlassKit'
 import { LiquidSegmented } from '../components/LiquidSegmented'
-import { SponsorBoard } from '../components/SponsorBoard'
+import { SponsorBoard, useChargeSponsorBoard } from '../components/SponsorBoard'
 import { saveImageAssetToGallery } from '../components/ContributorSupport'
 import { Modal } from '../components/ui'
 import { CONTRIBUTORS, getContributor, type ContributorId } from '../contributors'
@@ -265,6 +265,7 @@ export function Profile(props: ProfileProps) {
   }, [])
 
   const page = props.subPage ?? internalPage
+  const chargeSponsorBoard = useChargeSponsorBoard(page === 'support' && supportTarget === 'charge')
   const prevPage = useRef<ProfileSubPage>(page)
 
   const refreshSponsors = async (manual: boolean) => {
@@ -795,6 +796,10 @@ export function Profile(props: ProfileProps) {
           <SponsorBoard title={manifest.title} subtitle={manifest.subtitle}
             entries={manifest.entries} loading={loading} onRefresh={() => void refreshSponsors(true)}
             emptyMessage="虚位以待，成为第一位投喂科小喵的同学～" />
+        ) : null}
+
+        {activeContributor.id === 'charge' && chargeSponsorBoard ? (
+          <SponsorBoard {...chargeSponsorBoard} />
         ) : null}
 
         {sponsorGuideOpen && typeof document !== 'undefined'

@@ -3,8 +3,7 @@ import { Icon } from '../icons'
 import { haptic } from '../haptics'
 import { data, supportsSaveImageToGallery } from '../api'
 import { Modal } from './ui'
-import { SponsorBoard } from './SponsorBoard'
-import type { ChargeSponsorEntry } from '../types'
+import { SponsorBoard, useChargeSponsorBoard } from './SponsorBoard'
 import { AppGlassButton } from './AppGlassKit'
 import { getContributor, type ContributorId, type ContributorProfile } from '../contributors'
 
@@ -167,27 +166,9 @@ export function ContributorHeaderPill(props: {
   onToast?: (msg: string) => void
 }) {
   const [panel, setPanel] = useState<'roster' | 'support' | null>(null)
-  const [sponsors, setSponsors] = useState<ChargeSponsorEntry[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(false)
-  const [revision, setRevision] = useState(0)
   const contributor = getContributor(props.contributorId)
-  const charge = props.contributorId === 'charge'
-
-  useEffect(() => {
-    if (panel !== 'roster') return
-    let active = true
-    setLoading(true)
-    setError(false)
-    void data.chargeAppSponsors().then((entries) => {
-      if (active) setSponsors(entries)
-    }).catch(() => {
-      if (active) setError(true)
-    }).finally(() => {
-      if (active) setLoading(false)
-    })
-    return () => { active = false }
-  }, [panel, revision])
+  const roster = useChargeSponsorBoard(props.contributorId === 'charge' && panel === 'roster')
+  const hasRoster = props.contributorId === 'charge' && Boolean(roster)
 
   return (
     <>
@@ -198,7 +179,7 @@ export function ContributorHeaderPill(props: {
         icon={<Icon name="heart" />}
         onClick={() => {
           haptic('light')
-          setPanel(charge ? 'roster' : 'support')
+          setPanel(hasRoster ? 'roster' : 'support')
         }}
         style={{
           height: 36,
@@ -211,20 +192,17 @@ export function ContributorHeaderPill(props: {
         支持作者
       </AppGlassButton>
 
-      {panel === 'roster' ? (
+      {panel === 'roster' && roster ? (
         <Modal title="捐赠支持" page onClose={() => setPanel(null)}>
           <div className="pf-sponsor-theme cc-sponsor-page">
-            <SponsorBoard title="感谢你的投喂喵～" subtitle="未来也会持续更新优化！"
-              entries={sponsors} loading={loading} onRefresh={() => setRevision((value) => value + 1)}
-              emptyMessage="暂无已公示的贡献记录"
-              status={error ? (sponsors.length ? '刷新失败，显示上一次读取的名单' : '暂时无法读取贡献名单，请重试') : undefined} />
+            <SponsorBoard {...roster} />
             <AppGlassButton variant="secondary" onClick={() => setPanel('support')}>查看赞赏码</AppGlassButton>
           </div>
         </Modal>
       ) : null}
       <ContributorSupportModal
         contributor={panel === 'support' ? contributor : null}
-        onClose={() => setPanel(charge ? 'roster' : null)}
+        onClose={() => setPanel(hasRoster ? 'roster' : null)}
         onToast={props.onToast}
       />
     </>

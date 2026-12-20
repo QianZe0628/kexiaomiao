@@ -70,6 +70,7 @@ function electricityService() {
 }
 
 export const supportsChargeBackend = () => !!haust()?.chargeSiteDetail
+export const supportsChargeSponsors = () => !!haust()?.chargeAppSponsors
 
 // 设备操作、读回确认和实时详情必须保留服务端错误，失败时不能伪造成功或空集合。
 function chargeMethod<K extends keyof Haust>(key: K) {
