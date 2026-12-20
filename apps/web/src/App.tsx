@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import './styles/obsidian-glass.css'
 import { Icon } from './icons'
 import { AboutModal, ConflictModal, CourseModal, ThemeModal } from './components/InfoModals'
 import { Empty, Modal, PageHeader } from './components/ui'
