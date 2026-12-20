@@ -14,6 +14,12 @@ import type { Connector, SiteDetail, StationItem, StationList } from './charge-c
 import type { ChargeTrackBatchPayload } from './charge-track'
 
 export const CHARGE_API_BASE = 'https://charge.qianze.top/api/v1'
+const STATION_READ_URLS = new Set([
+  'https://charge-read-1160.qianze.top/v1/stations',
+  'https://charge-read-1101.qianze.top/v1/stations',
+  'https://charge-read-1307.qianze.top/v1/stations',
+  'https://charge-read-9028.qianze.top/v1/stations'
+])
 
 export type ChargeFavorite = {
   key: string
@@ -171,6 +177,7 @@ function headerValue(headers: Record<string, string> | undefined, name: string):
 
 export type ChargeBackendOptions = {
   http: ChargeHttp
+  stationReadHttp?: ChargeHttp
   store: DeviceStore
   platform?: 'android' | 'ios' | 'harmony'
   deviceModel?: string
@@ -347,9 +354,55 @@ export function createChargeBackend(options: ChargeBackendOptions) {
     }
   }
 
+  const parseStationList = (data: any): StationList => ({
+    ageSec: Number.isFinite(Number(data?.ageSec)) ? Number(data.ageSec) : null,
+    cachedAt: data?.cachedAt ?? null,
+    chargingPorts: Number(data?.chargingPorts) || 0,
+    freePorts: Number(data?.freePorts) || 0,
+    items: readList<StationItem>(data?.items, '站点', item => Boolean(item.stationId)),
+    stale: Boolean(data?.stale),
+    syncedAt: data?.syncedAt ?? null,
+    total: Number(data?.total) || 0,
+    totalPorts: Number(data?.totalPorts) || 0
+  })
+
+  const fetchDistributedStations = async (poll: boolean): Promise<StationList | null> => {
+    const transport = options.stationReadHttp
+    const sent = credential
+    if (!transport || !sent) return null
+    const unchanged = () => sent === credential && !revoked && !pending
+    try {
+      const route = await request('GET', '/station-read/route', {
+        headers: poll ? { 'X-Poll': '1' } : undefined,
+        timeoutMs: 3000
+      })
+      if (!unchanged() || typeof route?.url !== 'string' || !STATION_READ_URLS.has(route.url) ||
+          typeof route?.ticket !== 'string' || route.ticket.length > 640) return null
+      const response = await transport({
+        method: 'GET',
+        url: route.url,
+        headers: { Accept: 'application/json', 'X-Station-Read-Grant': route.ticket },
+        timeoutMs: 3500
+      })
+      if (!unchanged() || response.status !== 200) return null
+      const data = parseBody(response.data)
+      if (!Number.isFinite(data?.ageSec) || data.ageSec < 0 || data.ageSec >= 150) return null
+      return parseStationList(data)
+    } catch (error) {
+      if (revoked || (error instanceof ChargeApiError && error.status === 429)) throw error
+      return null
+    }
+  }
+
   return {
     async fetchStations(opts: { slim?: boolean; onlyFree?: boolean; provider?: string; poll?: boolean } = {}): Promise<StationList> {
       return authed(async () => {
+        const sent = credential
+        if (!opts.slim && !opts.onlyFree && !opts.provider) {
+          const regional = await fetchDistributedStations(Boolean(opts.poll))
+          if (sent !== credential || revoked || pending) throw new Error('充电设备状态已变更，请刷新')
+          if (regional) return regional
+        }
         const data = await request('GET', '/stations', {
           query: {
             slim: opts.slim ? 1 : undefined,
@@ -359,17 +412,7 @@ export function createChargeBackend(options: ChargeBackendOptions) {
           },
           headers: opts.poll ? { 'X-Poll': '1' } : undefined
         })
-        return {
-          ageSec: Number.isFinite(Number(data?.ageSec)) ? Number(data.ageSec) : null,
-          cachedAt: data?.cachedAt ?? null,
-          chargingPorts: Number(data?.chargingPorts) || 0,
-          freePorts: Number(data?.freePorts) || 0,
-          items: readList<StationItem>(data?.items, '站点', item => Boolean(item.stationId)),
-          stale: Boolean(data?.stale),
-          syncedAt: data?.syncedAt ?? null,
-          total: Number(data?.total) || 0,
-          totalPorts: Number(data?.totalPorts) || 0
-        }
+        return parseStationList(data)
       })
     },
 
@@ -561,9 +604,17 @@ export function createCapacitorChargeHttp(CapacitorHttp: {
     readTimeout?: number
     disableRedirects?: boolean
   }): Promise<{ status: number; headers?: Record<string, string>; data?: unknown }>
-}): ChargeHttp {
+}, mode: 'primary' | 'station-read' = 'primary'): ChargeHttp {
   return async (req) => {
-    if (new URL(req.url).origin !== new URL(CHARGE_API_BASE).origin) throw new Error('充电服务地址不受信任')
+    if (mode === 'station-read') {
+      if (req.method !== 'GET' || !STATION_READ_URLS.has(req.url) || req.body !== undefined ||
+          !req.headers['X-Station-Read-Grant'] ||
+          Object.keys(req.headers).some(key => key !== 'Accept' && key !== 'X-Station-Read-Grant')) {
+        throw new Error('站点读取地址或凭证不受信任')
+      }
+    } else if (new URL(req.url).origin !== new URL(CHARGE_API_BASE).origin) {
+      throw new Error('充电服务地址不受信任')
+    }
     const response = await CapacitorHttp.request({
       url: req.url,
       method: req.method,

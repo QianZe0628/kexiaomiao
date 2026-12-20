@@ -530,6 +530,41 @@ async function testBackendBoundaries() {
   assert.equal(await secure.load(), null)
 }
 
+async function testStationReadRouting() {
+  const store = memoryStore()
+  const token = 'cc_dev_' + 'x'.repeat(43)
+  const edgeUrl = 'https://charge-read-9028.qianze.top/v1/stations'
+  const ticket = 'short.test-grant'
+  const calls = []
+  let routeUrl = edgeUrl
+  let edgeStatus = 200
+  await store.save({ token, userId: 199, expiresAt: '2099-06-12T14:39:01+08:00', deviceUid: makeDeviceUid() })
+  const backend = createChargeBackend({
+    store,
+    async http(req) {
+      assert.equal(req.headers.Authorization, 'Bearer ' + token)
+      calls.push(new URL(req.url).pathname)
+      if (req.url.endsWith('/station-read/route')) return jsonResponse(200, { url: routeUrl, ticket })
+      return jsonResponse(200, { ageSec: 10, items: [{ provider: 'zzsx', stationId: 'primary' }] })
+    },
+    async stationReadHttp(req) {
+      calls.push(req.url)
+      assert.equal(req.url, edgeUrl)
+      assert.equal(req.method, 'GET')
+      assert.deepEqual(req.headers, { Accept: 'application/json', 'X-Station-Read-Grant': ticket })
+      return jsonResponse(edgeStatus, { ageSec: 15, stale: true, items: [{ provider: 'zzsx', stationId: 'edge' }] })
+    }
+  })
+  assert.equal((await backend.fetchStations()).items[0].stationId, 'edge')
+  assert.deepEqual(calls.splice(0), ['/api/v1/station-read/route', edgeUrl])
+  edgeStatus = 503
+  assert.equal((await backend.fetchStations()).items[0].stationId, 'primary')
+  assert.deepEqual(calls.splice(0), ['/api/v1/station-read/route', edgeUrl, '/api/v1/stations'])
+  routeUrl = 'https://untrusted.example/v1/stations'
+  assert.equal((await backend.fetchStations()).items[0].stationId, 'primary')
+  assert.deepEqual(calls, ['/api/v1/station-read/route', '/api/v1/stations'])
+}
+
 async function run() {
   testPureCore()
   testGrouping()
@@ -538,6 +573,7 @@ async function run() {
   await testRevokeDuringRequest()
   await testRotationDuringRequest()
   await testBackendBoundaries()
+  await testStationReadRouting()
   console.log('CHARGE BACKEND TESTS PASSED')
 }
 

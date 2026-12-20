@@ -585,6 +585,7 @@ const deviceStore = createDeviceStore(deviceAuth)
 const chargeVisitorId = getOrCreateVisitorId(typeof localStorage !== 'undefined' ? localStorage : null)
 export const chargeBackend = createChargeBackend({
   http: createCapacitorChargeHttp(CapacitorHttp),
+  stationReadHttp: createCapacitorChargeHttp(CapacitorHttp, 'station-read'),
   store: deviceStore,
   platform: 'android',
   deviceModel: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 120) : 'unknown',
