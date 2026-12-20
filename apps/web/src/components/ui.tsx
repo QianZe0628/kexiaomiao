@@ -97,12 +97,14 @@ export function Modal({
   title,
   onClose,
   children,
-  label
+  label,
+  page = false
 }: {
   title: string
   onClose: () => void
   children: ReactNode
   label?: string
+  page?: boolean
 }) {
   const ref = useRef<HTMLElement | null>(null)
   const prev = useRef<Element | null>(null)
@@ -171,7 +173,7 @@ export function Modal({
 
   return createPortal(
     <div
-      className={`backdrop${closing ? ' closing' : ''}`}
+      className={`backdrop${closing ? ' closing' : ''}${page ? ' backdrop-page' : ''}`}
       onMouseDown={(e) => {
         downOnBackdrop.current = e.target === e.currentTarget
       }}
@@ -191,10 +193,17 @@ export function Modal({
         }}
       >
         <div className="dialog-top">
+          {page ? (
+            <AppGlassButton variant="icon" aria-label="返回" onClick={() => closeRef.current()}>
+              <Icon name="left" />
+            </AppGlassButton>
+          ) : null}
           <h2 id={titleId}>{title}</h2>
-          <AppGlassButton variant="icon" aria-label="关闭弹窗" onClick={() => closeRef.current()}>
-            <Icon name="close" />
-          </AppGlassButton>
+          {!page ? (
+            <AppGlassButton variant="icon" aria-label="关闭弹窗" onClick={() => closeRef.current()}>
+              <Icon name="close" />
+            </AppGlassButton>
+          ) : null}
         </div>
         {children}
       </section>

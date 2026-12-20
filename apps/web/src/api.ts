@@ -70,6 +70,7 @@ function electricityService() {
 }
 
 export const supportsChargeBackend = () => !!haust()?.chargeSiteDetail
+export const supportsChargeSponsors = () => !!haust()?.chargeAppSponsors
 
 // 设备操作、读回确认和实时详情必须保留服务端错误，失败时不能伪造成功或空集合。
 function chargeMethod<K extends keyof Haust>(key: K) {
@@ -176,6 +177,9 @@ export const data = {
     ),
 
   /* ---------------- 充电后端（匿名设备，仅 charge.qianze.top） ---------------- */
+  chargeAppConfig: async () => chargeMethod('chargeAppConfig')(),
+  chargeRecordAdVisit: async (visit: import('./android/lib/charge-backend').ChargeAdVisit) => chargeMethod('chargeRecordAdVisit')(visit),
+  chargeAppSponsors: async () => chargeMethod('chargeAppSponsors')(),
   chargeSiteDetail: async (...args: Parameters<NonNullable<Haust['chargeSiteDetail']>>) => chargeMethod('chargeSiteDetail')(...args),
   chargeFavorites: async (...args: Parameters<NonNullable<Haust['chargeFavorites']>>) => chargeMethod('chargeFavorites')(...args),
   chargeAddFavorite: async (...args: Parameters<NonNullable<Haust['chargeAddFavorite']>>) => chargeMethod('chargeAddFavorite')(...args),

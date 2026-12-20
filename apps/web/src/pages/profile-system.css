@@ -7,7 +7,7 @@
   background: #000;
 }
 
-.profile-system {
+.profile-system, .pf-sponsor-theme {
   --pf-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --pf-press: cubic-bezier(0.2, 0.9, 0.3, 1);
   --pf-canvas: #f2f4f8;
@@ -23,6 +23,9 @@
   --pf-badge-bg: rgba(85, 72, 217, 0.11);
   --pf-danger: #d9364e;
   --pf-online: #16a34a;
+}
+
+.profile-system {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   width: 100%;
@@ -35,7 +38,7 @@
   background: var(--pf-canvas);
 }
 
-[data-theme="dark"] .profile-system {
+[data-theme="dark"] :is(.profile-system, .pf-sponsor-theme) {
   --pf-canvas: #000000;
   --pf-card: #16171b;
   --pf-card-border: rgba(255, 255, 255, 0.06);
@@ -1364,6 +1367,7 @@ button.pf-row:active {
 }
 
 .pf-podium-col {
+  min-width: 0;
   display: grid;
   justify-items: center;
   gap: 4px;
@@ -1470,6 +1474,12 @@ button.pf-row:active {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pf-sponsor-status {
+  margin: 0;
+  color: var(--pf-secondary);
+  font-size: 0.8rem;
 }
 
 .pf-sponsor-empty {

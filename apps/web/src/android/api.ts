@@ -585,6 +585,7 @@ const deviceStore = createDeviceStore(deviceAuth)
 const chargeVisitorId = getOrCreateVisitorId(typeof localStorage !== 'undefined' ? localStorage : null)
 export const chargeBackend = createChargeBackend({
   http: createCapacitorChargeHttp(CapacitorHttp),
+  stationReadHttp: createCapacitorChargeHttp(CapacitorHttp, 'station-read'),
   store: deviceStore,
   platform: 'android',
   deviceModel: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 120) : 'unknown',
@@ -2426,6 +2427,8 @@ export const androidApi = {
   chargeRevokeDevice: () => chargeBackend.revokeDevice(),
   chargeDeviceState: () => chargeBackend.deviceState(),
   chargeAppConfig: () => chargeBackend.appConfig(),
+  chargeRecordAdVisit: (visit: import('./lib/charge-backend').ChargeAdVisit) => chargeBackend.recordAdVisit(visit),
+  chargeAppSponsors: () => chargeBackend.appSponsors(),
   chargeTrackEvents: (payload: ChargeTrackBatchPayload) => chargeBackend.trackEvents(payload),
   chargeVisitorId: () => chargeVisitorId,
 

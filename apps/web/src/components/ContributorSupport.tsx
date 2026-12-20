@@ -3,6 +3,7 @@ import { Icon } from '../icons'
 import { haptic } from '../haptics'
 import { data, supportsSaveImageToGallery } from '../api'
 import { Modal } from './ui'
+import { SponsorBoard, useChargeSponsorBoard } from './SponsorBoard'
 import { AppGlassButton } from './AppGlassKit'
 import { getContributor, type ContributorId, type ContributorProfile } from '../contributors'
 
@@ -164,8 +165,10 @@ export function ContributorHeaderPill(props: {
   contributorId: Exclude<ContributorId, 'kexiaomiao'>
   onToast?: (msg: string) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const [panel, setPanel] = useState<'roster' | 'support' | null>(null)
   const contributor = getContributor(props.contributorId)
+  const roster = useChargeSponsorBoard(props.contributorId === 'charge' && panel === 'roster')
+  const hasRoster = props.contributorId === 'charge' && Boolean(roster)
 
   return (
     <>
@@ -176,7 +179,7 @@ export function ContributorHeaderPill(props: {
         icon={<Icon name="heart" />}
         onClick={() => {
           haptic('light')
-          setOpen(true)
+          setPanel(hasRoster ? 'roster' : 'support')
         }}
         style={{
           height: 36,
@@ -189,9 +192,17 @@ export function ContributorHeaderPill(props: {
         支持作者
       </AppGlassButton>
 
+      {panel === 'roster' && roster ? (
+        <Modal title="捐赠支持" page onClose={() => setPanel(null)}>
+          <div className="pf-sponsor-theme cc-sponsor-page">
+            <SponsorBoard {...roster} />
+            <AppGlassButton variant="secondary" onClick={() => setPanel('support')}>查看赞赏码</AppGlassButton>
+          </div>
+        </Modal>
+      ) : null}
       <ContributorSupportModal
-        contributor={open ? contributor : null}
-        onClose={() => setOpen(false)}
+        contributor={panel === 'support' ? contributor : null}
+        onClose={() => setPanel(hasRoster ? 'roster' : null)}
         onToast={props.onToast}
       />
     </>
