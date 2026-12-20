@@ -170,14 +170,16 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
   const cardContent = (item: Announcement) => (
     <>
       {item.image ? <img className="cc-announcement-cover" src={item.image} alt="" draggable={false} /> : null}
-      <span className="cc-announcement-caption">
-        <span className="cc-announcement-label">{item.link ? '广告' : '公告'}</span>
-        {item.title ? <strong>{item.title}</strong> : null}
-        {!item.image && (
-          item.link ? <span className="cc-announcement-more" aria-hidden="true">›</span> :
-            <span className="cc-announcement-more">全文</span>
-        )}
-      </span>
+      {!item.image || item.title ? (
+        <span className="cc-announcement-caption">
+          {!item.image ? <span className="cc-announcement-label">公告</span> : null}
+          {item.title ? <strong>{item.title}</strong> : null}
+          {!item.image && (
+            item.link ? <span className="cc-announcement-more" aria-hidden="true">›</span> :
+              <span className="cc-announcement-more">全文</span>
+          )}
+        </span>
+      ) : null}
       {item.image && item.link ? (
         <span className="cc-announcement-arrow" aria-hidden="true"><Icon name="arrow" /></span>
       ) : null}
@@ -197,6 +199,7 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
             return (
               <a key={key} className={className} aria-hidden={!exposed} tabIndex={tabIndex}
                 href={item.link} target="_blank" rel="noopener noreferrer" draggable={false}
+                aria-label={item.title ? undefined : '打开封面链接'}
                 onClick={(event) => {
                   if (!window.haust?.openExternal) return
                   event.preventDefault()
@@ -210,7 +213,8 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
           }
           return (
             <button key={key} className={className} type="button"
-              aria-hidden={!exposed} tabIndex={tabIndex} onClick={() => setOpen(item)}>
+              aria-hidden={!exposed} tabIndex={tabIndex} aria-label={item.title ? undefined : '查看公告配图'}
+              onClick={() => setOpen(item)}>
               {cardContent(item)}
             </button>
           )
