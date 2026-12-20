@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ChargeAdVisit } from '../android/lib/charge-backend'
 import { data } from '../api'
 import { Icon } from '../icons'
 import { Modal } from './ui'
@@ -24,7 +25,9 @@ function httpsUrl(value: unknown, image = false): string {
   }
 }
 
-type Announcement = { title: string; image: string; link: string; label: "公告" | "广告" }
+type AdPlacement = Pick<ChargeAdVisit, 'campaignId' | 'slot'>
+type Announcement = { title: string; image: string; link: string; label: "公告" | "广告"; ad?: AdPlacement }
+type AdVisitState = { id: string; sent: Set<ChargeAdVisit['stage']>; opening: boolean }
 
 export function ChargeAnnouncements({ config, toast }: { config: unknown; toast: (message: string) => void }) {
   const settings = record(config)
@@ -37,8 +40,13 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
       const item = record(entry)
       const title = text(item.title)
       const image = httpsUrl(item.image, true)
+      const link = httpsUrl(item.link)
+      const campaignId = Number(item.campaignId)
+      const slot = Number(item.adSlot)
+      const ad = item.label === 'ad' && link && Number.isSafeInteger(campaignId) && campaignId > 0 &&
+        Number.isInteger(slot) && slot >= 1 && slot <= 3 ? { campaignId, slot } : undefined
       if (title || image) {
-        items.push({ title, image, link: httpsUrl(item.link), label: item.label === 'ad' ? '广告' : '公告' })
+        items.push({ title, image, link, label: item.label === 'ad' ? '广告' : '公告', ad })
       }
     }
   }
@@ -49,6 +57,7 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
   const [open, setOpen] = useState<Announcement | null>(null)
   const [paused, setPaused] = useState(false)
   const viewportRef = useRef<HTMLDivElement>(null)
+  const adVisits = useRef(new Map<string, AdVisitState>())
   const count = items.length
   const hasImages = items.some((item) => item.image)
   const loop = count > 1
@@ -166,6 +175,89 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
     updateAutoplay.current()
   }, [open, paused])
 
+  const activeAd = items[selected]?.ad
+  const activeCampaign = activeAd?.campaignId
+  const activeSlot = activeAd?.slot
+  const activeImage = items[selected]?.image
+  const showingDialog = Boolean(open)
+
+  useEffect(() => {
+    if (!activeCampaign || !activeSlot || showingDialog || !window.haust?.chargeRecordAdVisit) return
+    const card = viewportRef.current?.querySelector('.cc-announcement[aria-hidden="false"]')
+    if (!card || !window.IntersectionObserver || !window.crypto?.randomUUID) return
+    const image = card.querySelector('img')
+    const ad = { campaignId: activeCampaign, slot: activeSlot }
+    const visit = visitFor(ad)
+    let ratio = 0
+    let timer: number | undefined
+    const ready = () => !document.hidden && (!image || (image.complete && image.naturalWidth > 0))
+    const send = (stage: 'served' | 'viewed') => {
+      if (visit.sent.has(stage)) return
+      visit.sent.add(stage)
+      void data.chargeRecordAdVisit({ ...ad, visitId: visit.id, stage }).catch(() => visit.sent.delete(stage))
+    }
+    const update = () => {
+      if (!ready() || ratio < 0.5) {
+        window.clearTimeout(timer)
+        timer = undefined
+      }
+      if (!ready() || ratio <= 0) return
+      send('served')
+      if (ratio >= 0.5 && timer === undefined && !visit.sent.has('viewed')) {
+        timer = window.setTimeout(() => {
+          timer = undefined
+          if (ready() && ratio >= 0.5) send('viewed')
+        }, 1000)
+      }
+    }
+    const observer = new IntersectionObserver((entries) => {
+      ratio = entries.at(-1)?.intersectionRatio ?? 0
+      update()
+    }, { threshold: [0, 0.01, 0.5] })
+    observer.observe(card)
+    image?.addEventListener('load', update)
+    document.addEventListener('visibilitychange', update)
+    return () => {
+      observer.disconnect()
+      window.clearTimeout(timer)
+      image?.removeEventListener('load', update)
+      document.removeEventListener('visibilitychange', update)
+    }
+  }, [activeCampaign, activeSlot, activeImage, loop, selected, showingDialog])
+
+  function visitFor(ad: AdPlacement): AdVisitState {
+    const key = `${ad.campaignId}:${ad.slot}`
+    let visit = adVisits.current.get(key)
+    if (!visit) {
+      visit = { id: window.crypto.randomUUID(), sent: new Set(), opening: false }
+      adVisits.current.set(key, visit)
+    }
+    return visit
+  }
+
+  async function openLinkedCard(item: Announcement) {
+    const canTrack = item.ad && window.haust?.chargeRecordAdVisit && window.crypto?.randomUUID
+    if (!item.ad || !canTrack) {
+      if (!await data.openExternal(item.link)) toast('无法打开链接')
+      return
+    }
+    const visit = visitFor(item.ad)
+    if (visit.opening) return
+    visit.opening = true
+    let timer: number | undefined
+    try {
+      const landing = await Promise.race([
+        data.chargeRecordAdVisit({ ...item.ad, visitId: visit.id, stage: 'clicked' })
+          .then(result => httpsUrl(result.url)).catch(() => ''),
+        new Promise<string>(resolve => { timer = window.setTimeout(() => resolve(''), 1500) }),
+      ])
+      if (!await data.openExternal(landing || item.link)) toast('无法打开链接')
+    } finally {
+      window.clearTimeout(timer)
+      visit.opening = false
+    }
+  }
+
   if (!count) return null
   const cardContent = (item: Announcement) => (
     <>
@@ -204,9 +296,7 @@ export function ChargeAnnouncements({ config, toast }: { config: unknown; toast:
                 onClick={(event) => {
                   if (!window.haust?.openExternal) return
                   event.preventDefault()
-                  void data.openExternal(item.link).then((opened) => {
-                    if (!opened) toast('无法打开链接')
-                  })
+                  void openLinkedCard(item)
                 }}>
                 {cardContent(item)}
               </a>

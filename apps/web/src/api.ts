@@ -178,6 +178,7 @@ export const data = {
 
   /* ---------------- 充电后端（匿名设备，仅 charge.qianze.top） ---------------- */
   chargeAppConfig: async () => chargeMethod('chargeAppConfig')(),
+  chargeRecordAdVisit: async (visit: import('./android/lib/charge-backend').ChargeAdVisit) => chargeMethod('chargeRecordAdVisit')(visit),
   chargeAppSponsors: async () => chargeMethod('chargeAppSponsors')(),
   chargeSiteDetail: async (...args: Parameters<NonNullable<Haust['chargeSiteDetail']>>) => chargeMethod('chargeSiteDetail')(...args),
   chargeFavorites: async (...args: Parameters<NonNullable<Haust['chargeFavorites']>>) => chargeMethod('chargeFavorites')(...args),
