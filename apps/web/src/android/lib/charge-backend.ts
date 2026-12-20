@@ -190,6 +190,13 @@ export type ChargeBackendOptions = {
 
 export type ChargeBackend = ReturnType<typeof createChargeBackend>
 
+export type ChargeAdVisit = {
+  campaignId: number
+  slot: number
+  visitId: string
+  stage: 'served' | 'viewed' | 'clicked'
+}
+
 export function createChargeBackend(options: ChargeBackendOptions) {
   const { http, store } = options
   const platform = options.platform || 'android'
@@ -289,7 +296,7 @@ export function createChargeBackend(options: ChargeBackendOptions) {
     const code = typeof data?.code === 'string' ? data.code : ''
     const message = typeof data?.error === 'string' && data.error ? data.error : `请求失败（HTTP ${res.status}）`
     let retryAfter: number | undefined
-    if (res.status === 429) {
+    if (res.status === 429 && path !== '/ads/visits') {
       const raw = headerValue(res.headers, 'retry-after')
       const parsed = Number(raw)
       retryAfter = Number.isFinite(parsed) && parsed > 0 ? parsed : 60
@@ -596,6 +603,14 @@ export function createChargeBackend(options: ChargeBackendOptions) {
           accepted: Number.isFinite(Number(data?.accepted)) ? Number(data.accepted) : undefined,
           skipped: Boolean(data?.skipped)
         }
+      })
+    },
+
+    async recordAdVisit(visit: ChargeAdVisit): Promise<{ url?: string }> {
+      return authed(async () => {
+        const data = await request('POST', '/ads/visits', { body: visit, timeoutMs: 1500 })
+        if (data?.ok !== true) invalidResponse('广告访问')
+        return { url: typeof data.url === 'string' ? data.url : undefined }
       })
     },
 

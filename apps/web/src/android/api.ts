@@ -2427,6 +2427,7 @@ export const androidApi = {
   chargeRevokeDevice: () => chargeBackend.revokeDevice(),
   chargeDeviceState: () => chargeBackend.deviceState(),
   chargeAppConfig: () => chargeBackend.appConfig(),
+  chargeRecordAdVisit: (visit: import('./lib/charge-backend').ChargeAdVisit) => chargeBackend.recordAdVisit(visit),
   chargeAppSponsors: () => chargeBackend.appSponsors(),
   chargeTrackEvents: (payload: ChargeTrackBatchPayload) => chargeBackend.trackEvents(payload),
   chargeVisitorId: () => chargeVisitorId,
