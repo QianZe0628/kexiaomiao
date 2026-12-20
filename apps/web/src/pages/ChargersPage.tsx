@@ -3,6 +3,7 @@ import { Icon } from '../icons'
 import { PageHeader, Empty, Modal } from '../components/ui'
 import { LiquidSegmented } from '../components/LiquidSegmented'
 import { ContributorHeaderPill } from '../components/ContributorSupport'
+import { ChargeAnnouncements, ChargeSiteContent } from '../components/ChargeContent'
 import { haptic } from '../haptics'
 import { data, supportsChargeBackend } from '../api'
 import {
@@ -619,6 +620,7 @@ function PortDetailView(props: {
 
 function DetailView(props: {
   row: RowView
+  contentConfig: unknown
   favorites: ChargeFavorite[] | null
   subs: NotifySub[] | null
   notifyDisabled: boolean
@@ -869,6 +871,8 @@ function DetailView(props: {
         <button type="button" className="chip" onClick={() => void navigate('baidu')}>百度步行导航</button>
       </div>
 
+      <ChargeSiteContent key={row.key} config={props.contentConfig} provider={row.provider || ''} />
+
       {loading && !detail ? <p className="footer-note">正在获取实时插口数据…</p> : null}
 
       {hasConnectors ? (
@@ -978,6 +982,16 @@ export function ChargersPage(props: {
 }) {
   const { view, openKey, onOpenKey, userLocation, backHandlerRef } = props
   const backend = supportsChargeBackend()
+  const [contentConfig, setContentConfig] = useState<unknown>(null)
+  const [contentRevision, setContentRevision] = useState(0)
+  useEffect(() => {
+    if (!backend) return
+    let active = true
+    void data.chargeAppConfig().then((config) => {
+      if (active) setContentConfig(config)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [backend, contentRevision])
   const liveSupported = isChargeLiveIslandSupported()
   const [campusFilter, setCampusFilter] = useState<CampusFilter>(readInitialChargerCampus)
   const [filter, setFilter] = useState('all')
@@ -1497,6 +1511,7 @@ export function ChargersPage(props: {
         <DetailView
           key={openRow.key}
           row={openRow}
+          contentConfig={contentConfig}
           notifyDisabled={notifyDisabled}
           disableNotify={() => setNotifyDisabled(true)}
           favorites={favorites}
@@ -1558,11 +1573,14 @@ export function ChargersPage(props: {
         refreshing={props.refreshing}
         onRefresh={() => {
           props.onRefresh()
+          setContentRevision((revision) => revision + 1)
           refreshActions()
         }}
         extra={<ContributorHeaderPill contributorId="charge" onToast={props.toast} />}
         onBack={props.onBack}
       />
+
+      <ChargeAnnouncements config={contentConfig} />
 
       <div style={{ marginBottom: 12 }}>
         <LiquidSegmented

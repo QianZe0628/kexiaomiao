@@ -22,8 +22,9 @@ export function ContributorSupportModal(props: {
   contributor: ContributorProfile | null
   onClose: () => void
   onToast?: (msg: string) => void
+  sponsors?: string[]
 }) {
-  const { contributor, onClose, onToast } = props
+  const { contributor, onClose, onToast, sponsors } = props
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const savedTimer = useRef<number | null>(null)
@@ -152,6 +153,12 @@ export function ContributorSupportModal(props: {
             </span>
           </div>
         )}
+        {sponsors?.length ? (
+          <section className="cc-sponsors" aria-labelledby="charge-sponsors-heading">
+            <h3 id="charge-sponsors-heading">赞助名单</h3>
+            <ul>{sponsors.map((name, index) => <li key={index}>{name}</li>)}</ul>
+          </section>
+        ) : null}
       </div>
     </Modal>
   )
@@ -165,7 +172,17 @@ export function ContributorHeaderPill(props: {
   onToast?: (msg: string) => void
 }) {
   const [open, setOpen] = useState(false)
+  const [sponsors, setSponsors] = useState<string[]>([])
   const contributor = getContributor(props.contributorId)
+
+  useEffect(() => {
+    if (!open || props.contributorId !== 'charge') return
+    let active = true
+    void data.chargeAppSponsors().then((names) => {
+      if (active) setSponsors(names)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [open, props.contributorId])
 
   return (
     <>
@@ -191,6 +208,7 @@ export function ContributorHeaderPill(props: {
 
       <ContributorSupportModal
         contributor={open ? contributor : null}
+        sponsors={props.contributorId === 'charge' ? sponsors : undefined}
         onClose={() => setOpen(false)}
         onToast={props.onToast}
       />

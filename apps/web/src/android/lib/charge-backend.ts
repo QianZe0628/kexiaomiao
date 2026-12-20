@@ -559,6 +559,16 @@ export function createChargeBackend(options: ChargeBackendOptions) {
       return authed(async () => request('GET', '/app/config'))
     },
 
+    async appSponsors(): Promise<string[]> {
+      return authed(async () => {
+        const { items } = await request('GET', '/app/sponsors') ?? {}
+        if (!Array.isArray(items) || items.some((name) => typeof name !== 'string')) {
+          throw new ChargeApiError('赞助名单响应格式异常', 0, 'INVALID_RESPONSE')
+        }
+        return items
+      })
+    },
+
     async trackEvents(payload: ChargeTrackBatchPayload): Promise<{ ok: boolean; accepted?: number; skipped?: boolean }> {
       return authed(async () => {
         const data = await request('POST', '/events', {
