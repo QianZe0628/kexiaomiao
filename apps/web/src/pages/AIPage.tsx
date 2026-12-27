@@ -5,15 +5,34 @@ import { AppHeader } from '../components/AppGlassKit'
 import { Modal } from '../components/ui'
 import { createChatReader, endpoint, presets, redactAI, type Profile } from '../lib/ai'
 import { readAIProfiles, writeAIProfiles } from '../lib/ai-profiles'
+import {
+  KXM_QUICK_QUESTIONS,
+  buildLocalKxmContext,
+  formatLocalOnlyAnswer,
+  type KxmSnapshot
+} from '../lib/kxm-assistant'
 import './ai.css'
 
 type Message = { role: 'user' | 'assistant'; content: string; summary?: string }
 
-export function AIPage({ onBack, studentName }: { onBack: () => void; studentName?: string }) {
+export function AIPage({
+  onBack,
+  studentName,
+  localSnapshot,
+  onLocalAsked
+}: {
+  onBack: () => void
+  studentName?: string
+  localSnapshot?: KxmSnapshot
+  onLocalAsked?: () => void
+}) {
   const service = data.ai()
   const [list, setList] = useState(readAIProfiles)
   const [id, setId] = useState(list[0]?.id || '')
   const profile = list.find(p => p.id === id)
+  const [mode, setMode] = useState<'local' | 'cloud'>(() => (profile ? 'cloud' : 'local'))
+  const [localMessages, setLocalMessages] = useState<Message[]>([])
+  const [localDraft, setLocalDraft] = useState('')
   const [setup, setSetup] = useState(!profile)
   const [managing, setManaging] = useState(false)
   const [preset, setPreset] = useState(0)
@@ -139,8 +158,133 @@ export function AIPage({ onBack, studentName }: { onBack: () => void; studentNam
     }
   }
 
+  function askLocal(questionRaw: string) {
+    const q = questionRaw.trim()
+    if (!q) return
+    const snap: KxmSnapshot = localSnapshot ?? {
+      campus: 'kaiyuan',
+      week: 1,
+      table: null,
+      exams: [],
+      tasks: null,
+      notices: [],
+      chargers: null,
+      catalog: null,
+      parcels: []
+    }
+    const excerpts = buildLocalKxmContext(q, snap)
+    const answer = formatLocalOnlyAnswer(excerpts, snap.campus)
+    setLocalMessages((prev) => [...prev, { role: 'user', content: q }, { role: 'assistant', content: answer }])
+    setLocalDraft('')
+    onLocalAsked?.()
+  }
+
   return <div className="subpage campus-ai">
-    <AppHeader title="AI 对话" sub="自带密钥 · 对话仅本次有效" onBack={onBack} />
+    <AppHeader
+      title="科小喵助手"
+      sub={mode === 'local' ? '纯本机语义检索 · 零联网零密钥' : '自带密钥 · 对话仅本次有效'}
+      onBack={onBack}
+    />
+    <div style={{ padding: '0 0 10px' }}>
+      <div className="sheet-seg-2">
+        <button
+          type="button"
+          className={`sheet-seg-btn${mode === 'local' ? ' is-active' : ''}`}
+          onClick={() => setMode('local')}
+        >
+          本机校内助手（免配置）
+        </button>
+        <button
+          type="button"
+          className={`sheet-seg-btn${mode === 'cloud' ? ' is-active' : ''}`}
+          onClick={() => setMode('cloud')}
+        >
+          云端自带密钥 AI
+        </button>
+      </div>
+    </div>
+
+    {mode === 'local' ? (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 24 }}>
+        <section className="card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.55 }}>
+            直接检索本机已同步的<strong>课表、考试、绩点、取件码、河科汇资料与校园通知</strong>，全程离线运行、绝不向外部发送任何数据。
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {KXM_QUICK_QUESTIONS.map((q) => (
+              <button
+                key={q}
+                type="button"
+                className="softbtn"
+                style={{ fontSize: 12, padding: '6px 10px' }}
+                onClick={() => askLocal(q)}
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 10, minHeight: 180 }}>
+          {localMessages.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '24px 12px', color: 'var(--muted)', fontSize: 13 }}>
+              点击上方快捷问题，或直接问我「明天第一节课在哪」「我还有几个快递」「最近有什么考试」
+            </div>
+          ) : (
+            localMessages.map((m, idx) => (
+              <div
+                key={idx}
+                style={{
+                  alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
+                  maxWidth: '92%',
+                  padding: '10px 12px',
+                  borderRadius: 14,
+                  background: m.role === 'user' ? 'var(--accent)' : 'var(--raised)',
+                  color: m.role === 'user' ? '#fff' : 'var(--text)',
+                  fontSize: 13.5,
+                  lineHeight: 1.6,
+                  whiteSpace: 'pre-wrap'
+                }}
+              >
+                {m.content}
+              </div>
+            ))
+          )}
+        </section>
+
+        <div className="card" style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '10px 12px' }}>
+          <input
+            value={localDraft}
+            onChange={(e) => setLocalDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && localDraft.trim()) askLocal(localDraft)
+            }}
+            placeholder="问课表、考试、绩点、取件码、资料…"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 40,
+              borderRadius: 12,
+              border: '1px solid var(--line)',
+              background: 'var(--raised)',
+              color: 'var(--text)',
+              padding: '0 12px',
+              fontSize: 13.5
+            }}
+          />
+          <button
+            type="button"
+            className="sheet-btn sheet-btn-primary"
+            style={{ flex: '0 0 auto', height: 40, padding: '0 16px' }}
+            disabled={!localDraft.trim()}
+            onClick={() => askLocal(localDraft)}
+          >
+            查询
+          </button>
+        </div>
+      </div>
+    ) : (
+      <>
     {!service && <p role="alert">请在 Android 或桌面应用中配置安全存储。浏览器预览不接受密钥。</p>}
     <section className="card">
       {setup ? <fieldset disabled={busy}>
@@ -212,5 +356,7 @@ export function AIPage({ onBack, studentName }: { onBack: () => void; studentNam
         </div>
       </div>
     </Modal>}
+      </>
+    )}
   </div>
 }

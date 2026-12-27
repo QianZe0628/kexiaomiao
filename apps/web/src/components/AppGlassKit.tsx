@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { motion, useScroll, useSpring, useTransform } from 'motion/react'
 import { useGlassMode } from '../glass-mode'
 import { haptic } from '../haptics'
 import { Icon } from '../icons'
@@ -58,18 +59,20 @@ export function AppGlassButton({
   const mergedClass = `${variantClass}${className ? ` ${className}` : ''}`
 
   return (
-    <button
+    <motion.button
       type={type}
       disabled={disabled || pending}
       aria-busy={pending || undefined}
       className={`${mergedClass} ag-btn-css`}
+      whileTap={disabled || pending ? undefined : { scale: 0.93 }}
+      transition={{ type: 'spring', stiffness: 540, damping: 28, mass: 0.7 }}
       onClick={handleClick}
-      {...rest}
+      {...(rest as Record<string, unknown>)}
     >
       {icon && iconPosition === 'start' ? <span className="ag-btn-ico">{icon}</span> : null}
       {children != null ? <span className="ag-btn-label">{children}</span> : null}
       {icon && iconPosition === 'end' ? <span className="ag-btn-ico">{icon}</span> : null}
-    </button>
+    </motion.button>
   )
 }
 
@@ -95,6 +98,11 @@ export function AppHeader({
   right?: ReactNode
   className?: string
 }) {
+  const { scrollY } = useScroll()
+  const rawScale = useTransform(scrollY, [0, 56], [1, 0.88])
+  const titleScale = useSpring(rawScale, { stiffness: 400, damping: 36, mass: 0.6 })
+  const subOpacity = useTransform(scrollY, [0, 48], [1, 0.72])
+
   return (
     <header className={`ag-header${subAbove ? ' is-root' : ''}${onBack ? ' has-back' : ''}${className ? ` ${className}` : ''}`}>
       <div className="ag-header-inner">
@@ -110,9 +118,9 @@ export function AppHeader({
             </AppGlassButton>
           ) : null}
           <div className="ag-header-titles">
-            {subAbove && sub ? <div className="ag-header-sub ag-header-eyebrow">{sub}</div> : null}
-            <h1 className="ag-header-title">{title}</h1>
-            {!subAbove && sub ? <div className="ag-header-sub">{sub}</div> : null}
+            {subAbove && sub ? <motion.div className="ag-header-sub ag-header-eyebrow" style={{ opacity: subOpacity }}>{sub}</motion.div> : null}
+            <motion.h1 className="ag-header-title" style={{ scale: titleScale }}>{title}</motion.h1>
+            {!subAbove && sub ? <motion.div className="ag-header-sub" style={{ opacity: subOpacity }}>{sub}</motion.div> : null}
           </div>
         </div>
         {right ? <div className="ag-header-right">{right}</div> : null}

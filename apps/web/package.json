@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node tests/offline-unit-test.mjs && node tests/charge-backend-test.mjs && node tests/charge-stage2-test.mjs && node tests/charge-track-test.mjs && node --test --experimental-strip-types tests/exam-resource-match.test.ts tests/exam-push-resource.test.ts tests/ugc-worker-logic.test.ts tests/schedule-edits.test.ts tests/calendar-export.test.ts tests/grades.test.ts tests/ai.test.ts"
+    "test": "node tests/offline-unit-test.mjs && node tests/charge-backend-test.mjs && node tests/charge-stage2-test.mjs && node tests/charge-track-test.mjs && node --test --experimental-strip-types tests/exam-resource-match.test.ts tests/exam-push-resource.test.ts tests/ugc-worker-logic.test.ts tests/schedule-edits.test.ts tests/calendar-export.test.ts tests/grades.test.ts tests/ai.test.ts tests/alipay-shortcuts.test.ts tests/course-alarm.test.ts tests/chaoxing-ddl.test.ts tests/parcels.test.ts"
   },
   "dependencies": {
     "@capacitor/core": "8.6.0",
@@ -17,10 +17,13 @@
     "@ui-sdk/react": "0.1.0-beta.13",
     "mammoth": "^1.13.1",
     "maplibre-gl": "^6.20.0",
+    "motion": "^15.0.3",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "three": "0.187.0"
+    "sonner": "^2.0.8",
+    "three": "0.187.0",
+    "vaul": "^1.1.2"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",

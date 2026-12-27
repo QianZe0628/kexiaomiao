@@ -1,5 +1,6 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
+import { MotionConfig } from 'motion/react'
 import { Capacitor } from '@capacitor/core'
 import App from './App'
 import { diagLog } from './lib/diagnostics'
@@ -8,6 +9,7 @@ import './styles/liquid-glass-tw.css'
 import './styles/tokens.css'
 import './styles/app-glass-kit.css'
 import './app.css'
+import './styles/apple-motion.css'
 
 class ErrorBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
   state = { failed: false }
@@ -42,7 +44,9 @@ async function boot() {
   }
   createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-      <ErrorBoundary><App /></ErrorBoundary>
+      <MotionConfig reducedMotion="user">
+        <ErrorBoundary><App /></ErrorBoundary>
+      </MotionConfig>
     </React.StrictMode>
   )
   requestAnimationFrame(() => {

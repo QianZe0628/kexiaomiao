@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { Drawer } from 'vaul'
+import { motion } from 'motion/react'
 import { Icon } from '../icons'
 import { useAndroidBack } from '../hooks'
 import { AppGlassButton, AppHeader } from './AppGlassKit'
@@ -92,7 +94,7 @@ export function Empty({
   )
 }
 
-/** 弹窗：原型 behavior —— 点遮罩关闭、Esc 关闭、焦点循环、恢复焦点、锁滚动 */
+/** 弹窗：基于 Vaul (emilkowalski/vaul) 复刻 Apple UISheetPresentationController 跟手抽屉；全屏 page 模式走 Motion 真物理弹簧 */
 export function Modal({
   title,
   onClose,
@@ -106,108 +108,91 @@ export function Modal({
   label?: string
   page?: boolean
 }) {
-  const ref = useRef<HTMLElement | null>(null)
-  const prev = useRef<Element | null>(null)
   const titleId = useId()
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
-  const [closing, setClosing] = useState(false)
+  const [open, setOpen] = useState(true)
   const closeTimer = useRef<number | undefined>(undefined)
-  /** 先播退出动画再真正关闭；减少动效偏好下直接关闭。完成后复位，便于同一实例切换到下一个弹窗 */
-  const closeRef = useRef(() => {})
-  closeRef.current = () => {
-    if (closeTimer.current !== undefined) return
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return onCloseRef.current()
-    setClosing(true)
+
+  const dismiss = () => {
+    if (!open) return
+    setOpen(false)
+    window.clearTimeout(closeTimer.current)
     closeTimer.current = window.setTimeout(() => {
-      closeTimer.current = undefined
-      setClosing(false)
       onCloseRef.current()
-    }, 160)
+    }, 260)
   }
+
   useEffect(() => () => window.clearTimeout(closeTimer.current), [])
+
   useAndroidBack(() => {
-    closeRef.current()
+    dismiss()
     return true
   })
-  const downOnBackdrop = useRef(false)
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return
-    prev.current = document.activeElement
-    document.body.style.overflow = 'hidden'
-    const first = ref.current?.querySelector<HTMLElement>('.iconbtn')
-    first?.focus()
-    return () => {
-      document.body.style.overflow = ''
-      ;(prev.current as HTMLElement | null)?.focus?.()
-    }
-  }, [])
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        closeRef.current()
-        return
-      }
-      if (e.key !== 'Tab' || !ref.current) return
-      const els = Array.from(ref.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'))
-      if (!els.length) return
-      const a = els[0]
-      const b = els[els.length - 1]
-      if (e.shiftKey && document.activeElement === a) {
-        e.preventDefault()
-        b.focus()
-      } else if (!e.shiftKey && document.activeElement === b) {
-        e.preventDefault()
-        a.focus()
-      }
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [])
 
   if (typeof document === 'undefined') return null
 
-  return createPortal(
-    <div
-      className={`backdrop${closing ? ' closing' : ''}${page ? ' backdrop-page' : ''}`}
-      onMouseDown={(e) => {
-        downOnBackdrop.current = e.target === e.currentTarget
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && downOnBackdrop.current) closeRef.current()
-        downOnBackdrop.current = false
-      }}
-    >
-      <section
-        className="dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label={label}
-        aria-labelledby={label ? undefined : titleId}
-        ref={(n) => {
-          ref.current = n
-        }}
+  if (page) {
+    return createPortal(
+      <motion.div
+        className="backdrop backdrop-page"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: open ? 1 : 0 }}
+        transition={{ duration: 0.22 }}
       >
-        <div className="dialog-top">
-          {page ? (
-            <AppGlassButton variant="icon" aria-label="返回" onClick={() => closeRef.current()}>
+        <motion.section
+          className="dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-label={label}
+          aria-labelledby={label ? undefined : titleId}
+          initial={{ y: 44, opacity: 0, scale: 0.985 }}
+          animate={open ? { y: 0, opacity: 1, scale: 1 } : { y: 36, opacity: 0, scale: 0.985 }}
+          transition={{ type: 'spring', stiffness: 380, damping: 34, mass: 0.85 }}
+        >
+          <div className="dialog-top">
+            <AppGlassButton variant="icon" aria-label="返回" onClick={dismiss}>
               <Icon name="left" />
             </AppGlassButton>
-          ) : null}
-          <h2 id={titleId}>{title}</h2>
-          {!page ? (
-            <AppGlassButton variant="icon" aria-label="关闭弹窗" onClick={() => closeRef.current()}>
+            <h2 id={titleId}>{title}</h2>
+          </div>
+          {children}
+        </motion.section>
+      </motion.div>,
+      document.body
+    )
+  }
+
+  return (
+    <Drawer.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) dismiss()
+      }}
+      shouldScaleBackground
+      setBackgroundColorOnScale={false}
+    >
+      <Drawer.Portal>
+        <Drawer.Overlay className="vaul-overlay" />
+        <Drawer.Content
+          className="vaul-sheet dialog"
+          aria-label={label}
+          aria-labelledby={label ? undefined : titleId}
+        >
+          <div className="vaul-handle-wrap" aria-hidden="true">
+            <Drawer.Handle className="vaul-handle" />
+          </div>
+          <div className="dialog-top vaul-header">
+            <Drawer.Title id={titleId} asChild>
+              <h2>{title}</h2>
+            </Drawer.Title>
+            <AppGlassButton variant="icon" aria-label="关闭弹窗" onClick={dismiss}>
               <Icon name="close" />
             </AppGlassButton>
-          ) : null}
-        </div>
-        {children}
-      </section>
-    </div>,
-    document.body
+          </div>
+          <div className="vaul-scroll-body">{children}</div>
+        </Drawer.Content>
+      </Drawer.Portal>
+    </Drawer.Root>
   )
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Empty } from '../components/ui'
 import { haptic } from '../haptics'
 import { Icon } from '../icons'
+import { AnimatedNumber } from '../components/AnimatedNumber'
 import {
   getCourseWeightFactor,
   gradeScoreToGpa5,
@@ -569,7 +570,7 @@ export function GradesPage(props: {
               <div style={{ padding: '8px 10px', borderRadius: 12, background: 'rgba(255,255,255,0.14)' }}>
                 <div style={{ fontSize: 10.5, opacity: 0.84 }}>标准 5.0 / 均分</div>
                 <div style={{ fontSize: 15, fontWeight: 800, marginTop: 2 }}>
-                  {summary.gpa5.toFixed(2)}
+                  <AnimatedNumber value={summary.gpa5} decimals={2} />
                   <small style={{ fontSize: 11, fontWeight: 600, opacity: 0.86 }}> / {summary.weightedScore.toFixed(1)}</small>
                 </div>
               </div>

@@ -63,8 +63,12 @@ type HomeProps = {
   onOpenFood?: () => void
   gradesData?: GradesResult | null
   fitnessData?: FitnessResult | null
+  parcelsPendingCount?: number
+  parcelsNextCode?: string | null
   onOpenGrades?: () => void
   onOpenFitness?: () => void
+  onOpenParcels?: () => void
+  onOpenUjing?: () => void
   refreshing: boolean
   syncMessage?: string
   initialSkeleton?: boolean
@@ -124,6 +128,8 @@ type HomeModuleKey =
   | 'guide'
   | 'grades'
   | 'fitness'
+  | 'parcels'
+  | 'ujing'
 type HomeSheetPage = 'common' | 'tools'
 const TOP_CORE_KEYS: HomeModuleKey[] = ['focus', 'exam', 'notices', 'schedule']
 const DEFAULT_PINNED_CARDS: HomeModuleKey[] = ['focus', 'exam', 'notices', 'schedule', 'power', 'chargers', 'card']
@@ -141,7 +147,9 @@ const ALL_MODULE_KEYS: HomeModuleKey[] = [
   'hekehui',
   'guide',
   'grades',
-  'fitness'
+  'fitness',
+  'parcels',
+  'ujing'
 ]
 
 // 会话级记忆抽屉展开与所在页（子页面返回时精准回到原「常用」或「工具」页，不突兀跳回地图）
@@ -2085,6 +2093,34 @@ export function Home(props: HomeProps) {
                         }
                       })
                     }
+                    if (props.onOpenParcels) {
+                      moduleList.push({
+                        key: 'parcels',
+                        icon: 'folder',
+                        hue: 'hue-amber',
+                        title: '顺路取件码',
+                        sub: '菜鸟/淘宝识别 · 下课顺路拿',
+                        cta: '看取件码 ›',
+                        onOpen: () => {
+                          haptic('light')
+                          props.onOpenParcels?.()
+                        }
+                      })
+                    }
+                    if (props.onOpenUjing) {
+                      moduleList.push({
+                        key: 'ujing',
+                        icon: 'qr',
+                        hue: 'hue-teal',
+                        title: 'U净洗衣',
+                        sub: '一键直达支付宝 U净小程序',
+                        cta: '直达洗衣 ›',
+                        onOpen: () => {
+                          haptic('light')
+                          props.onOpenUjing?.()
+                        }
+                      })
+                    }
 
                     const moduleMap = new Map(moduleList.map((m) => [m.key, m]))
                     const pinnedSet = new Set(pinnedCards)
@@ -2481,6 +2517,62 @@ export function Home(props: HomeProps) {
                                 )
                               }
 
+                              if (mod.key === 'parcels') {
+                                const pendingCount = props.parcelsPendingCount ?? 0
+                                return (
+                                  <button
+                                    key="parcels"
+                                    type="button"
+                                    className={`tile home-tool-card${pressingKey === 'parcels' ? ' is-pressing' : ''}`}
+                                    onClick={guardTap(mod.onOpen)}
+                                    {...lp}
+                                  >
+                                    <div className="home-fc-head">
+                                      <span className="home-tool-icon hue-amber" style={{ width: 38, height: 38, borderRadius: 12 }}>
+                                        <Icon name="folder" />
+                                      </span>
+                                      <span className={`home-fc-chip${pendingCount > 0 ? ' is-accent' : ''}`}>
+                                        {pendingCount > 0 ? `${pendingCount} 件待取` : '自动识别'}
+                                      </span>
+                                    </div>
+                                    <span className="tile-label" style={{ marginTop: 2 }}>顺路取件码</span>
+                                    {pendingCount > 0 && props.parcelsNextCode ? (
+                                      <>
+                                        <span className="home-fc-highlight">{props.parcelsNextCode}</span>
+                                        <small className="tile-note">下课顺路去驿站 ›</small>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <span className="home-fc-highlight">暂无待取包裹</span>
+                                        <span className="home-tool-card-cta">粘贴或自动导入 ›</span>
+                                      </>
+                                    )}
+                                  </button>
+                                )
+                              }
+
+                              if (mod.key === 'ujing') {
+                                return (
+                                  <button
+                                    key="ujing"
+                                    type="button"
+                                    className={`tile home-tool-card${pressingKey === 'ujing' ? ' is-pressing' : ''}`}
+                                    onClick={guardTap(mod.onOpen)}
+                                    {...lp}
+                                  >
+                                    <div className="home-fc-head">
+                                      <span className="home-tool-icon hue-teal" style={{ width: 38, height: 38, borderRadius: 12 }}>
+                                        <Icon name="qr" />
+                                      </span>
+                                      <span className="home-fc-chip">支付宝</span>
+                                    </div>
+                                    <span className="tile-label" style={{ marginTop: 2 }}>U净洗衣</span>
+                                    <span className="home-fc-highlight">免二次扫码</span>
+                                    <span className="home-tool-card-cta">直达小程序 ›</span>
+                                  </button>
+                                )
+                              }
+
                               if (mod.key === 'fitness') {
                                 const latestFit = props.fitnessData?.records?.[0] || null
                                 return (
@@ -2789,6 +2881,32 @@ export function Home(props: HomeProps) {
                           }
                         })
                       }
+                      if (props.onOpenParcels) {
+                        allTools.push({
+                          key: 'parcels',
+                          icon: 'folder',
+                          hue: 'hue-amber',
+                          title: '顺路取件码',
+                          sub: props.parcelsPendingCount ? `${props.parcelsPendingCount} 件待取 · 下课顺路` : '菜鸟/淘宝自动识别',
+                          onOpen: () => {
+                            haptic('light')
+                            props.onOpenParcels?.()
+                          }
+                        })
+                      }
+                      if (props.onOpenUjing) {
+                        allTools.push({
+                          key: 'ujing',
+                          icon: 'qr',
+                          hue: 'hue-teal',
+                          title: 'U净洗衣',
+                          sub: '一键直达支付宝小程序',
+                          onOpen: () => {
+                            haptic('light')
+                            props.onOpenUjing?.()
+                          }
+                        })
+                      }
 
                       const pinnedSet = new Set(pinnedCards)
                       const unpinnedTools = allTools.filter((t) => !pinnedSet.has(t.key))
@@ -2968,6 +3086,20 @@ export function Home(props: HomeProps) {
             title: '体质测试',
             sub: '通过学校 WebVPN 直连查询河科大体测成绩与单项指标',
             onOpen: () => props.onOpenFitness?.()
+          },
+          parcels: {
+            icon: 'folder',
+            hue: 'hue-amber',
+            title: '顺路取件码',
+            sub: '纯本地识别菜鸟/淘宝取件码，下课顺路提醒去驿站',
+            onOpen: () => props.onOpenParcels?.()
+          },
+          ujing: {
+            icon: 'qr',
+            hue: 'hue-teal',
+            title: 'U净洗衣',
+            sub: '通过官方精确协议直达支付宝 U净洗衣小程序，免二次扫码',
+            onOpen: () => props.onOpenUjing?.()
           }
         }
         const meta = metaMap[pinMenuKey]

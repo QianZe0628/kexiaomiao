@@ -981,27 +981,35 @@ function HekehuiUgcModalInner(props: {
 
         {errorMsg ? <p className="hk-ugc-error">{errorMsg}</p> : null}
 
-        <div className="hk-ugc-actions">
+        <div className="sheet-actions">
           {isEditing ? (
             <>
+              <button type="button" className="sheet-btn sheet-btn-cancel" disabled={submitting} onClick={exitEditMode}>
+                取消
+              </button>
               <button
                 type="button"
-                className="primary"
+                className="sheet-btn sheet-btn-primary"
                 disabled={submitting}
                 onClick={() => void handleSaveEdit()}
               >
                 <Icon name="upload" /> {submitting ? progressText || '正在保存…' : '保存修改'}
               </button>
-              <button type="button" className="softbtn" disabled={submitting} onClick={exitEditMode}>
-                取消
-              </button>
             </>
           ) : (
             <>
+              <button
+                type="button"
+                className="sheet-btn sheet-btn-cancel"
+                disabled={submitting}
+                onClick={() => void handleCopySubmit()}
+              >
+                <Icon name="copy" /> 复制发群审核
+              </button>
               {workerUrl ? (
                 <button
                   type="button"
-                  className="primary"
+                  className="sheet-btn sheet-btn-primary"
                   disabled={submitting}
                   onClick={() => void handleWorkerSubmit()}
                 >
@@ -1019,20 +1027,12 @@ function HekehuiUgcModalInner(props: {
               ) : (
                 <button
                   type="button"
-                  className="primary"
+                  className="sheet-btn sheet-btn-primary"
                   onClick={() => void handleGithubSubmit()}
                 >
                   <Icon name="external" /> 打开审核单提交
                 </button>
               )}
-              <button
-                type="button"
-                className="softbtn"
-                disabled={submitting}
-                onClick={() => void handleCopySubmit()}
-              >
-                <Icon name="copy" /> 复制发群审核
-              </button>
             </>
           )}
         </div>

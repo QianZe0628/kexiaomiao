@@ -620,7 +620,7 @@ export const chargeBackend = createChargeBackend({
   store: deviceStore,
   platform: 'android',
   deviceModel: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 120) : 'unknown',
-  appVersion: '0.4.2',
+  appVersion: '0.4.3',
   clientSource: 'kexiaomiao-android',
   visitorId: resolveChargeVisitorId
 })

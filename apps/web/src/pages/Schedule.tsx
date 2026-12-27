@@ -85,6 +85,8 @@ export function Schedule(props: {
   onAddCustom?: () => void
   onResetEdits?: () => void
   onOpenCalendarSync?: () => void
+  courseAlarmEnabled?: boolean
+  onOpenCourseAlarm?: () => void
 }) {
   const { week, view, day, todayWeekday, isCurrentWeek, dateLabel, dateFull, sessions, conflicts, refreshing } = props
   const extras = props.extras || []
@@ -303,7 +305,7 @@ export function Schedule(props: {
           </div>
         </div>
 
-        {(props.onAddCustom || props.onOpenCalendarSync || (props.editCount ?? 0) > 0) && (
+        {(props.onAddCustom || props.onOpenCalendarSync || props.onOpenCourseAlarm || (props.editCount ?? 0) > 0) && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
             {props.onAddCustom ? (
               <button
@@ -329,6 +331,26 @@ export function Schedule(props: {
                 }}
               >
                 <Icon name="calendar" /> 同步日历 / 导出
+              </button>
+            ) : null}
+            {props.onOpenCourseAlarm ? (
+              <button
+                type="button"
+                className="sm-reset"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  ...(props.courseAlarmEnabled
+                    ? { background: 'var(--accent-soft)', color: 'var(--accent)', fontWeight: 700 }
+                    : {})
+                }}
+                onClick={() => {
+                  haptic('light')
+                  props.onOpenCourseAlarm?.()
+                }}
+              >
+                <Icon name="alarm" /> {props.courseAlarmEnabled ? '课表闹钟 · 开' : '课表闹钟'}
               </button>
             ) : null}
             {(props.editCount ?? 0) > 0 && props.onResetEdits ? (

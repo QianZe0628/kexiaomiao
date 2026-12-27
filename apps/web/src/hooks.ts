@@ -1,19 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
+import { toast as sonnerToast } from 'sonner'
 
-/** 轻提示：新提示会顶掉旧提示并重新计时，卸载时清理定时器 */
+/** 轻提示：统一桥接 Sonner 苹果堆叠式弹簧胶囊 */
 export function useToast(duration = 2400) {
-  const [message, setMessage] = useState('')
-  const timer = useRef<number | undefined>(undefined)
   const toast = useCallback(
     (msg: string) => {
-      setMessage(msg)
-      window.clearTimeout(timer.current)
-      timer.current = window.setTimeout(() => setMessage(''), duration)
+      const text = String(msg || '').trim()
+      if (!text) return
+      if (/失败|错误|无效/.test(text)) {
+        sonnerToast.error(text, { duration })
+      } else if (/未检测|暂未|请先|尚未/.test(text)) {
+        sonnerToast.warning(text, { duration })
+      } else if (/成功|已同步|已复制|已开启|已标记|已还原|已清除|已识别|已完成|已安排/.test(text)) {
+        sonnerToast.success(text, { duration })
+      } else {
+        sonnerToast(text, { duration })
+      }
     },
     [duration]
   )
-  useEffect(() => () => window.clearTimeout(timer.current), [])
-  return { message, toast }
+  return { message: '', toast }
 }
 
 const backHandlers: Array<() => boolean> = []

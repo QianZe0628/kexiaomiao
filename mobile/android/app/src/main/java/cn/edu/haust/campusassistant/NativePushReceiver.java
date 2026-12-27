@@ -36,6 +36,7 @@ public class NativePushReceiver extends BroadcastReceiver {
     public static final String CHANNEL_EXAM = "haust_exam";
     public static final String CHANNEL_POWER = "haust_power";
     public static final String CHANNEL_DIGEST = "haust_digest";
+    public static final String CHANNEL_PARCEL = "haust_parcel";
     public static final String CHANNEL_DDL = "haust_ddl_v2";
     public static final String CHANNEL_DDL_LEGACY = "haust_ddl";
     public static final String CHANNEL_WAKEUP_ALARM = "haust_wakeup_alarm";
@@ -124,7 +125,7 @@ public class NativePushReceiver extends BroadcastReceiver {
         }
         if (CHANNEL_COURSE.equals(raw) || CHANNEL_EXAM.equals(raw)
                 || CHANNEL_POWER.equals(raw) || CHANNEL_DIGEST.equals(raw)
-                || CHANNEL_WAKEUP_ALARM.equals(raw)) {
+                || CHANNEL_PARCEL.equals(raw) || CHANNEL_WAKEUP_ALARM.equals(raw)) {
             return raw;
         }
         return CHANNEL_COURSE;
@@ -140,6 +141,7 @@ public class NativePushReceiver extends BroadcastReceiver {
         createChannel(nm, CHANNEL_EXAM, "考试与作业截止", "教务考试倒计时与学习通作业截止提醒", NotificationManager.IMPORTANCE_HIGH);
         createChannel(nm, CHANNEL_POWER, "低电量预警", "宿舍电费或空调电费低于设定阈值时提醒", NotificationManager.IMPORTANCE_HIGH);
         createChannel(nm, CHANNEL_DIGEST, "每日早报", "每日定时汇总今日课程安排与近期考试", NotificationManager.IMPORTANCE_DEFAULT);
+        createChannel(nm, CHANNEL_PARCEL, "顺路取件提醒", "下课顺路驿站取件码置顶提醒", NotificationManager.IMPORTANCE_HIGH);
         createDdlAlarmChannel(nm);
         createWakeupAlarmChannel(nm);
     }
@@ -254,7 +256,7 @@ public class NativePushReceiver extends BroadcastReceiver {
                 .setPriority(priority)
                 .setCategory(isDdl
                         ? NotificationCompat.CATEGORY_ALARM
-                        : CHANNEL_COURSE.equals(safeChannel) || CHANNEL_EXAM.equals(safeChannel)
+                        : CHANNEL_COURSE.equals(safeChannel) || CHANNEL_EXAM.equals(safeChannel) || CHANNEL_PARCEL.equals(safeChannel)
                         ? NotificationCompat.CATEGORY_REMINDER
                         : NotificationCompat.CATEGORY_STATUS)
                 .setContentIntent(contentIntent);

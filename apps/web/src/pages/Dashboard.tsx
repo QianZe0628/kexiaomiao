@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TouchEvent } from 'react'
 import { Icon } from '../icons'
 import { Empty, Modal, PageHeader } from '../components/ui'
 import { LiquidSegmented } from '../components/LiquidSegmented'
 import { data } from '../api'
 import { buildDemoChaoxingCourses } from '../demoData'
+import {
+  evaluateChaoxingDdl,
+  formatDdlCountdown,
+  type DdlRescuePrefs
+} from '../lib/chaoxing-ddl'
 import { haptic } from '../haptics'
 import {
   CHAOXING_DOWNLOAD_HISTORY_EVENT,
@@ -389,6 +394,8 @@ export function Dashboard(props: {
   onLogout?: () => void
   onOpenItem: (url: string, title: string, downloadSubDir?: string) => void
   onLaunchApp: () => void
+  ddlPrefs?: DdlRescuePrefs
+  onOpenDdlSettings?: () => void
 }) {
   const [section, setSection] = useState<Section>('todo')
   const [todoFilter, setTodoFilter] = useState<TodoFilter>('all')
@@ -559,6 +566,17 @@ export function Dashboard(props: {
   allTodos.sort((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity))
   const todos = allTodos.filter((item) => !isManualDone(getChaoxingTodoKey(item)))
   const manualDoneTodos = allTodos.filter((item) => isManualDone(getChaoxingTodoKey(item)))
+  const ddlPlan = useMemo(
+    () =>
+      evaluateChaoxingDdl({
+        dashboard: dash,
+        ignoredCourses: ignored,
+        manualDone
+      }),
+    [dash, ignored, manualDone]
+  )
+  const urgentDdlCount = ddlPlan.items.filter((i) => i.severity === 'critical' || i.severity === 'soon').length
+  const topDdl = ddlPlan.primary || ddlPlan.items[0] || null
 
   const canLoad = props.supported && !props.demoMode && !props.examSafeMode && loggedIn && !dash?.authRequired
   useEffect(() => {
@@ -767,6 +785,20 @@ export function Dashboard(props: {
         onRefresh={() => courseSection && canLoad ? void load(courseSection, ignored, true) : props.onRefresh()}
         extra={
           <div className="dash-actions">
+            {props.onOpenDdlSettings && (props.supported || props.demoMode) && (
+              <button
+                className="mark-all-btn"
+                type="button"
+                style={
+                  props.ddlPrefs?.strongAlert3h
+                    ? { background: 'var(--accent-soft)', color: 'var(--accent)', fontWeight: 700 }
+                    : undefined
+                }
+                onClick={props.onOpenDdlSettings}
+              >
+                DDL 强提醒{props.ddlPrefs?.strongAlert3h ? ' · 开' : ''}
+              </button>
+            )}
             {(props.supported || props.demoMode) && (
               <button className="mark-all-btn" type="button" onClick={() => setSettingsOpen(true)}>
                 设置{ignored.length ? `(${ignored.length})` : ''}
@@ -780,6 +812,51 @@ export function Dashboard(props: {
           </div>
         }
       />
+
+      {topDdl && !props.examSafeMode ? (
+        <div
+          className="card"
+          style={{
+            margin: '0 0 10px',
+            padding: '10px 12px',
+            borderLeft: `3.5px solid ${ddlPlan.hasCritical ? '#ef4444' : '#f59e0b'}`,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 10
+          }}
+        >
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: ddlPlan.hasCritical ? '#ef4444' : 'var(--text)' }}>
+              {ddlPlan.hasCritical
+                ? `紧急 DDL（3 小时内 ${ddlPlan.criticalItems.length} 项）`
+                : `24 小时内临近截止（${urgentDdlCount} 项）`}
+            </div>
+            <div
+              style={{
+                fontSize: 12,
+                color: 'var(--muted)',
+                marginTop: 2,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              {topDdl.title} · 剩 {formatDdlCountdown(topDdl.remainingMs).compact}
+            </div>
+          </div>
+          {props.onOpenDdlSettings ? (
+            <button
+              type="button"
+              className="softbtn"
+              style={{ flexShrink: 0, padding: '6px 10px', fontSize: 12, fontWeight: 600 }}
+              onClick={props.onOpenDdlSettings}
+            >
+              {props.ddlPrefs?.strongAlert3h ? '查看详情' : '开启强提醒'}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {settingsOpen && (
         <Modal title="学习设置" onClose={() => setSettingsOpen(false)}>

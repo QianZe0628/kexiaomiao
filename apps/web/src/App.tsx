@@ -1,5 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { AnimatePresence, motion } from 'motion/react'
+import { Toaster } from 'sonner'
 import { Icon } from './icons'
 import { AboutModal, ConflictModal, CourseModal, ThemeModal } from './components/InfoModals'
 import { ScheduleEditModal, type ScheduleEditDraft } from './components/ScheduleEditModal'
@@ -34,6 +36,45 @@ const MentorsPage = lazy(() => import('./pages/MentorsPage').then((m) => ({ defa
 const FoodPickerPage = lazy(() => import('./pages/FoodPickerPage').then((m) => ({ default: m.FoodPickerPage })))
 const GradesPage = lazy(() => import('./pages/GradesPage').then((m) => ({ default: m.GradesPage })))
 const FitnessPage = lazy(() => import('./pages/FitnessPage').then((m) => ({ default: m.FitnessPage })))
+const ParcelsPage = lazy(() => import('./pages/ParcelsPage').then((m) => ({ default: m.ParcelsPage })))
+import { CourseAlarmModal } from './components/CourseAlarmModal'
+import { DdlAlertModal } from './components/DdlAlertModal'
+import { TermReportModal } from './components/TermReportModal'
+import { UJING_ALIPAY_APP } from './lib/alipay-shortcuts'
+import {
+  clearCourseAlarmPrefs,
+  readCourseAlarmPrefs,
+  writeCourseAlarmPrefs,
+  type CourseAlarmPrefs
+} from './lib/course-alarm'
+import {
+  clearDdlRescuePrefs,
+  evaluateChaoxingDdl,
+  readDdlRescuePrefs,
+  writeDdlRescuePrefs,
+  type DdlRescuePrefs
+} from './lib/chaoxing-ddl'
+import {
+  clearStoredParcels,
+  evaluateAfterClassParcels,
+  mergeParcelNotices,
+  readParcelPrefs,
+  readStoredParcels,
+  writeParcelPrefs,
+  writeStoredParcels,
+  type ParcelItem,
+  type ParcelNotice,
+  type ParcelPrefs
+} from './lib/parcels'
+import { useParcelImport } from './android/lib/parcel-import'
+import { buildTermReport } from './lib/term-report'
+import {
+  readUsageStats,
+  recordAppOpen,
+  recordFeatureUse,
+  recordParcelPicked
+} from './lib/usage-stats'
+import { detectDefaultCampus } from './campus-map'
 import { ContributorHeaderPill } from './components/ContributorSupport'
 import { readDauEnabled, setDauAppVersion, startDailyActiveReporter, subscribeDauEnabled, trackAppEvent } from './lib/dau'
 import { clearDiagnosticLogs } from './lib/diagnostics'
@@ -171,7 +212,7 @@ import type { AirconRoom, AirconElectricityResult } from './types/aircon-electri
 import type { DormRoom, DormElectricityResult } from './types/dorm-electricity'
 
 type Tab = AppTab
-type Sub = null | 'schedule' | 'notices' | 'card' | 'exam' | 'classrooms' | 'mentors' | 'food' | 'fitness' | 'ai'
+type Sub = null | 'schedule' | 'notices' | 'card' | 'exam' | 'classrooms' | 'mentors' | 'food' | 'fitness' | 'ai' | 'parcels'
 
 const READ_KEY = 'haust-kxm-read-v1'
 const VIEW_KEY = 'haust-kxm-sched-view'
@@ -666,7 +707,7 @@ export default function App() {
   })
   const noticeRequestId = useRef(0)
 
-  const { message: toastMsg, toast } = useToast()
+  const { toast } = useToast()
 
   /* ---------------- 主题 ---------------- */
   useEffect(() => {
@@ -863,6 +904,52 @@ export default function App() {
   const [pushPrefs, setPushPrefs] = useState<NativePushPrefs>(readNativePushPrefs)
   const [pushScheduledCount, setPushScheduledCount] = useState(0)
   const [pushNextItem, setPushNextItem] = useState<NativePushScheduleItem | null>(null)
+  const [courseAlarmPrefs, setCourseAlarmPrefs] = useState<CourseAlarmPrefs>(readCourseAlarmPrefs)
+  const [courseAlarmOpen, setCourseAlarmOpen] = useState(false)
+  const [ddlPrefs, setDdlPrefs] = useState<DdlRescuePrefs>(readDdlRescuePrefs)
+  const [ddlAlertOpen, setDdlAlertOpen] = useState(false)
+  const [parcels, setParcels] = useState<ParcelItem[]>(readStoredParcels)
+  const [parcelPrefs, setParcelPrefs] = useState<ParcelPrefs>(readParcelPrefs)
+  const [termReportOpen, setTermReportOpen] = useState(false)
+
+  useEffect(() => {
+    recordAppOpen()
+  }, [])
+
+  const activeCampusId = useMemo(
+    () => detectDefaultCampus({ dormRoom: dormRoom?.buildName || airconRoom?.buildName || '' }),
+    [dormRoom?.buildName, airconRoom?.buildName]
+  )
+
+  const handleIncomingParcelNotices = useCallback(
+    (incoming: ParcelNotice[]) => {
+      if (!incoming.length) return
+      setParcels((prev) => {
+        const merged = mergeParcelNotices(prev, incoming, activeCampusId)
+        writeStoredParcels(merged)
+        return merged
+      })
+    },
+    [activeCampusId]
+  )
+
+  const parcelImport = useParcelImport(!demoMode && !onboardingOpen, handleIncomingParcelNotices)
+
+  const handleChangeParcels = useCallback((next: ParcelItem[]) => {
+    setParcels(writeStoredParcels(next))
+  }, [])
+
+  const handleChangeParcelPrefs = useCallback((next: ParcelPrefs) => {
+    setParcelPrefs(writeParcelPrefs(next))
+  }, [])
+
+  const handleChangeCourseAlarmPrefs = useCallback((next: CourseAlarmPrefs) => {
+    setCourseAlarmPrefs(writeCourseAlarmPrefs(next))
+  }, [])
+
+  const handleChangeDdlPrefs = useCallback((next: DdlRescuePrefs) => {
+    setDdlPrefs(writeDdlRescuePrefs(next))
+  }, [])
 
   const syncPushSchedulesNow = useCallback(async (overridePrefs?: NativePushPrefs) => {
     if (demoModeRef.current || onboardingOpenRef.current) return
@@ -879,13 +966,20 @@ export default function App() {
         dormElectricity: dormResult,
         airconElectricity: airconResult,
         notices: studentOnlyNotices ? notices.filter(isStudentRelevantNotice) : notices,
-        subscribedColleges: subscribedCollegeList
+        subscribedColleges: subscribedCollegeList,
+        ddlAlertPrefs: ddlPrefs,
+        chaoxingIgnoredCourses: readChaoxingIgnoredCourses(),
+        chaoxingManualDone: readChaoxingManualDone(),
+        courseAlarmPrefs,
+        parcels,
+        parcelPrefs,
+        campusId: activeCampusId
       },
       activePrefs
     )
     setPushScheduledCount(res.scheduled)
     setPushNextItem(res.nextItem)
-  }, [pushPrefs, effectiveTable, week, exams, chaoxingDash, dormResult, airconResult, notices, studentOnlyNotices, subscribedColleges])
+  }, [pushPrefs, effectiveTable, week, exams, chaoxingDash, dormResult, airconResult, notices, studentOnlyNotices, subscribedColleges, ddlPrefs, courseAlarmPrefs, parcels, parcelPrefs, activeCampusId])
 
   const handleChangePushPrefs = useCallback(async (next: NativePushPrefs) => {
     writeNativePushPrefs(next)
@@ -924,6 +1018,13 @@ export default function App() {
       } else if (route === 'chargers') {
         setSub(null)
         setTab('chargers')
+      } else if (route === 'parcels') {
+        setTab('home')
+        setSub('parcels')
+      } else if (route === 'ddl-alert') {
+        setSub(null)
+        setTab('dashboard')
+        setDdlAlertOpen(true)
       } else {
         setSub(null)
         setTab('home')
@@ -1559,6 +1660,12 @@ export default function App() {
     clearHomeSnapshot()
     clearExamResourcePrefs()
     clearGradeDraft()
+    clearStoredParcels()
+    setParcels([])
+    clearCourseAlarmPrefs()
+    setCourseAlarmPrefs(readCourseAlarmPrefs())
+    clearDdlRescuePrefs()
+    setDdlPrefs(readDdlRescuePrefs())
     try { localStorage.removeItem('haust:fitness:lastUrl') } catch { /* disabled */ }
   }, [])
   const didInitReal = useRef(false)
@@ -3018,7 +3125,76 @@ export default function App() {
   }, [gradesActive, gradesData, refreshGrades])
 
   const body = (() => {
-    if (sub === 'ai') return <AIPage onBack={() => setSub(null)} studentName={status?.studentName} />
+    if (sub === 'ai')
+      return (
+        <Suspense fallback={<div className="empty" style={{ paddingTop: 96 }}>正在加载科小喵助手…</div>}>
+          <AIPage
+            onBack={() => setSub(null)}
+            studentName={status?.studentName}
+            localSnapshot={{
+              campus: activeCampusId,
+              week,
+              demoMode,
+              lastSync,
+              table: effectiveTable,
+              exams,
+              tasks: chaoxingDash
+                ? [
+                    ...(chaoxingDash.works || []).filter((w) => w.uncommitted).map((w) => `${w.course} · ${w.title}`),
+                    ...(chaoxingDash.exams || []).filter((e) => !e.finished && !e.expired).map((e) => `${e.course} · ${e.title}`)
+                  ]
+                : null,
+              notices: visibleNotices,
+              chargers: chView,
+              catalog: null,
+              parcels: parcels.map((p) => ({
+                id: p.id,
+                code: p.code,
+                brand: p.brand,
+                stationName: p.stationName,
+                campusId: p.campusId,
+                nearGate: p.nearGate,
+                locationHint: p.locationHint,
+                pickedUpAt: p.pickedUpAt ? Date.parse(p.pickedUpAt) || 1 : undefined
+              })),
+              airconKwh: airconResult?.status === 'ok' ? airconResult.reading.remainingKwh : null,
+              dormKwh: dormResult?.status === 'ok' ? dormResult.reading.remainingKwh : null,
+              cardBalance: cdView?.balance != null && Number.isFinite(Number(cdView.balance)) ? Number(cdView.balance) : null
+            }}
+            onLocalAsked={() => recordFeatureUse('ai')}
+          />
+        </Suspense>
+      )
+    if (sub === 'parcels') {
+      const afterClassPlan = evaluateAfterClassParcels({
+        todaySessions,
+        parcels,
+        campusId: activeCampusId,
+        userLocation,
+        dormOrigin: {
+          name: dormRoom?.buildName || airconRoom?.buildName || (activeCampusId === 'xiyuan' ? '西苑宿舍区' : '开元宿舍区'),
+          center: activeCampusId === 'xiyuan' ? [112.4167, 34.6584] : [112.4223, 34.6024],
+          campusId: activeCampusId,
+          exact: false
+        }
+      })
+      return (
+        <Suspense fallback={<div className="empty" style={{ paddingTop: 96 }}>正在加载顺路取件码…</div>}>
+          <ParcelsPage
+            items={parcels}
+            prefs={parcelPrefs}
+            campusId={activeCampusId}
+            afterClassPlan={afterClassPlan}
+            importControls={parcelImport.controls}
+            onChangeItems={handleChangeParcels}
+            onChangePrefs={handleChangeParcelPrefs}
+            onPickUp={() => recordParcelPicked()}
+            onToast={toast}
+            onBack={() => setSub(null)}
+          />
+        </Suspense>
+      )
+    }
     if (sub === 'fitness')
       return (
         <Suspense fallback={<div className="empty" style={{ paddingTop: 96 }}>正在加载体质测试…</div>}>
@@ -3269,6 +3445,8 @@ export default function App() {
             toast('已还原为教务原始课表')
           }}
           onOpenCalendarSync={() => setModal({ kind: 'calendarSync' })}
+          courseAlarmEnabled={courseAlarmPrefs.enabled}
+          onOpenCourseAlarm={() => setCourseAlarmOpen(true)}
           onConflict={() => setModal({ kind: 'conflict' })}
           loggedIn={!!status?.loggedIn}
           hasTable={hasTable}
@@ -3353,8 +3531,20 @@ export default function App() {
           onOpenFood={() => setSub('food')}
           gradesData={gradesData}
           fitnessData={fitnessData}
+          parcelsPendingCount={parcels.filter((p) => !p.pickedUpAt).length}
+          parcelsNextCode={parcels.find((p) => !p.pickedUpAt)?.code ?? null}
           onOpenGrades={openGrades}
           onOpenFitness={() => setSub('fitness')}
+          onOpenParcels={() => {
+            recordFeatureUse('parcels')
+            setSub('parcels')
+          }}
+          onOpenUjing={() => {
+            recordFeatureUse('scan')
+            void data.openExternal(UJING_ALIPAY_APP).then((ok) => {
+              if (!ok) toast('未检测到支付宝，请先安装支付宝后重试')
+            })
+          }}
           onOpenChargers={() => {
             setSub(null)
             setTab('chargers')
@@ -3416,6 +3606,8 @@ export default function App() {
           onLogout={() => setModal({ kind: 'logoutChaoxing' })}
           onOpenItem={openChaoxingItem}
           onLaunchApp={() => void launchChaoxingApp()}
+          ddlPrefs={ddlPrefs}
+          onOpenDdlSettings={() => setDdlAlertOpen(true)}
         />
       )
     return (
@@ -3432,6 +3624,11 @@ export default function App() {
         onLogin={onLoginTap}
         onReplayOnboarding={replayOnboarding}
         onPreviewNewYear={() => setNewYearSplashMode('preview')}
+        onOpenTermReport={() => setTermReportOpen(true)}
+        onOpenCourseAlarm={() => setCourseAlarmOpen(true)}
+        courseAlarmEnabled={courseAlarmPrefs.enabled}
+        onOpenDdlSettings={() => setDdlAlertOpen(true)}
+        ddlStrongAlertEnabled={ddlPrefs.strongAlert3h}
         chaoxingSupported={supportsChaoxing()}
         chaoxingLoggedIn={!!chaoxingDash?.loggedIn && !demoMode}
         onLogoutChaoxing={() => setModal({ kind: 'logoutChaoxing' })}
@@ -3468,6 +3665,7 @@ export default function App() {
         }}
         onClearCache={async () => {
           resetSchool()
+          await parcelImport.disable().catch(() => {})
           await data.clearCache()
           clearChaoxingState()
           clearDiagnosticLogs()
@@ -3483,6 +3681,7 @@ export default function App() {
             return
           }
           resetSchool()
+          await parcelImport.disable().catch(() => {})
           await data.clearCache()
           await cancelAllNativePush(true)
           setPushScheduledCount(0)
@@ -3542,7 +3741,7 @@ export default function App() {
           onSkip={handleOnboardingSkip}
           onRevealComplete={handleOnboardingRevealComplete}
         />
-        {toastMsg ? <div className="toast" role="status" aria-live="polite">{toastMsg}</div> : null}
+        <Toaster position="top-center" richColors theme={theme} />
       </>
     )
   }
@@ -3570,6 +3769,7 @@ export default function App() {
         />
       ) : null}
       <div
+        vaul-drawer-wrapper=""
         className={`shell${homeReveal ? ' is-capsule-revealing' : onboardingOpen ? ' is-premounted-behind' : ''}`}
         aria-hidden={onboardingOpen && !homeReveal ? true : undefined}
         style={
@@ -3613,12 +3813,26 @@ export default function App() {
             refreshing={gradesActive ? gradesRefreshing : tab === 'dashboard' ? chaoxingLoading : refreshing}
             onRefresh={() => gradesActive ? refreshGrades() : tab === 'dashboard' ? refreshChaoxing({ force: true }) : manualRefresh()}
           >
-            <div
-              className={`page${sub ? ' page-push-enter' : tabSlideDir === 'left' ? ' page-slide-left' : tabSlideDir === 'right' ? ' page-slide-right' : ''}`}
-              key={sub || tab}
-            >
-              <Suspense fallback={<div className="empty">正在加载…</div>}>{body}</Suspense>
-            </div>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                className="page"
+                key={sub || tab}
+                initial={
+                  sub
+                    ? { opacity: 0, x: 38, scale: 0.985 }
+                    : tabSlideDir === 'left'
+                      ? { opacity: 0, x: 20 }
+                      : tabSlideDir === 'right'
+                        ? { opacity: 0, x: -20 }
+                        : { opacity: 0 }
+                }
+                animate={{ opacity: 1, x: 0, scale: 1 }}
+                exit={sub ? { opacity: 0, x: 18 } : { opacity: 0 }}
+                transition={{ type: 'spring', stiffness: 380, damping: 34, mass: 0.8 }}
+              >
+                <Suspense fallback={<div className="empty">正在加载…</div>}>{body}</Suspense>
+              </motion.div>
+            </AnimatePresence>
           </PullToRefresh>
         </main>
       </div>
@@ -3635,13 +3849,6 @@ export default function App() {
           setNavDragPos(null)
         }}
       >
-        <span
-          className="mobile-nav-pill"
-          aria-hidden="true"
-          style={{
-            transform: `translate3d(${(navDragPos !== null ? navDragPos : Math.max(0, NAV.findIndex(([t]) => t === tab))) * 100}%, 0, 0)`
-          }}
-        />
         {NAV.map(([t, label, icon], idx) => {
           const active = !sub && (navDragPos !== null ? Math.round(navDragPos) === idx : tab === t)
           return (
@@ -3658,9 +3865,22 @@ export default function App() {
               }}
               aria-current={active ? 'page' : undefined}
             >
-              <span className="navicon">
+              {active ? (
+                <motion.span
+                  layoutId="kxm-active-tab-pill"
+                  className="motion-nav-pill"
+                  aria-hidden="true"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.72 }}
+                />
+              ) : null}
+              <motion.span
+                className="navicon"
+                whileTap={{ scale: 0.86 }}
+                animate={{ scale: active ? 1.1 : 1, y: active ? -1 : 0 }}
+                transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+              >
                 <Icon name={icon} />
-              </span>
+              </motion.span>
               <span className="navlabel">{label}</span>
             </button>
           )
@@ -3715,7 +3935,50 @@ export default function App() {
           />
         </Suspense>
       ) : null}
-      {toastMsg ? <div className="toast" role="status" aria-live="polite">{toastMsg}</div> : null}
+      {courseAlarmOpen ? (
+        <CourseAlarmModal
+          prefs={courseAlarmPrefs}
+          table={effectiveTable}
+          currentWeek={week}
+          exams={exams}
+          onChange={handleChangeCourseAlarmPrefs}
+          onToast={toast}
+          onClose={() => setCourseAlarmOpen(false)}
+        />
+      ) : null}
+      {ddlAlertOpen ? (
+        <DdlAlertModal
+          prefs={ddlPrefs}
+          plan={evaluateChaoxingDdl({
+            dashboard: chaoxingDash,
+            ignoredCourses: readChaoxingIgnoredCourses(),
+            manualDone: readChaoxingManualDone()
+          })}
+          onChange={handleChangeDdlPrefs}
+          onOpenItem={openChaoxingItem}
+          onToast={toast}
+          onClose={() => setDdlAlertOpen(false)}
+        />
+      ) : null}
+      {termReportOpen ? (
+        <TermReportModal
+          report={buildTermReport({
+            studentName: status?.studentName,
+            campusId: activeCampusId,
+            currentWeek: week,
+            table: effectiveTable,
+            exams,
+            chaoxingDash,
+            notices: visibleNotices,
+            readNoticeIds: [...readIds],
+            favoriteResourcesCount: 0,
+            dormLabel: dormRoom?.buildName || airconRoom?.buildName || '',
+            usageStats: readUsageStats()
+          })}
+          onClose={() => setTermReportOpen(false)}
+        />
+      ) : null}
+      <Toaster position="top-center" richColors theme={theme} />
     </>
   )
 }

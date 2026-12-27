@@ -73,7 +73,7 @@ export function useParcelImport(active: boolean, save: (pending: ParcelNotice[])
       const isGranted = latest ? latest.granted : access.granted
       if (enabled === undefined || (enabled && !isGranted)) await native.openSettings()
     } catch {
-      setError('请在系统设置中搜索「通知使用权」，选择河科汇。')
+      setError('请在系统设置中搜索「通知使用权」，选择科小喵。')
     } finally {
       setBusy(false)
     }

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Empty, PageHeader } from '../components/ui'
 import { haptic } from '../haptics'
 import { Icon } from '../icons'
+import { AnimatedNumber } from '../components/AnimatedNumber'
 import {
   calcFitnessStandardScore,
   parseEnduranceTimeToSec,
@@ -397,7 +398,7 @@ export function FitnessPage(props: {
             </div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
               <strong style={{ fontSize: 36, fontWeight: 800, lineHeight: 1.1 }}>
-                {standardCalc.filledCount > 0 ? standardCalc.totalScore.toFixed(1) : '—'}
+                {standardCalc.filledCount > 0 ? <AnimatedNumber value={standardCalc.totalScore} decimals={1} /> : '—'}
                 <small style={{ fontSize: 14, fontWeight: 600, marginLeft: 4 }}>分</small>
               </strong>
               <span style={{ fontSize: 12, opacity: 0.92 }}>

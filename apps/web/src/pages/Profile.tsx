@@ -61,6 +61,11 @@ type ProfileProps = {
   demoMode?: boolean
   onReplayOnboarding: () => void
   onPreviewNewYear?: () => void
+  onOpenTermReport?: () => void
+  onOpenCourseAlarm?: () => void
+  courseAlarmEnabled?: boolean
+  onOpenDdlSettings?: () => void
+  ddlStrongAlertEnabled?: boolean
   onOpenExternal?: (url: string) => void
   onOpenGuide?: () => void
   onToast?: (msg: string) => void
@@ -527,6 +532,29 @@ export function Profile(props: ProfileProps) {
           badge: !pushEnabled && Boolean(props.hasCourses),
           dot: pushEnabled,
           onClick: () => navigate('notifications')
+        }] : []),
+        ...(props.onOpenCourseAlarm ? [{
+          title: '课表自动真响铃闹钟',
+          value: props.courseAlarmEnabled ? '已开启' : '未开启',
+          icon: 'alarm' as const,
+          tone: 'blue' as const,
+          dot: Boolean(props.courseAlarmEnabled),
+          onClick: props.onOpenCourseAlarm
+        }] : []),
+        ...(props.onOpenDdlSettings ? [{
+          title: '学习通 3h DDL 强提醒',
+          value: props.ddlStrongAlertEnabled ? '已开启' : '未开启',
+          icon: 'warning' as const,
+          tone: 'red' as const,
+          dot: Boolean(props.ddlStrongAlertEnabled),
+          onClick: props.onOpenDdlSettings
+        }] : []),
+        ...(props.onOpenTermReport ? [{
+          title: '2026–2027 学期小报告',
+          value: '本机足迹',
+          icon: 'sparkles' as const,
+          tone: 'violet' as const,
+          onClick: props.onOpenTermReport
         }] : []),
         ...(isAndroidWidgetSupported() ? [{
           title: '桌面小组件',

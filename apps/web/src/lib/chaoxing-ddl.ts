@@ -51,7 +51,7 @@ export type DdlRescuePrefs = {
 
 const DDL_PREFS_KEY = 'haust.chaoxing.ddl.prefs.v1'
 const DEFAULT_DDL_PREFS: DdlRescuePrefs = {
-  strongAlert3h: true,
+  strongAlert3h: false,
   snoozedUntil: {}
 }
 
@@ -69,7 +69,7 @@ export function readDdlRescuePrefs(nowMs = Date.now()): DdlRescuePrefs {
       }
     }
     return {
-      strongAlert3h: parsed.strongAlert3h !== false,
+      strongAlert3h: Boolean(parsed.strongAlert3h),
       snoozedUntil: snoozed
     }
   } catch {
@@ -86,6 +86,16 @@ export function writeDdlRescuePrefs(next: DdlRescuePrefs): DdlRescuePrefs {
     /* ignore storage errors */
   }
   return next
+}
+
+export function clearDdlRescuePrefs(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(DDL_PREFS_KEY)
+    }
+  } catch {
+    /* ignore */
+  }
 }
 
 function parseAbsoluteDeadlineMs(text: string, refNowMs: number): number | null {
