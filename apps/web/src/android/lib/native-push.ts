@@ -2,6 +2,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 import { periodTime, sessionsForWeek } from '../../adapters.ts'
 import { parseLeftTimeMinutes } from './chaoxing.ts'
 import { matchResourcesForCourse } from '../../lib/exam-resource-match.ts'
+import { buildDdlStrongAlertSchedules, type DdlRescuePrefs } from '../../lib/chaoxing-ddl.ts'
 import { buildCourseAlarmSchedules, readCourseAlarmPrefs, type CourseAlarmPrefs } from '../../lib/course-alarm.ts'
 import { buildParcelDismissalSchedules, type ParcelItem, type ParcelPrefs, type ResolvedDormLocation } from '../../lib/parcels.ts'
 import type { MapCampusId } from '../../campus-map.ts'
@@ -10,8 +11,8 @@ import type { ChaoxingDashboard, CourseTable, Exam } from '../../types.ts'
 import type { AirconElectricityResult } from '../../types/aircon-electricity.ts'
 import type { DormElectricityResult } from '../../types/dorm-electricity.ts'
 
-export type NativePushChannel = 'haust_course' | 'haust_exam' | 'haust_power' | 'haust_digest' | 'haust_parcel' | 'haust_wakeup_alarm'
-export type NativePushRoute = 'home' | 'schedule' | 'exam' | 'dashboard' | 'resources' | 'notices' | 'chargers' | 'parcels'
+export type NativePushChannel = 'haust_course' | 'haust_exam' | 'haust_power' | 'haust_digest' | 'haust_parcel' | 'haust_ddl' | 'haust_wakeup_alarm'
+export type NativePushRoute = 'home' | 'schedule' | 'exam' | 'dashboard' | 'resources' | 'notices' | 'chargers' | 'parcels' | 'ddl-alert'
 export type LiveChipMode = 'countdown' | 'room' | 'course'
 
 export interface NativePushScheduleItem {
@@ -67,6 +68,8 @@ export interface NativePushStatus {
   notificationsEnabled: boolean
   permissionGranted: boolean
   exactAlarmAllowed: boolean
+  canDrawOverlays?: boolean
+  canUseFullScreenIntent?: boolean
   liveUpdatesAllowed: boolean
   dndAccessGranted: boolean
   ignoringBatteryOptimizations: boolean
@@ -88,6 +91,9 @@ export interface NativePushSyncInput {
   notices?: Array<{ source: string; sourceName: string; id: string; title: string; date: string }>
   subscribedColleges?: Array<{ id: string; shortName: string; listUrl: string }>
   hekehuiResources?: ResourceItem[]
+  ddlAlertPrefs?: DdlRescuePrefs
+  chaoxingIgnoredCourses?: string[]
+  chaoxingManualDone?: Record<string, number>
   courseAlarmPrefs?: CourseAlarmPrefs
   parcels?: ParcelItem[]
   parcelPrefs?: ParcelPrefs
@@ -100,6 +106,9 @@ type NativePushPluginContract = {
   requestPermission(): Promise<NativePushStatus>
   openNotificationSettings(opts?: { promoted?: boolean }): Promise<{ opened: boolean }>
   openExactAlarmSettings(): Promise<{ opened: boolean }>
+  openOverlaySettings?(): Promise<{ opened: boolean }>
+  openFullScreenIntentSettings?(): Promise<{ opened: boolean }>
+  scheduleDdlPopupTest?(opts?: { delaySeconds?: number; title?: string; body?: string }): Promise<{ scheduled: boolean; exact?: boolean; triggerAt?: number; canDrawOverlays?: boolean }>
   openDndSettings(): Promise<{ opened: boolean }>
   openBatterySettings(): Promise<{ opened: boolean }>
   setHideFromRecents(opts: { enabled: boolean }): Promise<{ enabled: boolean }>
@@ -325,8 +334,11 @@ export function buildNativePushSchedules(
   prefs: NativePushPrefs,
   nowMs: number
 ): NativePushScheduleItem[] {
+  const ddlEnabled = Boolean(input.ddlAlertPrefs?.strongAlert3h && input.chaoxingDash?.loggedIn)
   const parcelEnabled = Boolean(input.parcelPrefs?.autoAfterClassNotify && input.parcels?.length)
-  if (!prefs.enabled && !parcelEnabled) return []
+  const alarmPrefsEarly = input.courseAlarmPrefs ?? readCourseAlarmPrefs()
+  const alarmEnabled = Boolean(alarmPrefsEarly.enabled && (input.table?.courses?.length || (alarmPrefsEarly.includeExams && input.exams?.length)))
+  if (!prefs.enabled && !ddlEnabled && !parcelEnabled && !alarmEnabled) return []
   const items: NativePushScheduleItem[] = []
   const minTrigger = nowMs + 15_000
   const nowDate = new Date(nowMs)
@@ -525,7 +537,29 @@ export function buildNativePushSchedules(
     }
   }
 
-  // 4. 每日课表自动真响铃闹钟（独立于常规通知总开关：按未来 14 天单双周课表与考表自动排程）
+  // 4. 学习通截止前 3h / 1h 手机级原生强提醒弹窗（haust_ddl_v2）
+  if (input.chaoxingDash?.loggedIn && input.ddlAlertPrefs?.strongAlert3h) {
+    const ddlAlerts = buildDdlStrongAlertSchedules({
+      dashboard: input.chaoxingDash,
+      ignoredCourses: input.chaoxingIgnoredCourses,
+      manualDone: input.chaoxingManualDone,
+      prefs: input.ddlAlertPrefs,
+      nowMs
+    })
+    for (const a of ddlAlerts) {
+      items.push({
+        id: stablePushId(a.key),
+        triggerAt: a.triggerAt,
+        channel: 'haust_ddl',
+        title: a.title,
+        body: a.body,
+        route: 'ddl-alert',
+        ongoing: true
+      })
+    }
+  }
+
+  // 5. 每日课表自动真响铃闹钟（独立于常规通知总开关：按未来 14 天单双周课表与考表自动排程）
   const alarmPrefs = input.courseAlarmPrefs ?? readCourseAlarmPrefs()
   if (alarmPrefs.enabled && (input.table?.courses?.length || (alarmPrefs.includeExams && input.exams?.length))) {
     const alarmSchedules = buildCourseAlarmSchedules({
@@ -794,6 +828,40 @@ export async function openNativeExactAlarmSettings(): Promise<boolean> {
     return Boolean((await NativePush.openExactAlarmSettings()).opened)
   } catch {
     return false
+  }
+}
+
+export async function openNativeOverlaySettings(): Promise<boolean> {
+  if (!isAndroidNativePushSupported() || !NativePush.openOverlaySettings) return false
+  try {
+    return Boolean((await NativePush.openOverlaySettings()).opened)
+  } catch {
+    return false
+  }
+}
+
+export async function openNativeFullScreenIntentSettings(): Promise<boolean> {
+  if (!isAndroidNativePushSupported() || !NativePush.openFullScreenIntentSettings) return false
+  try {
+    return Boolean((await NativePush.openFullScreenIntentSettings()).opened)
+  } catch {
+    return false
+  }
+}
+
+export async function scheduleNativeDdlPopupTest(opts?: {
+  delaySeconds?: number
+  title?: string
+  body?: string
+}): Promise<{ scheduled: boolean; exact: boolean; triggerAt?: number }> {
+  if (!isAndroidNativePushSupported() || !NativePush.scheduleDdlPopupTest) {
+    return { scheduled: false, exact: false }
+  }
+  try {
+    const res = await NativePush.scheduleDdlPopupTest(opts)
+    return { scheduled: Boolean(res?.scheduled), exact: Boolean(res?.exact), triggerAt: res?.triggerAt }
+  } catch {
+    return { scheduled: false, exact: false }
   }
 }
 
