@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-19",
+  "updatedAt": "2026-12-27",
   "colleges": [
     {
       "id": "jd",
@@ -3234,7 +3234,7 @@
       "collegeId": "cl",
       "collegeName": "材料科学与工程学院",
       "collegeShort": "材料学院",
-      "title": "副教授",
+      "title": "教授",
       "degreeType": "硕导",
       "directions": [
         "先进镁合金研究",
@@ -10450,9 +10450,13 @@
       "collegeId": "dk",
       "collegeName": "动物科技学院",
       "collegeShort": "动科学院",
-      "title": "",
+      "title": "教授",
       "degreeType": "",
-      "directions": [],
+      "directions": [
+        "生猪健康养殖与高效生产",
+        "畜禽遗传育种与资源利用",
+        "畜禽智慧养殖与环境控制"
+      ],
       "email": "",
       "homepageUrl": "https://dk.haust.edu.cn/content.jsp?urltype=news.NewsContentUrl&wbtreeid=1204&wbnewsid=14386",
       "hasProfile": true
@@ -10842,7 +10846,7 @@
       "collegeId": "dk",
       "collegeName": "动物科技学院",
       "collegeShort": "动科学院",
-      "title": "",
+      "title": "副教授",
       "degreeType": "",
       "directions": [],
       "email": "",
@@ -10855,7 +10859,7 @@
       "collegeId": "dk",
       "collegeName": "动物科技学院",
       "collegeShort": "动科学院",
-      "title": "",
+      "title": "副教授",
       "degreeType": "",
       "directions": [],
       "email": "",
@@ -10883,7 +10887,7 @@
       "collegeId": "dk",
       "collegeName": "动物科技学院",
       "collegeShort": "动科学院",
-      "title": "",
+      "title": "副教授",
       "degreeType": "",
       "directions": [],
       "email": "",
@@ -10896,9 +10900,12 @@
       "collegeId": "dk",
       "collegeName": "动物科技学院",
       "collegeShort": "动科学院",
-      "title": "",
+      "title": "副教授",
       "degreeType": "",
-      "directions": [],
+      "directions": [
+        "兽医学",
+        "肝脏疾病发生机理与动物疾病治疗"
+      ],
       "email": "",
       "homepageUrl": "https://dk.haust.edu.cn/content.jsp?urltype=news.NewsContentUrl&wbtreeid=1217&wbnewsid=7086",
       "hasProfile": true
@@ -10909,10 +10916,12 @@
       "collegeId": "dk",
       "collegeName": "动物科技学院",
       "collegeShort": "动科学院",
-      "title": "",
+      "title": "副教授",
       "degreeType": "",
-      "directions": [],
-      "email": "",
+      "directions": [
+        "细菌的致病机制及益生菌功能开发研究"
+      ],
+      "email": "Jiayanyan0120@163.com",
       "homepageUrl": "https://dk.haust.edu.cn/content.jsp?urltype=news.NewsContentUrl&wbtreeid=1220&wbnewsid=7096",
       "hasProfile": true
     },
