@@ -346,6 +346,101 @@ function validateQueryStdCountUrl(raw: string): string | undefined {
   return undefined
 }
 
+function collectPreElectIds(source: string): string[] {
+  const out = new Set<string>()
+  try {
+    const raw = assigned(source, 'preElectIds')
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        const id = record(item).id ?? record(item).lessonId ?? item
+        if (validId(id)) out.add(String(id))
+      }
+    } else if (raw !== null && typeof raw === 'object') {
+      for (const [key, val] of Object.entries(record(raw))) {
+        if (val === false || val === 'false' || val === null || val === undefined || val === '') continue
+        const normalized = key.replace(/^l(?=\d+$)/i, '')
+        if (validId(normalized)) out.add(normalized)
+      }
+    }
+  } catch {
+    // Ignore unparseable preElectIds declaration; bracket scan below still applies.
+  }
+  const stripped = stripJsComments(source)
+  const pattern = /(?:^|[^\w$])(?:window\s*\.\s*)?preElectIds\s*\[\s*['"]?l?(\d{1,20})['"]?\s*\]\s*=\s*(?!=)([^;\r\n,]+)/gi
+  for (const match of stripped.matchAll(pattern)) {
+    const rhs = match[2].trim().toLowerCase()
+    if (!rhs || rhs === 'false' || rhs === 'null' || rhs === 'undefined' || rhs === "''" || rhs === '""' || rhs === "'false'" || rhs === '"false"') {
+      continue
+    }
+    if (validId(match[1])) out.add(match[1])
+  }
+  return [...out]
+}
+
+function parseLessonArrayVar(source: string, name: string): unknown[] {
+  try {
+    const raw = assigned(source, name)
+    if (Array.isArray(raw)) return raw
+    if (typeof raw === 'string' && raw.trim().startsWith('[')) {
+      const parsed = parseJsLiteral(raw.trim())
+      if (Array.isArray(parsed)) return parsed
+    }
+  } catch {
+    return []
+  }
+  return []
+}
+
+function parseElectiveCourseRows(
+  rows: unknown[],
+  selected: Set<string>,
+  opts?: { preElected?: Set<string>; fromOtherRound?: boolean }
+): ElectiveCourse[] {
+  const courses = new Map<string, ElectiveCourse>()
+  for (const value of rows) {
+    const row = record(value)
+    const id = row.id ?? row.lessonId
+    const course = record(row.course)
+    const baseName = text(row.courseName ?? course.name ?? row.name)
+    if (!validId(id) || !baseName) throw new SyntaxError('教务课程缺少编号或名称')
+    const subName = text(row.subCourseName)
+    const name = subName && !baseName.includes(subName) ? `${baseName} · ${subName}` : baseName
+    const lessonId = String(id)
+    const category = label(row.courseTypeName ?? row.courseType ?? row.courseCategory ?? row.category ?? course.category)
+    const publicBucket = normalizePublicElectiveBucket(category)
+    const isPublicElective = publicBucket !== null || /公选|公共选修/.test(category)
+    const weeks = text(row.weeks ?? row.weekText)
+    const { slots, displayWeeks } = readSlots(row.arrangeInfo ?? row.activities ?? row.slots, weeks)
+    const remark = text(row.remark ?? row.lessonRemark ?? row.notes)
+    const scheduleText = text(row.scheduleText ?? row.arrangeText) || slots
+      .map((slot, idx) => {
+        const w = displayWeeks[idx] || slot.weeks
+        return [w && (w.endsWith('周') ? w : w + '周'), '周' + '一二三四五六日'[slot.weekday - 1], formatPeriodsRange(slot.periods), slot.room].filter(Boolean).join(' ')
+      }).join('；')
+    const preElected = Boolean(opts?.preElected?.has(lessonId))
+    const elected = Boolean(opts?.fromOtherRound) || preElected || selected.has(lessonId) || [true, 1, 'true', '1'].includes(row.elected as boolean)
+    if (elected) selected.add(lessonId)
+    const code = text(row.courseCode ?? course.code ?? row.code)
+    const teachers = people(row.teachers ?? row.teacherName ?? row.teacher)
+    const teachClass = label(row.teachClass ?? row.teachClassName)
+    const scheduled = typeof row.scheduled === 'boolean' ? row.scheduled : undefined
+    courses.set(lessonId, {
+      lessonId, no: text(row.no ?? row.lessonNo ?? row.lessonCode),
+      code, name, credits: nonnegative(row.credits ?? course.credits ?? row.credit) ?? 0,
+      teachers, category, publicBucket, isPublicElective,
+      campus: label(row.campus ?? row.campusName ?? row.schoolDistrict), teachClass,
+      remark, weeks, slots, scheduleText, ...detectOnlineCourse({
+        code, name, category, teachClass, teachers, remark, slots, scheduleText, isPublicElective, scheduled,
+        room: label(row.room ?? row.roomName)
+      }),
+      limitCount: count(row.limitCount ?? row.maxStdCount ?? row.capacity ?? row.lc), stdCount: count(row.stdCount ?? row.studentCount ?? row.sc), elected,
+      ...(preElected ? { preElected: true } : {}),
+      ...(opts?.fromOtherRound ? { fromOtherRound: true } : {})
+    })
+  }
+  return [...courses.values()]
+}
+
 export function parseElectiveDefaultPageHtml(html: string): {
   profileId: string
   profileName?: string
@@ -353,6 +448,11 @@ export function parseElectiveDefaultPageHtml(html: string): {
   semesterId?: string
   queryStdCountUrl?: string
   electedIds: string[]
+  preElectedIds?: string[]
+  takedCourses?: ElectiveCourse[]
+  otherElectedCourses?: ElectiveCourse[]
+  termCreditLimit?: number | null
+  termCreditsElected?: number | null
   captchaRequired: boolean
   recognized: boolean
 } {
@@ -396,7 +496,38 @@ export function parseElectiveDefaultPageHtml(html: string): {
     stripped.match(/\b(?:semesterId|semester\.id)['"]?\s*[:=]\s*['"]?(\d{1,10})(?!\d)/i)?.[1]
 
   const ids = assigned(html, 'electedIds|electedLessonIds|electedLessonJSONs|selectedLessonIds')
+  const preElectedIds = collectPreElectIds(html)
+  const preElectSet = new Set(preElectedIds)
   const electedIds = [...new Set([...collectIds(ids), ...collectBracketAssignedIds(html)])]
+  const takedSelected = new Set([...electedIds, ...preElectedIds])
+  let takedCourses: ElectiveCourse[] = []
+  let otherElectedCourses: ElectiveCourse[] = []
+  const takedRows = parseLessonArrayVar(html, 'takedLessonsStr')
+  if (takedRows.length > 0) {
+    try {
+      takedCourses = parseElectiveCourseRows(takedRows, takedSelected, { preElected: preElectSet })
+    } catch {
+      takedCourses = []
+    }
+  }
+  const otherTakedRows = parseLessonArrayVar(html, 'otherTakedLessonsStr')
+  if (otherTakedRows.length > 0) {
+    try {
+      otherElectedCourses = parseElectiveCourseRows(otherTakedRows, new Set(preElectedIds), {
+        preElected: preElectSet,
+        fromOtherRound: true
+      })
+    } catch {
+      otherElectedCourses = []
+    }
+  }
+  const creditLimitMatch = html.match(/本学期学分上限\s*[:：]\s*(\d+(?:\.\d+)?)/)
+  const termCreditLimit = creditLimitMatch ? Number(creditLimitMatch[1]) : null
+  const creditsElectedMatch =
+    html.match(/id=["']plan-termCreditsCons-elected["'][^>]*>\s*(\d+(?:\.\d+)?)\s*</i) ??
+    html.match(/本学期学分上限[^(\n]{0,20}[(（]\s*已选\s*[:：]\s*(\d+(?:\.\d+)?)/)
+  const termCreditsElected = creditsElectedMatch ? Number(creditsElectedMatch[1]) : null
+
   const profileName = visibleText(html.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i)?.[1] ?? '') || undefined
   return {
     profileId: input?.value || declared || '',
@@ -404,6 +535,11 @@ export function parseElectiveDefaultPageHtml(html: string): {
     ...(projectDeclared ? { projectId: projectDeclared } : {}),
     ...(semesterDeclared ? { semesterId: semesterDeclared } : {}),
     ...(queryStdCountUrl ? { queryStdCountUrl } : {}),
+    ...(preElectedIds.length > 0 ? { preElectedIds } : {}),
+    ...(takedCourses.length > 0 ? { takedCourses } : {}),
+    ...(otherElectedCourses.length > 0 ? { otherElectedCourses } : {}),
+    ...(termCreditLimit !== null && Number.isFinite(termCreditLimit) ? { termCreditLimit } : {}),
+    ...(termCreditsElected !== null && Number.isFinite(termCreditsElected) ? { termCreditsElected } : {}),
     electedIds,
     captchaRequired: captchaPattern.test(html),
     recognized: !!(input || declared || ids !== undefined || /stdElectCourse!(?:data|queryStdCount|batchOperator)\.action/i.test(html))
@@ -472,44 +608,8 @@ export function parseElectiveDataScript(source: string): { courses: ElectiveCour
     ...collectIds(assigned(source, 'electedIds|electedLessonIds|electedLessonJSONs|selectedLessonIds')),
     ...collectBracketAssignedIds(source)
   ])
-  const courses = new Map<string, ElectiveCourse>()
-  for (const value of rows) {
-    const row = record(value)
-    const id = row.id ?? row.lessonId
-    const course = record(row.course)
-    const name = text(row.courseName ?? course.name ?? row.name)
-    if (!validId(id) || !name) throw new SyntaxError('教务课程缺少编号或名称')
-    const lessonId = String(id)
-    const category = label(row.courseTypeName ?? row.courseType ?? row.courseCategory ?? row.category ?? course.category)
-    const publicBucket = normalizePublicElectiveBucket(category)
-    const isPublicElective = publicBucket !== null || /公选|公共选修/.test(category)
-    const weeks = text(row.weeks ?? row.weekText)
-    const { slots, displayWeeks } = readSlots(row.arrangeInfo ?? row.activities ?? row.slots, weeks)
-    const remark = text(row.remark ?? row.lessonRemark ?? row.notes)
-    const scheduleText = text(row.scheduleText ?? row.arrangeText) || slots
-      .map((slot, idx) => {
-        const w = displayWeeks[idx] || slot.weeks
-        return [w && (w.endsWith('周') ? w : w + '周'), '周' + '一二三四五六日'[slot.weekday - 1], formatPeriodsRange(slot.periods), slot.room].filter(Boolean).join(' ')
-      }).join('；')
-    const elected = selected.has(lessonId) || [true, 1, 'true', '1'].includes(row.elected as boolean)
-    if (elected) selected.add(lessonId)
-    const code = text(row.courseCode ?? course.code ?? row.code)
-    const teachers = people(row.teachers ?? row.teacherName ?? row.teacher)
-    const teachClass = label(row.teachClass ?? row.teachClassName)
-    const scheduled = typeof row.scheduled === 'boolean' ? row.scheduled : undefined
-    courses.set(lessonId, {
-      lessonId, no: text(row.no ?? row.lessonNo ?? row.lessonCode),
-      code, name, credits: nonnegative(row.credits ?? course.credits ?? row.credit) ?? 0,
-      teachers, category, publicBucket, isPublicElective,
-      campus: label(row.campus ?? row.campusName ?? row.schoolDistrict), teachClass,
-      remark, weeks, slots, scheduleText, ...detectOnlineCourse({
-        code, name, category, teachClass, teachers, remark, slots, scheduleText, isPublicElective, scheduled,
-        room: label(row.room ?? row.roomName)
-      }),
-      limitCount: count(row.limitCount ?? row.maxStdCount ?? row.capacity ?? row.lc), stdCount: count(row.stdCount ?? row.studentCount ?? row.sc), elected
-    })
-  }
-  return { courses: [...courses.values()], electedIds: [...selected] }
+  const courses = parseElectiveCourseRows(rows, selected)
+  return { courses, electedIds: [...selected] }
 }
 
 export type ElectiveCountEntry = { stdCount: number; limitCount?: number }
@@ -785,20 +885,43 @@ export function fetchElectiveData(transport: ElectiveTransport, profileId: strin
           }
         }
       }
-      const electedIds = [...new Set([...page.electedIds, ...data.electedIds])]
+      const preElectedIds = page.preElectedIds ?? []
+      const preElectedSet = new Set(preElectedIds)
+      const electedIds = [...new Set([...page.electedIds, ...data.electedIds, ...preElectedIds])]
       const elected = new Set(electedIds)
-      const mergedCourses = data.courses.map((course) => ({
+      const baseCoursesMap = new Map<string, ElectiveCourse>()
+      for (const c of data.courses) baseCoursesMap.set(c.lessonId, c)
+      for (const c of page.takedCourses ?? []) {
+        if (!baseCoursesMap.has(c.lessonId)) baseCoursesMap.set(c.lessonId, c)
+      }
+      const mergedCourses = [...baseCoursesMap.values()].map((course) => ({
         ...course,
         stdCount: counts[course.lessonId]?.stdCount ?? course.stdCount,
         limitCount: counts[course.lessonId]?.limitCount ?? course.limitCount,
-        elected: elected.has(course.lessonId)
+        elected: elected.has(course.lessonId),
+        ...(preElectedSet.has(course.lessonId) ? { preElected: true } : {})
       }))
+      const otherElectedCourses = (page.otherElectedCourses ?? [])
+        .filter((c) => !baseCoursesMap.has(c.lessonId))
+        .map((c) => ({
+          ...c,
+          elected: true,
+          fromOtherRound: true,
+          stdCount: counts[c.lessonId]?.stdCount ?? c.stdCount,
+          limitCount: counts[c.lessonId]?.limitCount ?? c.limitCount,
+          ...(preElectedSet.has(c.lessonId) ? { preElected: true } : {})
+        }))
       const message = mergedCourses.length > 0 && mergedCourses.every((c) => c.limitCount === null || c.stdCount === null)
         ? '教务暂未返回实时余量，可打开官方原页核对'
         : undefined
       return { fetchedAt: fetchedAt(), profileId, profileName: page.profileName, status: 'ok',
         courses: mergedCourses,
-        electedIds, captchaRequired: false, portalUrl: ELECTIVE_PORTAL_URL, message }
+        electedIds,
+        preElectedIds,
+        otherElectedCourses,
+        termCreditLimit: page.termCreditLimit ?? null,
+        termCreditsElected: page.termCreditsElected ?? null,
+        captchaRequired: false, portalUrl: ELECTIVE_PORTAL_URL, message }
     }
     try {
       return await load()

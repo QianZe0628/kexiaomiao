@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 import {
-  annotateElectiveCourses, computePublicElectiveAudit, decodeEamsWeekState, detectDuplicateCourse, detectOnlineCourse,
+  annotateElectiveCourses, buildElectiveTimetableGrid, computePublicElectiveAudit, decodeEamsWeekState, detectDuplicateCourse, detectOnlineCourse,
   filterAndSortElectiveCourses, findCourseConflicts, inferTimetableTerm, normalizePublicElectiveBucket, parseWeeksSet
 } from '../src/lib/electives.ts'
 import {
@@ -482,6 +482,105 @@ test('kicked EAMS session triggers silent recoverSession on elective read and op
   const recoverBlock = apiSource.match(/async function recoverSession\(\): Promise<boolean> \{[\s\S]*?\n\}/)?.[0] ?? ''
   assert.match(recoverBlock, /ensureSession\(\{\s*reuseHome:\s*false\s*\}\)/)
   assert.match(recoverBlock, /st\.recovered/)
+})
+
+test('course-selection timetable parses preElectIds(0), credit cap, otherTakedLessonsStr, merges spans, and detects cross-round conflicts', () => {
+  const defaultWithSchedule = `
+    <input type="hidden" name="profileId" value="2528">
+    <div>本学期学分上限:40 (已选:<span id="plan-termCreditsCons-elected">30</span>)</div>
+    <script>
+      var electedIds = {};
+      var preElectIds = {};
+      preElectIds["l501"] = 0;
+      preElectIds["l502"] = 0;
+      preElectIds["l503"] = false;
+      var takedLessonsStr = [];
+      var otherTakedLessonsStr = [
+        {id:501,no:'BX01.001',name:'土木工程材料',code:'BX01',credits:3.0,courseTypeName:'专业必修',teachers:'张老师',campusName:'开元校区',arrangeInfo:[{weekDay:1,weekState:'01111111111111111000000000000000000000000000000000000',startUnit:1,endUnit:2,weekStateDigest:'[1-16]',rooms:'开元公教1-101'}]},
+        {id:502,no:'BX02.001',name:'电工技术基础',code:'BX02',credits:3.0,courseTypeName:'专业必修',teachers:'李老师',campusName:'开元校区',arrangeInfo:[{weekDay:2,weekState:'01111111111111111000000000000000000000000000000000000',startUnit:10,endUnit:11,weekStateDigest:'[1-16]',rooms:'开元公教3-105'}]},
+        {id:504,no:'BX04.001',name:'房屋建筑学A',code:'BX04',credits:2.0,courseTypeName:'专业必修',teachers:'王老师',campusName:'开元校区',arrangeInfo:[{weekDay:3,weekState:'01111111111111111000000000000000000000000000000000000',startUnit:5,endUnit:6,weekStateDigest:'[1-16]',rooms:'开元公教2-201'}]},
+        {id:505,no:'BX05.001',name:'土木工程试验原理',code:'BX05',credits:2.0,courseTypeName:'专业必修',teachers:'周老师',campusName:'开元校区',arrangeInfo:[{weekDay:3,weekState:'01111111111111111000000000000000000000000000000000000',startUnit:5,endUnit:6,weekStateDigest:'[1-16]',rooms:'开元公教2-202'}]}
+      ];
+    </script>
+  `
+  const page = parseElectiveDefaultPageHtml(defaultWithSchedule)
+  assert.equal(page.termCreditLimit, 40)
+  assert.equal(page.termCreditsElected, 30)
+  assert.deepEqual(page.preElectedIds, ['501', '502'])
+  assert.equal(page.otherElectedCourses?.length, 4)
+  assert.equal(page.otherElectedCourses?.[0].preElected, true)
+  assert.equal(page.otherElectedCourses?.[0].fromOtherRound, true)
+  assert.equal(page.otherElectedCourses?.[2].preElected, undefined)
+
+  // Candidate on Tue 10-11 conflicts with otherElectedCourses (电工技术基础) even when 2026-2027-1 timetable is ignored
+  const audit = computePublicElectiveAudit([], [])
+  const oldTimetable = [
+    tableCourse({ no: 'OLD1', code: 'OLD1', name: '旧学期课', slots: [{ weeks: '1-16', weekday: 4, periods: [10, 11], room: 'A' }] })
+  ]
+  const candidates = [
+    lesson({ lessonId: '601', code: 'C601', name: '就业指导', slots: [{ weeks: '1-16', weekday: 2, periods: [10, 11], room: 'B' }] }),
+    lesson({ lessonId: '602', code: 'C602', name: '线上课', isOnline: true, slots: [] }),
+    lesson({ lessonId: '603', code: 'C603', name: '周四晚课', slots: [{ weeks: '1-16', weekday: 4, periods: [10, 11], room: 'C' }] })
+  ]
+  const annotated = annotateElectiveCourses(candidates, audit, [], oldTimetable, {
+    targetTerm: '2026-2027-2',
+    timetableTerm: '2026-2027-1',
+    otherElectedCourses: page.otherElectedCourses
+  })
+  assert.equal(annotated[0].hasConflict, true)
+  assert.equal(annotated[0].conflicts[0].withCourseName, '电工技术基础')
+  assert.equal(annotated[2].hasConflict, false)
+
+  const grid = buildElectiveTimetableGrid(annotated, page.otherElectedCourses)
+  assert.equal(grid.units.some((u) => u.unit === 13), false)
+  const mon1 = grid.cells['1-1']
+  assert.ok(mon1 && mon1 !== 'spanned')
+  assert.equal(mon1.kind, 'pre_elected')
+  assert.equal(mon1.rowSpan, 2)
+  assert.equal(grid.cells['1-2'], 'spanned')
+
+  const wed5 = grid.cells['3-5']
+  assert.ok(wed5 && wed5 !== 'spanned')
+  assert.equal(wed5.kind, 'elected')
+  assert.equal(wed5.scheduled.length, 2)
+  assert.equal(wed5.rowSpan, 2)
+
+  const thu10 = grid.cells['4-10']
+  assert.ok(thu10 && thu10 !== 'spanned')
+  assert.equal(thu10.kind, 'candidates')
+  assert.equal(thu10.candidates.length, 1)
+  assert.equal(thu10.rowSpan, 2)
+  assert.equal(grid.cells['4-11'], 'spanned')
+
+  assert.equal(grid.unscheduledCandidateCount, 1)
+
+  // Noon units appear only when present
+  const noonGrid = buildElectiveTimetableGrid(
+    [...annotated, ...annotateElectiveCourses([lesson({ lessonId: '604', slots: [{ weeks: '1-8', weekday: 1, periods: [13], room: 'N' }] })], audit, [], [])],
+    []
+  )
+  assert.equal(noonGrid.units.some((u) => u.unit === 13), true)
+})
+
+test('computePublicElectiveAudit distinguishes current-term enrolled vs upcoming-round elected sources', () => {
+  const grades = [
+    { ...grade('PY1', '自然科学类', 2, true, 'Python程序设计'), term: '2025-2026 2' },
+    { ...grade('IN1', '创新创业类', 2, true, '大学生心理健康与创业心理'), term: '2025-2026 2' },
+    { ...grade('6111707', '自然科学类', 2, false, '网络空间安全概论'), term: '2026-2027 1' }
+  ]
+  const audit = computePublicElectiveAudit(grades, [
+    { code: '6111707', name: '网络空间安全概论', category: '自然科学类', credits: 2, term: '2026-2027-1', source: 'enrolled' },
+    { code: 'ART1', name: '电影音乐', category: '艺体教育类', credits: 2, term: '2026-2027-1', source: 'enrolled' },
+    { code: 'NAT2', name: '人工智能与科学之美', category: '自然科学类', credits: 2, term: '2026-2027-2', source: 'elected' },
+    { code: 'JOB2', name: '大学生职业发展与就业指导', category: '就业指导类', credits: 2, term: '2026-2027-2', source: 'elected' }
+  ])
+  assert.equal(audit.remainingTotal, 2)
+  assert.deepEqual(audit.missingBuckets.map((b) => b.id), ['mental_health'])
+  assert.equal(audit.buckets.find((b) => b.id === 'humanities_science')?.status, 'in_progress')
+  assert.equal(audit.buckets.find((b) => b.id === 'humanities_science')?.enrolledCourses[0]?.source, 'elected')
+  assert.equal(audit.buckets.find((b) => b.id === 'arts_pe')?.enrolledCourses[0]?.source, 'enrolled')
+  assert.equal(audit.buckets.find((b) => b.id === 'career')?.status, 'in_progress')
+  assert.equal(audit.buckets.find((b) => b.id === 'career')?.enrolledCourses[0]?.source, 'elected')
 })
 
 test('EAMS parsers use literal data with no execution and reject ambiguous results', () => {

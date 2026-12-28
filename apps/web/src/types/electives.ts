@@ -8,7 +8,15 @@ export type PublicElectiveCourseRef = {
   category: string
   credits: number
   term?: string
-  source: 'passed' | 'enrolled'
+  source: 'passed' | 'enrolled' | 'elected'
+}
+export type RoundElectedCourseRef = {
+  code?: string
+  name: string
+  category?: string
+  credits: number
+  term?: string
+  preElected?: boolean
 }
 export type PublicElectiveBucketProgress = {
   id: PublicElectiveBucketId
@@ -66,6 +74,8 @@ export type ElectiveCourse = {
   limitCount: number | null
   stdCount: number | null
   elected: boolean
+  preElected?: boolean
+  fromOtherRound?: boolean
 }
 export type ElectiveDataResult = {
   fetchedAt: string
@@ -74,6 +84,10 @@ export type ElectiveDataResult = {
   status: 'ok' | 'not_open' | 'eval_required' | 'auth_required' | 'captcha_required' | 'rate_limited' | 'unsupported' | 'error'
   courses: ElectiveCourse[]
   electedIds: string[]
+  preElectedIds?: string[]
+  otherElectedCourses?: ElectiveCourse[]
+  termCreditLimit?: number | null
+  termCreditsElected?: number | null
   captchaRequired: boolean
   portalUrl: string
   message?: string
@@ -108,7 +122,22 @@ export type AnnotatedElectiveCourse = ElectiveCourse & {
   isFull: boolean
   isSelected: boolean
 }
-export type ElectiveTab = 'public' | 'major' | 'enrolled'
+export type ElectiveTab = 'public' | 'major' | 'timetable' | 'enrolled'
+export type ElectiveTimetableBlock = {
+  weekday: number
+  startUnit: number
+  endUnit: number
+  rowSpan: number
+  kind: 'empty' | 'candidates' | 'elected' | 'pre_elected'
+  scheduled: ElectiveCourse[]
+  candidates: AnnotatedElectiveCourse[]
+}
+export type ElectiveTimetableGrid = {
+  units: Array<{ unit: number; label: string }>
+  cells: Record<string, ElectiveTimetableBlock | 'spanned'>
+  unscheduledScheduled: ElectiveCourse[]
+  unscheduledCandidateCount: number
+}
 export type ElectiveSortMode = 'online_first' | 'credit_desc' | 'need_first' | 'remain_desc' | 'no_conflict'
 export type ElectiveFilterState = {
   tab: ElectiveTab
@@ -143,6 +172,7 @@ export type CourseSelectionPageProps = {
   onLogin: () => void
   onRefreshGrades: () => void
   onRefreshCourses?: () => void
+  onSyncRoundElected?: (courses: RoundElectedCourseRef[]) => void
   onOpenEvaluation?: () => void
   onToast?: (msg: string) => void
 }

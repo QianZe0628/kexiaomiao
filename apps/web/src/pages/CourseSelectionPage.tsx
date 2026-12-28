@@ -8,6 +8,7 @@ import { useAndroidBack } from '../hooks'
 import { Icon } from '../icons'
 import {
   annotateElectiveCourses,
+  buildElectiveTimetableGrid,
   computePublicElectiveAudit,
   filterAndSortElectiveCourses,
   inferTimetableTerm,
@@ -22,7 +23,9 @@ import type {
   ElectiveProfilesResult,
   ElectiveSortMode,
   ElectiveTab,
-  PublicElectiveBucketId
+  ElectiveTimetableBlock,
+  PublicElectiveBucketId,
+  RoundElectedCourseRef
 } from '../types/electives'
 import './course-selection.css'
 
@@ -81,6 +84,12 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
   const [dataStatus, setDataStatus] = useState<ElectiveDataResult['status'] | 'idle'>('idle')
   const [dataMessage, setDataMessage] = useState('')
   const [courses, setCourses] = useState<ElectiveCourse[]>([])
+  const [otherElectedCourses, setOtherElectedCourses] = useState<ElectiveCourse[]>([])
+  const [termCreditLimit, setTermCreditLimit] = useState<number | null>(null)
+  const [termCreditsElected, setTermCreditsElected] = useState<number | null>(null)
+  const [baselineElectedCredits, setBaselineElectedCredits] = useState(0)
+  const [selectedSlot, setSelectedSlot] = useState<ElectiveTimetableBlock | null>(null)
+  const [slotListLimit, setSlotListLimit] = useState(30)
   const [loading, setLoading] = useState(false)
   const [operatingId, setOperatingId] = useState<string | null>(null)
   const [banner, setBanner] = useState<{ kind: 'warn' | 'error'; text: string; actionLabel?: string; onAction?: () => void } | null>(null)
@@ -128,6 +137,10 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
       setPending(null)
       return true
     }
+    if (selectedSlot) {
+      setSelectedSlot(null)
+      return true
+    }
     if (sortMenuOpen) {
       setSortMenuOpen(false)
       return true
@@ -162,7 +175,12 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
         setDataMessage(res.message || '')
         if (res.status === 'ok') {
           const electedSet = new Set(res.electedIds)
-          setCourses(res.courses.map((c) => ({ ...c, elected: c.elected || electedSet.has(c.lessonId) })))
+          const merged = res.courses.map((c) => ({ ...c, elected: c.elected || electedSet.has(c.lessonId) }))
+          setCourses(merged)
+          setOtherElectedCourses(res.otherElectedCourses ?? [])
+          setTermCreditLimit(res.termCreditLimit ?? null)
+          setTermCreditsElected(res.termCreditsElected ?? null)
+          setBaselineElectedCredits(merged.filter((c) => c.elected).reduce((s, c) => s + c.credits, 0))
           if (res.message) {
             setBanner({
               kind: 'warn',
@@ -173,6 +191,10 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
           }
         } else {
           setCourses([])
+          setOtherElectedCourses([])
+          setTermCreditLimit(null)
+          setTermCreditsElected(null)
+          setBaselineElectedCredits(0)
           if (res.status === 'rate_limited') {
             setBanner({ kind: 'warn', text: res.message || '教务提示操作过快，请稍候几秒再手动刷新。' })
           }
@@ -196,6 +218,10 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
         setActiveProfileId(demo.profiles[0]?.id ?? '')
         setPortalUrl(demo.profiles[0]?.enterUrl ?? DEFAULT_PORTAL_URL)
         setCourses(demo.courses)
+        setOtherElectedCourses(demo.otherElectedCourses)
+        setTermCreditLimit(demo.termCreditLimit)
+        setTermCreditsElected(demo.termCreditsElected)
+        setBaselineElectedCredits(demo.courses.filter((c) => c.elected).reduce((s, c) => s + c.credits, 0))
         setDataStatus('ok')
         setDataMessage('')
         setLoading(false)
@@ -206,6 +232,10 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
         setProfilesStatus('idle')
         setDataStatus('idle')
         setCourses([])
+        setOtherElectedCourses([])
+        setTermCreditLimit(null)
+        setTermCreditsElected(null)
+        setBaselineElectedCredits(0)
         return
       }
       if (!supportsCourseSelection()) {
@@ -269,27 +299,59 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
     () => normalizeTermKey(activeProfile?.term || activeProfile?.name || activeProfile?.notice),
     [activeProfile]
   )
+  const onSyncRoundElected = props.onSyncRoundElected
+  useEffect(() => {
+    if (dataStatus !== 'ok' || !onSyncRoundElected) return
+    const term = activeRoundTerm || '__elective_round__'
+    const combined: RoundElectedCourseRef[] = [
+      ...electedInRound.map((c) => ({
+        code: c.code, name: c.name, category: c.category, credits: c.credits, term, preElected: c.preElected
+      })),
+      ...otherElectedCourses.map((c) => ({
+        code: c.code, name: c.name, category: c.category, credits: c.credits, term, preElected: c.preElected
+      }))
+    ]
+    onSyncRoundElected(combined)
+  }, [dataStatus, electedInRound, otherElectedCourses, activeRoundTerm, onSyncRoundElected])
+
   const liveAudit = useMemo(
     () =>
       computePublicElectiveAudit(
         grades,
         [
-          ...timetableCourses.map((c) => ({ ...c, term: timetableTerm })),
-          ...electedInRound.map((c) => ({ ...c, term: activeRoundTerm || '__elective_round__' }))
+          ...timetableCourses.map((c) => ({ ...c, term: timetableTerm, source: 'enrolled' as const })),
+          ...electedInRound.map((c) => ({ ...c, term: activeRoundTerm || '__elective_round__', source: 'elected' as const })),
+          ...otherElectedCourses.map((c) => ({ ...c, term: activeRoundTerm || '__elective_round__', source: 'elected' as const }))
         ],
         { hasGradeHistory: Boolean(gradesData) }
       ),
-    [grades, timetableCourses, timetableTerm, electedInRound, activeRoundTerm, gradesData]
+    [grades, timetableCourses, timetableTerm, electedInRound, otherElectedCourses, activeRoundTerm, gradesData]
   )
+
+  const liveTermCredits = useMemo(() => {
+    const currentRoundCredits = electedInRound.reduce((s, c) => s + c.credits, 0)
+    if (termCreditsElected !== null) {
+      return Math.max(0, Math.round((termCreditsElected + (currentRoundCredits - baselineElectedCredits)) * 100) / 100)
+    }
+    return Math.round((otherElectedCourses.reduce((s, c) => s + c.credits, 0) + currentRoundCredits) * 100) / 100
+  }, [electedInRound, otherElectedCourses, termCreditsElected, baselineElectedCredits])
 
   const annotated = useMemo(
     () =>
       annotateElectiveCourses(courses, liveAudit, grades, timetableCourses, {
         targetTerm: activeRoundTerm,
-        timetableTerm
+        timetableTerm,
+        otherElectedCourses
       }),
-    [courses, liveAudit, grades, timetableCourses, activeRoundTerm, timetableTerm]
+    [courses, liveAudit, grades, timetableCourses, activeRoundTerm, timetableTerm, otherElectedCourses]
   )
+
+  const timetableGrid = useMemo(
+    () => buildElectiveTimetableGrid(annotated, otherElectedCourses),
+    [annotated, otherElectedCourses]
+  )
+
+  const totalEnrolledCount = electedInRound.length + otherElectedCourses.length
 
   const filteredCourses = useMemo(
     () =>
@@ -331,6 +393,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
               ? `演示模式：已模拟选入《${course.name}》`
               : `演示模式：已模拟退选《${course.name}》`
           )
+          setSelectedSlot(null)
           return
         }
 
@@ -350,6 +413,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
               }
             })
           )
+          setSelectedSlot(null)
           onToast?.(res.message || (action === 'elect' ? `选课成功：《${course.name}》` : `退选成功：《${course.name}》`))
           onRefreshCourses?.()
           return
@@ -403,10 +467,15 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
             const electedSet = new Set(synced.electedIds)
             const nextCourses = synced.courses.map((c) => ({ ...c, elected: c.elected || electedSet.has(c.lessonId) }))
             setCourses(nextCourses)
+            setOtherElectedCourses(synced.otherElectedCourses ?? [])
+            setTermCreditLimit(synced.termCreditLimit ?? null)
+            setTermCreditsElected(synced.termCreditsElected ?? null)
+            setBaselineElectedCredits(nextCourses.filter((c) => c.elected).reduce((s, c) => s + c.credits, 0))
             const target = nextCourses.find((c) => c.lessonId === course.lessonId)
             const expectedElected = action === 'elect'
             if (target && target.elected === expectedElected) {
               haptic('medium')
+              setSelectedSlot(null)
               onToast?.(expectedElected ? `选课成功：《${course.name}》` : `退选成功：《${course.name}》`)
               onRefreshCourses?.()
               return
@@ -845,7 +914,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                     setTab('public')
                   }}
                 >
-                  {liveAudit.remainingTotal > 0 ? `公选课 (缺${fmtCredit(liveAudit.remainingTotal)}分)` : '公选课 (已满)'}
+                  {liveAudit.remainingTotal > 0 ? `公选·缺${fmtCredit(liveAudit.remainingTotal)}` : '公选课'}
                 </button>
                 <button
                   type="button"
@@ -857,7 +926,19 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                     setTab('major')
                   }}
                 >
-                  专业选课
+                  专业课
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'timetable'}
+                  className={tab === 'timetable' ? 'is-on' : ''}
+                  onClick={() => {
+                    haptic('light')
+                    setTab('timetable')
+                  }}
+                >
+                  选课课表
                 </button>
                 <button
                   type="button"
@@ -869,9 +950,139 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                     setTab('enrolled')
                   }}
                 >
-                  {`已选 (${electedInRound.length})`}
+                  {`已选 (${totalEnrolledCount})`}
                 </button>
               </div>
+
+              {tab === 'timetable' ? (
+                <>
+                  <div className="cs-tt-summary">
+                    <div className="cs-tt-credits">
+                      {termCreditLimit !== null
+                        ? `本学期学分上限：${fmtCredit(termCreditLimit)}（已选 ${fmtCredit(liveTermCredits)}）`
+                        : `本学期已选：${fmtCredit(liveTermCredits)} 学分`}
+                    </div>
+                    <div className="cs-tt-legend">
+                      <span className="cs-tt-legend-item">
+                        <span className="cs-tt-swatch is-elected" aria-hidden="true" />
+                        已选课程
+                      </span>
+                      <span className="cs-tt-legend-item">
+                        <span className="cs-tt-swatch is-pre" aria-hidden="true" />
+                        预选课程
+                      </span>
+                      <span className="cs-tt-legend-item">
+                        <span className="cs-tt-swatch is-cand" aria-hidden="true" />
+                        数字 = 该节可选课数
+                      </span>
+                    </div>
+                  </div>
+
+                  {loading && courses.length === 0 ? (
+                    <Empty icon="sync" title="正在加载选课课表…" sub="读取当前轮次与已选/预选课表，请稍候。" />
+                  ) : (
+                    <>
+                      <div className="cs-tt-card">
+                        <table className="cs-tt-table">
+                          <thead>
+                            <tr>
+                              <th className="cs-tt-unit-col">节</th>
+                              {['一', '二', '三', '四', '五', '六', '日'].map((d) => (
+                                <th key={d}>周{d}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {timetableGrid.units.map(({ unit, label }) => (
+                              <tr key={unit}>
+                                <td className="cs-tt-unit">{label}</td>
+                                {[1, 2, 3, 4, 5, 6, 7].map((weekday) => {
+                                  const cell = timetableGrid.cells[`${weekday}-${unit}`]
+                                  if (cell === 'spanned') return null
+                                  if (!cell || cell.kind === 'empty') {
+                                    return <td key={weekday} className="cs-tt-cell" />
+                                  }
+                                  if (cell.kind === 'candidates') {
+                                    return (
+                                      <td key={weekday} className="cs-tt-cell" rowSpan={cell.rowSpan}>
+                                        <button
+                                          type="button"
+                                          className="cs-tt-cand"
+                                          aria-label={`周${'一二三四五六日'[weekday - 1]}第${cell.startUnit}到${cell.endUnit}节，${cell.candidates.length}门可选课程`}
+                                          onClick={() => {
+                                            haptic('light')
+                                            setSlotListLimit(30)
+                                            setSelectedSlot(cell)
+                                          }}
+                                        >
+                                          {cell.candidates.length}
+                                        </button>
+                                      </td>
+                                    )
+                                  }
+                                  return (
+                                    <td key={weekday} className="cs-tt-cell" rowSpan={cell.rowSpan}>
+                                      <button
+                                        type="button"
+                                        className={`cs-tt-block ${cell.kind === 'pre_elected' ? 'is-pre' : 'is-elected'}`}
+                                        onClick={() => {
+                                          haptic('light')
+                                          setSlotListLimit(30)
+                                          setSelectedSlot(cell)
+                                        }}
+                                      >
+                                        {cell.scheduled.slice(0, 3).map((c) => (
+                                          <span key={c.lessonId} className="cs-tt-name">
+                                            {c.name}
+                                          </span>
+                                        ))}
+                                        {cell.scheduled.length > 3 ? <span>+{cell.scheduled.length - 3}</span> : null}
+                                      </button>
+                                    </td>
+                                  )
+                                })}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {timetableGrid.unscheduledScheduled.length > 0 ? (
+                        <div className="cs-tt-unsched">
+                          <span className="cs-tt-unsched-title">
+                            线上 / 无固定时间已选（{timetableGrid.unscheduledScheduled.length} 门）
+                          </span>
+                          <div className="cs-tt-unsched-chips">
+                            {timetableGrid.unscheduledScheduled.map((c) => (
+                              <span
+                                key={c.lessonId}
+                                className={`cs-tag ${c.preElected ? 'is-partial' : 'is-online'}`}
+                              >
+                                {c.name} ({fmtCredit(c.credits)}分)
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {timetableGrid.unscheduledCandidateCount > 0 ? (
+                        <button
+                          type="button"
+                          className="cs-more-btn"
+                          onClick={() => {
+                            haptic('light')
+                            setTab('public')
+                            setOnlyOnline(true)
+                          }}
+                        >
+                          还有 {timetableGrid.unscheduledCandidateCount} 门线上 / 无固定时间可选课，去查看 →
+                        </button>
+                      ) : null}
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
 
               {tab === 'public' ? (
                 <PublicElectiveCard
@@ -979,11 +1190,11 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
 
               {loading && courses.length === 0 ? (
                 <Empty icon="sync" title="正在从教务读取课程列表…" sub="顺序拉取需 2–3 秒，请稍候。" />
-              ) : filteredCourses.length === 0 ? (
+              ) : filteredCourses.length === 0 && !(tab === 'enrolled' && otherElectedCourses.length > 0) ? (
                 <Empty
                   icon="search"
                   title={tab === 'enrolled' ? '本轮暂未选入课程' : '没有符合当前筛选条件的课程'}
-                  sub={tab === 'enrolled' ? '切换到「公选课」或「专业选课」即可浏览可选课程。' : '可尝试取消筛选条件或更换关键词。'}
+                  sub={tab === 'enrolled' ? '切换到「公选课」或「专业课」即可浏览可选课程。' : '可尝试取消筛选条件或更换关键词。'}
                 >
                   {tab !== 'enrolled' && (bucket !== 'all' || onlyMissing || onlyOnline || hideConflicts || onlyAvailable || query) ? (
                     <button
@@ -1070,12 +1281,125 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                       加载更多（已显示 {flatLimit} / {filteredCourses.length} 门）
                     </button>
                   ) : null}
+                  {tab === 'enrolled' && otherElectedCourses.length > 0 ? (
+                    <>
+                      <div className="cs-tt-other-head">
+                        其他轮次已选 / 预选（{otherElectedCourses.length} 门，可在「选课课表」查看占位）
+                      </div>
+                      {otherElectedCourses.map((course) => (
+                        <article key={course.lessonId} className="cs-course is-selected">
+                          <div className="cs-course-top">
+                            <div className="cs-course-main">
+                              <div className="cs-course-title">
+                                <span>{course.name}</span>
+                                <span className="cs-credits">{fmtCredit(course.credits)}学分</span>
+                              </div>
+                              <div className="cs-tags">
+                                <span className={`cs-tag ${course.preElected ? 'is-partial' : 'is-online'}`}>
+                                  {course.preElected ? '预选课程' : '已选课程'}
+                                </span>
+                                <span className="cs-tag is-offline">其他轮次</span>
+                                {course.category ? <span className="cs-tag is-offline">{course.category}</span> : null}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="cs-meta">
+                            <span>
+                              {[course.teachers || '教师待定', course.campus, course.no ? `课号 ${course.no}` : '']
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                            {course.scheduleText ? <span>{course.scheduleText}</span> : null}
+                          </div>
+                        </article>
+                      ))}
+                    </>
+                  ) : null}
                 </div>
+              )}
+                </>
               )}
             </>
           )}
         </>
       )}
+
+      {selectedSlot ? (
+        <Modal
+          title={`周${'一二三四五六日'[selectedSlot.weekday - 1]} 第${
+            selectedSlot.startUnit === selectedSlot.endUnit
+              ? selectedSlot.startUnit
+              : `${selectedSlot.startUnit}-${selectedSlot.endUnit}`
+          }节`}
+          onClose={() => setSelectedSlot(null)}
+        >
+          <div className="cs-slot-modal">
+            {selectedSlot.scheduled.length > 0 ? (
+              <>
+                <div className="cs-slot-sec-title">已安排课程（{selectedSlot.scheduled.length} 门）</div>
+                {selectedSlot.scheduled.map((c) => {
+                  const annotatedMatch = annotated.find((item) => item.lessonId === c.lessonId)
+                  const busy = operatingId === c.lessonId
+                  return (
+                    <article key={c.lessonId} className="cs-course is-selected">
+                      <div className="cs-course-top">
+                        <div className="cs-course-main">
+                          <div className="cs-course-title">
+                            <span>{c.name}</span>
+                            <span className="cs-credits">{fmtCredit(c.credits)}学分</span>
+                          </div>
+                          <div className="cs-tags">
+                            <span className={`cs-tag ${c.preElected ? 'is-partial' : 'is-online'}`}>
+                              {c.preElected ? '预选课程' : '已选课程'}
+                            </span>
+                            {c.fromOtherRound ? <span className="cs-tag is-offline">其他轮次</span> : null}
+                          </div>
+                        </div>
+                        {!c.fromOtherRound && annotatedMatch ? (
+                          <button
+                            type="button"
+                            className="cs-act is-drop"
+                            disabled={busy}
+                            onClick={() => handleCourseAction(annotatedMatch)}
+                          >
+                            {busy ? '处理中…' : '退选'}
+                          </button>
+                        ) : null}
+                      </div>
+                      <div className="cs-meta">
+                        <span>{[c.teachers || '教师待定', c.campus].filter(Boolean).join(' · ')}</span>
+                        {c.scheduleText ? <span>{c.scheduleText}</span> : null}
+                      </div>
+                    </article>
+                  )
+                })}
+              </>
+            ) : null}
+
+            {selectedSlot.candidates.length > 0 ? (
+              <>
+                <div className="cs-slot-sec-title">本节可选课程（{selectedSlot.candidates.length} 门）</div>
+                {[...selectedSlot.candidates]
+                  .sort((a, b) => Number(b.fillsMissingBucket) - Number(a.fillsMissingBucket) || b.credits - a.credits || Number(b.isOnline) - Number(a.isOnline) || Number(a.hasConflict) - Number(b.hasConflict))
+                  .slice(0, slotListLimit)
+                  .map((c) => renderCourseCard(c))}
+                {selectedSlot.candidates.length > slotListLimit ? (
+                  <button
+                    type="button"
+                    className="cs-more-btn"
+                    onClick={() => {
+                      haptic('light')
+                      setSlotListLimit((n) => n + 40)
+                    }}
+                  >
+                    展开更多（已显示 {slotListLimit} / {selectedSlot.candidates.length} 门）
+                  </button>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        </Modal>
+      ) : null}
 
       {pending?.kind === 'conflict' ? (
         <Modal title="课程时间冲突提醒" onClose={() => setPending(null)}>
