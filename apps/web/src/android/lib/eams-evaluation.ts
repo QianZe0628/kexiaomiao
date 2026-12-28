@@ -51,7 +51,7 @@ function attributes(tag: string): Record<string, string> {
 }
 
 const ratePattern = /请不要过快点击|操作(?:过于)?频繁|请求过于频繁/
-const authPattern = /<input\b[^>]*type=["']?password\b|统一身份认证|请重新登录|会话已(?:过期|失效)|loginForm/i
+const authPattern = /<input\b[^>]*type=["']?password\b|统一身份认证|请(?:先|重新)登录|(?:会话|登录)已(?:过期|失效)|已在其他(?:地方|设备|处)登录|异地登录|被迫下线|强制下线|loginForm/i
 const donePattern = /已完成[^。\n<]{0,20}评教|评教已完成|已提交评教|无(?:需|待)评教|没有需要评教/
 const notOpenPattern = /不在评教时间|评教(?:尚未开始|未开始|已结束|未开放)|尚未开放|暂无.*评教/
 const rejectPattern = /失败|错误|不能小于|上限|超过|重复|token|失效|未填|区间|不合法|异常|请重新|不可为空|不能为空/i
@@ -289,7 +289,7 @@ function responseStatus(response: HttpResponse): ReadStatus | null {
   if (response.status === 401 || response.status === 403 || authPattern.test(response.body)) return 'auth_required'
   if (response.status >= 300 && response.status < 400) {
     const location = responseHeader(response.headers, 'location')
-    if (/cas|login|sso/i.test(location)) return 'auth_required'
+    if (/cas|login|sso|authserver|webvpn|vpn_key/i.test(location)) return 'auth_required'
     return 'error'
   }
   if (response.status < 200 || response.status >= 300) return 'error'

@@ -238,7 +238,7 @@ const LOGGED_IN_JS = `(() => {
     Boolean(document.querySelector('a[href*="stdDetail"],a[href*="courseTable"],a[href*="logout"],a[href*="homeExt"],#menu,.nav_bar,.menu_list'));
   const hasPwd = visiblePwd(document);
   const isHomePath = /\\/eams\\/(?:home|homeExt)\\.action/i.test(location.pathname || '');
-  const isLoginOnly = hasPwd || (!hasNav && /统一身份认证|用户登录|用户名|忘记密码/.test(t));
+  const isLoginOnly = hasPwd || (!hasNav && /统一身份认证|用户登录|用户名|忘记密码|已在其他(?:地方|设备|处)登录|异地登录|被迫下线|强制下线|会话已(?:过期|失效)/.test(t));
   const ok = !isLoginOnly && (hasNav || (isHomePath && innerLen >= 60));
   return JSON.stringify({
     ok,
@@ -507,13 +507,13 @@ async function readInfo(): Promise<{ name: string; week: number | null }> {
 }
 
 /** 读一次页面正文判定，返回 ok / 当前地址 / 调试信息 */
-async function probe(): Promise<{ ok: boolean; url: string; len: number }> {
+async function probe(): Promise<{ ok: boolean; url: string; len: number; hasPwd: boolean }> {
   try {
     const raw = await engine.run(LOGGED_IN_JS)
     const p = typeof raw === 'string' ? JSON.parse(raw) : raw || {}
-    return { ok: !!p.ok, url: p.url || '', len: p.len || 0 }
+    return { ok: !!p.ok, url: p.url || '', len: p.len || 0, hasPwd: !!p.hasPwd }
   } catch (_) {
-    return { ok: false, url: '', len: 0 }
+    return { ok: false, url: '', len: 0, hasPwd: false }
   }
 }
 
@@ -551,6 +551,9 @@ async function verifyOnce(reuseHome = false): Promise<{ ok: boolean; url: string
       return { ok: true, url: p.url || landed, last }
     }
     last = `len=${p.len} url=${casPageKey(p.url || landed)}`
+    if (!reuseHome && i >= 1 && (p.hasPwd || isCasPage(p.url))) {
+      break
+    }
     await sleep(600)
   }
   log('verify fail', 'verification')
@@ -671,7 +674,8 @@ async function statusNow(
   waitMs = 10 * 60 * 1000,
   credential: Credential | null = null,
   remember?: boolean,
-  deferFailureBroadcast = false
+  deferFailureBroadcast = false,
+  reuseHome = !interactive
 ): Promise<SessionStatus> {
   let credentialUsed = false
   if (interactive) {
@@ -736,7 +740,7 @@ async function statusNow(
   let url = ''
   let last = ''
   for (let i = 0; i < tries; i++) {
-    const r = await verifyOnce(!interactive)
+    const r = await verifyOnce(reuseHome)
     url = r.url
     last = r.last
     if (r.ok) {
@@ -997,15 +1001,15 @@ async function silentReloginSchool(credential: Credential, verifyPortal: boolean
 
 /** 调用方已持有 withEngine 锁，续登与验活在同一队列操作内完成。 */
 async function ensureSession(
-  { forceRelogin = false, verifyPortal = false }: { forceRelogin?: boolean; verifyPortal?: boolean } = {}
-): Promise<SessionStatus & { portalReady?: boolean }> {
+  { forceRelogin = false, verifyPortal = false, reuseHome = true }: { forceRelogin?: boolean; verifyPortal?: boolean; reuseHome?: boolean } = {}
+): Promise<SessionStatus & { portalReady?: boolean; recovered?: boolean }> {
   await checkRuntimeVersion()
   const previousSession = read<SessionStatus>('session')
   const previousName = previousSession?.studentName
   const portalReady = verifyPortal && !forceRelogin && await hasNoticePortalCookie().catch(() => false)
   const probedDirect = !(forceRelogin || (verifyPortal && !portalReady))
   const st = probedDirect
-    ? await statusNow(false, 10 * 60 * 1000, null, undefined, true)
+    ? await statusNow(false, 10 * 60 * 1000, null, undefined, true, reuseHome)
     : { loggedIn: false, checkedAt: new Date().toISOString() }
   /**
    * 仅当确认服务端认证失效（verified=true 或明确凭据/锁号错误）时才广播未登录；
@@ -1013,17 +1017,17 @@ async function ensureSession(
    */
   const finalizeLoggedOut = (confirmedAuthExpired = false) => {
     if (!confirmedAuthExpired && previousSession?.loggedIn) {
-      return previousSession
+      return { ...previousSession, recovered: false }
     }
     if (probedDirect || confirmedAuthExpired) {
       write('session', st)
       emitSession(st)
     }
-    return st
+    return { ...st, recovered: false }
   }
   if (st.loggedIn) {
     clearCasLockFuse()
-    return verifyPortal ? { ...st, portalReady } : st
+    return verifyPortal ? { ...st, portalReady, recovered: true } : { ...st, recovered: true }
   }
   if (autoLoginTripped || isCasLockActive()) {
     log('auto login skipped: fuse tripped')
@@ -1050,9 +1054,11 @@ async function ensureSession(
     localStorage.setItem(SCHOOL_IDENTITY_KEY, credential.username)
     write('session', session)
     clearCasLockFuse()
+    // 成功后保留 15s 防乒乓冷却，失败仍维持完整 60s 冷却与 5 分钟风控熔断
+    writeLastAutoLoginAt(Date.now() - (AUTO_LOGIN_COOLDOWN_MS - 15_000), cooldownKey)
     if (portalReady) writeLastAutoLoginAt(0, PORTAL_AUTO_LOGIN_TS_KEY)
     emitSession(session)
-    return verifyPortal ? { ...session, portalReady } : session
+    return verifyPortal ? { ...session, portalReady, recovered: true } : { ...session, recovered: true }
   } catch (error) {
     const reason = authFailureReason(error)
     if (eams.blocksSchoolAutoLogin(reason)) {
@@ -1065,11 +1071,12 @@ async function ensureSession(
   }
 }
 
-/** 会话被学校判失效时，重新验活并按需续登。 */
+/** 会话被学校判失效时，强制联网重验并按需静默续登（不复用旧首页 DOM，也不把旧缓存当成续登成功）。 */
 async function recoverSession(): Promise<boolean> {
-  const st = await ensureSession()
-  log('recoverSession', !!st.loggedIn)
-  return !!st.loggedIn
+  const st = await ensureSession({ reuseHome: false })
+  const ok = Boolean(st.recovered)
+  log('recoverSession', ok)
+  return ok
 }
 
 function recoverNoticeSession(version: number, priority: EnginePriority = 'low'): Promise<boolean> {

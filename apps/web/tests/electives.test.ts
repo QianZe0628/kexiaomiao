@@ -401,6 +401,89 @@ test('cross-term conflict suppression, same-term failed duplicate exclusion, and
   assert.ok(rejected.message.includes('人数已满'))
 })
 
+test('kicked EAMS session triggers silent recoverSession on elective read and operate (with defaultPage warmup)', async () => {
+  resetElectiveMemoryState()
+  let recoverCalls = 0
+  let dataAttempts = 0
+  let opAttempts = 0
+  const seenUrls: string[] = []
+  const readTransport: ElectiveTransport = {
+    checkSession() {},
+    async recoverSession() {
+      recoverCalls += 1
+      return true
+    },
+    async request(url, method) {
+      seenUrls.push(`${method} ${url}`)
+      if (method === 'GET' && url.includes('!defaultPage')) {
+        dataAttempts += 1
+        if (dataAttempts === 1) return { status: 200, body: '<p>您的账号已在其他地方登录</p>' }
+        return { status: 200, body: detail }
+      }
+      if (method === 'GET' && url.includes('!data')) {
+        return { status: 200, body: courseData }
+      }
+      if (method === 'GET' && url.includes('!queryStdCount')) {
+        return { status: 200, body: "var lessonId2Counts = {'11':{sc:10,lc:50}};" }
+      }
+      if (method === 'POST' && url.includes('!batchOperator')) {
+        opAttempts += 1
+        if (opAttempts === 1) {
+          return { status: 302, body: '', headers: { Location: 'https://cas.haust.edu.cn/cas/login' } }
+        }
+        return { status: 200, body: '<p>选课成功</p>' }
+      }
+      return { status: 200, body: portalHtml }
+    }
+  }
+
+  const fetched = await fetchElectiveData(readTransport, '7')
+  assert.equal(fetched.status, 'ok')
+  assert.equal(recoverCalls, 1)
+  assert.equal(dataAttempts, 2)
+
+  seenUrls.length = 0
+  const op = await operateElective(readTransport, '7', '11', 'elect')
+  assert.equal(op.status, 'ok')
+  assert.equal(recoverCalls, 2)
+  assert.equal(opAttempts, 2)
+  assert.ok(seenUrls.some((entry) => entry.startsWith('GET ') && entry.includes('!defaultPage.action?electionProfile.id=7')))
+
+  // Rejected / rate_limited must NOT call recoverSession
+  const rejectedTransport: ElectiveTransport = {
+    checkSession() {},
+    async recoverSession() {
+      recoverCalls += 1
+      return true
+    },
+    async request() {
+      return { status: 200, body: '<p>选课失败：人数已满</p>' }
+    }
+  }
+  const rej = await operateElective(rejectedTransport, '7', '11', 'elect')
+  assert.equal(rej.status, 'rejected')
+  assert.equal(recoverCalls, 2)
+
+  const rateTransport: ElectiveTransport = {
+    checkSession() {},
+    async recoverSession() {
+      recoverCalls += 1
+      return true
+    },
+    async request() {
+      return { status: 200, body: '<p>请不要过快点击</p>' }
+    }
+  }
+  const rl = await operateElective(rateTransport, '7', '11', 'elect')
+  assert.equal(rl.status, 'rate_limited')
+  assert.equal(recoverCalls, 2)
+
+  const apiSource = readFileSync(new URL('../src/android/api.ts', import.meta.url), 'utf8')
+  const recoverBlock = apiSource.match(/async function recoverSession\(\): Promise<boolean> \{[\s\S]*?\n\}/)?.[0] ?? ''
+  assert.match(recoverBlock, /ensureSession\(\{\s*reuseHome:\s*false\s*\}\)/)
+  assert.match(recoverBlock, /st\.recovered/)
+})
+
 test('EAMS parsers use literal data with no execution and reject ambiguous results', () => {
   assert.deepEqual(parseJsLiteral(String.raw`{name:'引号\'与\u4e2d', n:1.25e2, list:[true, null,], 12:'x',}`), {
     name: "引号'与中", n: 125, list: [true, null], 12: 'x'

@@ -94,7 +94,7 @@ export function parseJsLiteral(source: string): unknown {
 const notOpenPattern = /不在选课时间|不在开放时间|(?:选课|轮次)(?:尚未开始|未开始|已结束|未开放)|暂无(?:开放的)?选课(?:轮次|批次)|没有可用的选课/
 const captchaPattern = /<input\b[^>]*(?:name|id)=["']?(?:captcha|verifyCode|validCode|randCode|verificationCode)\b|请(?:先)?输入验证码|验证码(?:错误|不正确)/i
 const ratePattern = /请不要过快点击|操作(?:过于)?频繁|请求过于频繁/
-const authPattern = /<input\b[^>]*type=["']?password\b|统一身份认证|请重新登录|会话已(?:过期|失效)|loginForm/i
+const authPattern = /<input\b[^>]*type=["']?password\b|统一身份认证|请(?:先|重新)登录|(?:会话|登录)已(?:过期|失效)|已在其他(?:地方|设备|处)登录|异地登录|被迫下线|强制下线|loginForm/i
 
 function decodeEntities(value: string): string {
   return value.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (original, key: string) => {
@@ -663,7 +663,7 @@ function responseStatus(response: HttpResponse): ReadStatus | null {
   if (response.status === 401 || response.status === 403 || authPattern.test(response.body)) return 'auth_required'
   if (response.status >= 300 && response.status < 400) {
     const location = Object.entries(response.headers ?? {}).find(([key]) => key.toLowerCase() === 'location')?.[1] ?? ''
-    if (/cas|login|sso/i.test(location)) return 'auth_required'
+    if (/cas|login|sso|authserver|webvpn|vpn_key/i.test(location)) return 'auth_required'
     return 'error'
   }
   if (captchaPattern.test(response.body)) return 'captcha_required'
@@ -742,62 +742,76 @@ export function fetchElectiveProfiles(transport: ElectiveTransport): Promise<Ele
 
 export function fetchElectiveData(transport: ElectiveTransport, profileId: string): Promise<ElectiveDataResult> {
   return run(async (signal): Promise<ElectiveDataResult> => {
-    const defaultPageUrl = urlFor('defaultPage', 'electionProfile.id', profileId)
-    const html = await read(transport, signal, defaultPageUrl)
-    const page = parseElectiveDefaultPageHtml(html)
-    if (!page.recognized || (page.profileId && page.profileId !== profileId)) throw new ElectiveReadError('error')
-    const dataSource = await read(transport, signal, urlFor('data', 'profileId', profileId), false, { referer: defaultPageUrl, xhr: true })
-    const data = parseElectiveDataScript(dataSource)
-    let counts: Record<string, ElectiveCountEntry> = {}
-    for (const inlineSource of [html, dataSource]) {
-      try {
-        const inline = parseElectiveCountsDetail(inlineSource)
-        if (Object.keys(inline).length > 0) Object.assign(counts, inline)
-      } catch {
-        // Inline counts are optional; fall back to queryStdCount below.
-      }
-    }
-    if (Object.keys(counts).length === 0) {
-      const countUrls = [...new Set([
-        ...(page.queryStdCountUrl ? [page.queryStdCountUrl] : []),
-        ...(page.projectId && page.semesterId
-          ? [`${base}stdElectCourse!queryStdCount.action?profileId=${encodeURIComponent(profileId)}&projectId=${encodeURIComponent(page.projectId)}&semesterId=${encodeURIComponent(page.semesterId)}`]
-          : []),
-        ...(page.projectId
-          ? [`${base}stdElectCourse!queryStdCount.action?projectId=${encodeURIComponent(page.projectId)}`]
-          : []),
-        urlFor('queryStdCount', 'profileId', profileId)
-      ])].slice(0, 2)
-      for (const countUrl of countUrls) {
+    const load = async (): Promise<ElectiveDataResult> => {
+      const defaultPageUrl = urlFor('defaultPage', 'electionProfile.id', profileId)
+      const html = await read(transport, signal, defaultPageUrl)
+      const page = parseElectiveDefaultPageHtml(html)
+      if (!page.recognized || (page.profileId && page.profileId !== profileId)) throw new ElectiveReadError('error')
+      const dataSource = await read(transport, signal, urlFor('data', 'profileId', profileId), false, { referer: defaultPageUrl, xhr: true })
+      const data = parseElectiveDataScript(dataSource)
+      let counts: Record<string, ElectiveCountEntry> = {}
+      for (const inlineSource of [html, dataSource]) {
         try {
-          const parsed = parseElectiveCountsDetail(
-            await read(transport, signal, countUrl, false, { referer: defaultPageUrl, xhr: true })
-          )
-          if (Object.keys(parsed).length > 0) {
-            counts = parsed
-            break
-          }
-        } catch (error) {
-          validateSession(transport, signal)
-          const status = statusFor(error)
-          if (status === 'auth_required' || status === 'captcha_required' || status === 'not_open' || status === 'eval_required') throw error
+          const inline = parseElectiveCountsDetail(inlineSource)
+          if (Object.keys(inline).length > 0) Object.assign(counts, inline)
+        } catch {
+          // Inline counts are optional; fall back to queryStdCount below.
         }
       }
+      if (Object.keys(counts).length === 0) {
+        const countUrls = [...new Set([
+          ...(page.queryStdCountUrl ? [page.queryStdCountUrl] : []),
+          ...(page.projectId && page.semesterId
+            ? [`${base}stdElectCourse!queryStdCount.action?profileId=${encodeURIComponent(profileId)}&projectId=${encodeURIComponent(page.projectId)}&semesterId=${encodeURIComponent(page.semesterId)}`]
+            : []),
+          ...(page.projectId
+            ? [`${base}stdElectCourse!queryStdCount.action?projectId=${encodeURIComponent(page.projectId)}`]
+            : []),
+          urlFor('queryStdCount', 'profileId', profileId)
+        ])].slice(0, 2)
+        for (const countUrl of countUrls) {
+          try {
+            const parsed = parseElectiveCountsDetail(
+              await read(transport, signal, countUrl, false, { referer: defaultPageUrl, xhr: true })
+            )
+            if (Object.keys(parsed).length > 0) {
+              counts = parsed
+              break
+            }
+          } catch (error) {
+            validateSession(transport, signal)
+            const status = statusFor(error)
+            if (status === 'auth_required' || status === 'captcha_required' || status === 'not_open' || status === 'eval_required') throw error
+          }
+        }
+      }
+      const electedIds = [...new Set([...page.electedIds, ...data.electedIds])]
+      const elected = new Set(electedIds)
+      const mergedCourses = data.courses.map((course) => ({
+        ...course,
+        stdCount: counts[course.lessonId]?.stdCount ?? course.stdCount,
+        limitCount: counts[course.lessonId]?.limitCount ?? course.limitCount,
+        elected: elected.has(course.lessonId)
+      }))
+      const message = mergedCourses.length > 0 && mergedCourses.every((c) => c.limitCount === null || c.stdCount === null)
+        ? '教务暂未返回实时余量，可打开官方原页核对'
+        : undefined
+      return { fetchedAt: fetchedAt(), profileId, profileName: page.profileName, status: 'ok',
+        courses: mergedCourses,
+        electedIds, captchaRequired: false, portalUrl: ELECTIVE_PORTAL_URL, message }
     }
-    const electedIds = [...new Set([...page.electedIds, ...data.electedIds])]
-    const elected = new Set(electedIds)
-    const mergedCourses = data.courses.map((course) => ({
-      ...course,
-      stdCount: counts[course.lessonId]?.stdCount ?? course.stdCount,
-      limitCount: counts[course.lessonId]?.limitCount ?? course.limitCount,
-      elected: elected.has(course.lessonId)
-    }))
-    const message = mergedCourses.length > 0 && mergedCourses.every((c) => c.limitCount === null || c.stdCount === null)
-      ? '教务暂未返回实时余量，可打开官方原页核对'
-      : undefined
-    return { fetchedAt: fetchedAt(), profileId, profileName: page.profileName, status: 'ok',
-      courses: mergedCourses,
-      electedIds, captchaRequired: false, portalUrl: ELECTIVE_PORTAL_URL, message }
+    try {
+      return await load()
+    } catch (error) {
+      validateSession(transport, signal)
+      if (statusFor(error) === 'auth_required' && transport.recoverSession) {
+        const recovered = await transport.recoverSession()
+        validateSession(transport, signal)
+        if (!recovered) throw error
+        return await load()
+      }
+      throw error
+    }
   }).catch((error): ElectiveDataResult => {
     const status = statusFor(error)
     return { fetchedAt: fetchedAt(), profileId, status, courses: [], electedIds: [],
@@ -823,11 +837,21 @@ export function operateElective(transport: ElectiveTransport, profileId: string,
   })
   if (elect) form.set(`schLessonGroup_${lessonId}`, 'undefined')
   return run(async (signal) => {
-    const response = await request(
+    const submitOnce = () => request(
       transport, signal, urlFor('batchOperator', 'profileId', profileId), 'POST', form.toString(), false,
       { referer: defaultPageUrl, xhr: true }
     )
-    const status = responseStatus(response)
+    let response = await submitOnce()
+    let status = responseStatus(response)
+    if (status === 'auth_required' && transport.recoverSession) {
+      const recovered = await transport.recoverSession()
+      validateSession(transport, signal)
+      if (recovered) {
+        await read(transport, signal, defaultPageUrl)
+        response = await submitOnce()
+        status = responseStatus(response)
+      }
+    }
     if (status) {
       const detail = status === 'eval_required' ? extractEvalRequiredMessage(response.body) : undefined
       return fail(status === 'not_open' ? 'rejected' : status, detail || statusMessage[status])
