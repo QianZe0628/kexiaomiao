@@ -2,9 +2,12 @@ package cn.edu.haust.campusassistant.feature.chargers
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -32,7 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Close
@@ -63,7 +65,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -96,12 +101,15 @@ import cn.edu.haust.campusassistant.data.ChargerAnnouncement
 import cn.edu.haust.campusassistant.feature.profile.ContributorSupportHeaderPill
 import cn.edu.haust.campusassistant.feature.profile.SponsorRecipient
 import cn.edu.haust.scraper.campusmap.MapCampusId
+import cn.edu.haust.scraper.chargers.ChargerConnector
 import cn.edu.haust.scraper.chargers.ChargerCore
 import cn.edu.haust.scraper.chargers.ChargerSiteDetailResponse
 import cn.edu.haust.scraper.chargers.ChargerSiteRow
 import cn.edu.haust.scraper.chargers.ChargerSortMode
 import cn.edu.haust.scraper.chargers.ChargerStationItem
 import com.itos.coui.shape.CouiShape
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.PI
@@ -109,8 +117,10 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class ChargerCampus(val label: String, val mapCampus: MapCampusId?) {
     KAIYUAN("开元校区", MapCampusId.KAIYUAN),
@@ -122,7 +132,7 @@ private val westCampusName = Regex("西苑|南院|北院")
 private val eastCampusName = Regex("开元|嘉园|菁园|乾园|乾元|德园|公教|博园|致远|农医|小北门|工科[1-6一二三四五六]|文科[1-6一二三四五六]")
 private val campusWhitespace = Regex("\\s+")
 
-private fun ChargerSiteRow.campus(): MapCampusId {
+internal fun ChargerSiteRow.campus(): MapCampusId {
     val station = Normalizer.normalize(rawName.ifBlank { name }, Normalizer.Form.NFKC)
         .replace(campusWhitespace, "")
     return when {
@@ -183,6 +193,8 @@ fun ChargersContent(
     state: ChargersUiState,
     bottomPadding: Dp = 96.dp,
     initialFilter: String = "all",
+    initialPort: Pair<ChargerStationItem, ChargerConnector>? = null,
+    siteNoticeText: String? = null,
     modifier: Modifier = Modifier,
     onRefresh: () -> Unit = {},
     onToggleFavorite: (String) -> Unit = {},
@@ -190,11 +202,15 @@ fun ChargersContent(
     onCloseSite: () -> Unit = {},
     onLocateStation: (ChargerSiteRow) -> Unit = {},
     onOpenMap: () -> Unit = {},
+    onAnnouncementExposed: ((ChargerAnnouncement, Int) -> Unit)? = null,
+    onAnnouncementClick: ((ChargerAnnouncement, Int) -> Unit)? = null,
 ) {
     ChargersPage(
         state = state,
         bottomPadding = bottomPadding,
         initialFilter = initialFilter,
+        initialPort = initialPort,
+        siteNoticeText = siteNoticeText,
         modifier = modifier,
         onRefresh = onRefresh,
         onToggleFavorite = onToggleFavorite,
@@ -203,6 +219,8 @@ fun ChargersContent(
         onCloseSite = onCloseSite,
         onLocateStation = onLocateStation,
         onOpenMap = { onOpenMap() },
+        onAnnouncementExposed = onAnnouncementExposed,
+        onAnnouncementClick = onAnnouncementClick,
     )
 }
 
@@ -211,6 +229,8 @@ private fun ChargersPage(
     state: ChargersUiState,
     bottomPadding: Dp,
     initialFilter: String = "all",
+    initialPort: Pair<ChargerStationItem, ChargerConnector>? = null,
+    siteNoticeText: String? = null,
     modifier: Modifier = Modifier,
     onRefresh: () -> Unit,
     onToggleFavorite: (String) -> Unit,
@@ -219,6 +239,8 @@ private fun ChargersPage(
     onCloseSite: () -> Unit,
     onLocateStation: (ChargerSiteRow) -> Unit,
     onOpenMap: (MapCampusId) -> Unit,
+    onAnnouncementExposed: ((ChargerAnnouncement, Int) -> Unit)? = null,
+    onAnnouncementClick: ((ChargerAnnouncement, Int) -> Unit)? = null,
 ) {
     val iris = IrisKeepsake.palette
     val dark = LocalIsDarkTheme.current
@@ -231,7 +253,7 @@ private fun ChargersPage(
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(initialFilter) }
     var sortMode by rememberSaveable { mutableStateOf(ChargerSortMode.DISTANCE) }
-    var navigationKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedPort by remember(state.selectedSite?.key) { mutableStateOf(initialPort) }
 
     val snap = state.snapshot
     val campusRows = remember(snap.rows, campus) {
@@ -338,6 +360,8 @@ private fun ChargersPage(
                             Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
                         }
                     },
+                    onExposed = onAnnouncementExposed,
+                    onItemClick = onAnnouncementClick,
                 )
             }
             item(key = "campus_filter") {
@@ -511,45 +535,56 @@ private fun ChargersPage(
                         favorited = row.key in favKeys,
                         watched = row.key in state.watched,
                         watchBusyKey = state.watchBusyKey,
-                        onClick = { onOpenSite(row) },
+                        onClick = {
+                            selectedPort = null
+                            onOpenSite(row)
+                        },
                         onToggleFavorite = { onToggleFavorite(row.key) },
                         onToggleWatch = { onToggleWatch(row) },
-                        onNavigate = { navigationKey = row.key },
-                        onShare = { shareStation(context, row, snap.localCache || snap.stale) },
                     )
                 }
             }
         }
     }
 
-    state.selectedSite?.takeIf { navigationKey == null }?.let { site ->
-        SiteDetailDialog(
-            row = site,
+    val activeSite = state.selectedSite
+    val activePort = selectedPort
+    if (activeSite != null && activePort != null) {
+        ChargerPortDetailScreen(
+            row = activeSite,
+            device = activePort.first,
+            connector = activePort.second,
+            bottomPadding = bottomPadding,
+            onBack = { selectedPort = null },
+        )
+    } else if (activeSite != null) {
+        ChargerSiteDetailScreen(
+            row = activeSite,
             detail = state.siteDetail,
             loading = state.siteDetailLoading,
             error = state.siteDetailError,
-            favorited = site.key in favKeys,
-            watched = site.key in state.watched,
-            watchBusyKey = state.watchBusyKey,
-            onToggleFavorite = { onToggleFavorite(site.key) },
-            onToggleWatch = { onToggleWatch(site) },
-            onNavigate = { navigationKey = site.key },
-            onShare = { shareStation(context, site, snap.localCache || snap.stale) },
-            onRetry = { onOpenSite(site) },
-            onDismiss = onCloseSite,
-        )
-    }
-    val navigationSite = state.selectedSite?.takeIf { it.key == navigationKey }
-        ?: snap.rows.firstOrNull { it.key == navigationKey }
-    if (navigationSite != null) {
-        StationNavigation(
-            row = navigationSite,
-            onLocate = {
-                navigationKey = null
-                if (state.selectedSite != null) onCloseSite()
-                onLocateStation(navigationSite)
+            favorited = activeSite.key in favKeys,
+            watched = activeSite.key in state.watched,
+            watchBusy = state.watchBusyKey != null,
+            watchLoading = state.watchBusyKey == activeSite.key,
+            siteNoticeText = siteNoticeText,
+            bottomPadding = bottomPadding,
+            onToggleFavorite = { onToggleFavorite(activeSite.key) },
+            onToggleWatch = { onToggleWatch(activeSite) },
+            onLocateMap = {
+                selectedPort = null
+                onCloseSite()
+                onLocateStation(activeSite)
             },
-            onDismiss = { navigationKey = null },
+            onShare = { shareStation(context, activeSite, snap.localCache || snap.stale) },
+            onRetry = { onOpenSite(activeSite) },
+            onOpenPort = { device, connector ->
+                selectedPort = device to connector
+            },
+            onBack = {
+                selectedPort = null
+                onCloseSite()
+            },
         )
     }
 }
@@ -614,10 +649,10 @@ private fun ChargerSearch(query: String, onQueryChange: (String) -> Unit, placeh
 }
 
 @Composable
-private fun chargerIdleInk(): Color = if (LocalIsDarkTheme.current) Color(0xFF74DDB6) else Color(0xFF087652)
+internal fun chargerIdleInk(): Color = if (LocalIsDarkTheme.current) Color(0xFF74DDB6) else Color(0xFF087652)
 
 @Composable
-private fun chargerBusyInk(): Color = if (LocalIsDarkTheme.current) Color(0xFFFFBB70) else Color(0xFF9B550B)
+internal fun chargerBusyInk(): Color = if (LocalIsDarkTheme.current) Color(0xFFFFBB70) else Color(0xFF9B550B)
 
 @Composable
 private fun StationCard(
@@ -628,8 +663,6 @@ private fun StationCard(
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleWatch: () -> Unit,
-    onNavigate: () -> Unit,
-    onShare: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
     val idle = chargerIdleInk()
@@ -725,20 +758,20 @@ private fun StationCard(
             }
             HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = iris.hairline, thickness = 0.6.dp)
             StationActions(
+                favorited = favorited,
                 watched = watched,
                 busy = watchBusyKey != null,
                 loading = watchBusyKey == row.key,
+                onToggleFavorite = onToggleFavorite,
                 onToggleWatch = onToggleWatch,
-                onNavigate = onNavigate,
-                onShare = onShare,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             )
         }
     }
 }
 
 @Composable
-private fun SocketBadge(label: String, dot: Color, ink: Color = dot) {
+internal fun SocketBadge(label: String, dot: Color, ink: Color = dot) {
     Row(
         modifier = Modifier.background(dot.copy(alpha = 0.12f), CircleShape)
             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -758,7 +791,7 @@ private fun SocketBadge(label: String, dot: Color, ink: Color = dot) {
 }
 
 @Composable
-private fun FavoriteStation(favorited: Boolean, onToggleFavorite: () -> Unit) {
+internal fun FavoriteStation(favorited: Boolean, onToggleFavorite: () -> Unit) {
     val iris = IrisKeepsake.palette
     LiquidCircleButton(
         onClick = onToggleFavorite,
@@ -776,343 +809,41 @@ private fun FavoriteStation(favorited: Boolean, onToggleFavorite: () -> Unit) {
 
 @Composable
 private fun StationActions(
+    favorited: Boolean,
     watched: Boolean,
     busy: Boolean,
     loading: Boolean,
+    onToggleFavorite: () -> Unit,
     onToggleWatch: () -> Unit,
-    onNavigate: () -> Unit,
-    onShare: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val padding = PaddingValues(horizontal = 5.dp)
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    val padding = PaddingValues(horizontal = 10.dp)
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LiquidButton(
-            text = if (watched) "已订阅提醒" else "空闲提醒",
+            text = if (favorited) "已收藏" else "收藏站点",
+            onClick = onToggleFavorite,
+            modifier = Modifier.weight(1f),
+            primary = false,
+            height = 38.dp,
+            contentPadding = padding,
+        )
+        LiquidButton(
+            text = if (watched) "已订阅提醒" else "空闲了提醒我一次",
             onClick = onToggleWatch,
-            modifier = Modifier.weight(1.1f),
+            modifier = Modifier.weight(1.35f),
             enabled = !busy,
             loading = loading,
             primary = watched,
-            height = 40.dp,
-            contentPadding = padding,
-        )
-        LiquidButton(
-            text = "3D定位/导航",
-            onClick = onNavigate,
-            modifier = Modifier.weight(1.2f),
-            primary = false,
-            height = 40.dp,
-            contentPadding = padding,
-        )
-        LiquidButton(
-            text = "分享状态",
-            onClick = onShare,
-            modifier = Modifier.weight(0.9f),
-            primary = false,
-            height = 40.dp,
+            height = 38.dp,
             contentPadding = padding,
         )
     }
 }
 
-@Composable
-private fun SiteDetailDialog(
-    row: ChargerSiteRow,
-    detail: ChargerSiteDetailResponse?,
-    loading: Boolean,
-    error: String?,
-    favorited: Boolean,
-    watched: Boolean,
-    watchBusyKey: String?,
-    onToggleFavorite: () -> Unit,
-    onToggleWatch: () -> Unit,
-    onNavigate: () -> Unit,
-    onShare: () -> Unit,
-    onRetry: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val iris = IrisKeepsake.palette
-    val context = LocalContext.current
-    var zone by rememberSaveable(row.key) { mutableStateOf("all") }
-    val activeLive by ChargeLiveIslandController.activeTarget.collectAsStateWithLifecycle()
-    LaunchedEffect(context) { ChargeLiveIslandController.loadTarget(context) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth().padding(horizontal = 16.dp),
-            shape = CouiShape(24.dp, 2.5f),
-            color = iris.card,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(row.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = iris.ink)
-                        Text(
-                            "${row.providerName} · 空闲 ${detail?.freePorts ?: row.freePorts} / ${detail?.totalPorts ?: row.totalPorts}",
-                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                            color = iris.grey,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FavoriteStation(favorited, onToggleFavorite)
-                        LiquidCircleButton(onClick = onDismiss, size = 36.dp, contentDescription = "关闭") {
-                            Icon(Icons.Outlined.Close, null, modifier = Modifier.align(Alignment.Center).size(17.dp), tint = iris.ink)
-                        }
-                    }
-                }
-                val totalCount = detail?.totalPorts ?: row.totalPorts
-                val freeCount = detail?.freePorts ?: row.freePorts
-                val chargingCount = detail?.chargingPorts ?: row.chargingPorts
-                val faultCount = detail?.devices?.sumOf { d ->
-                    d.connectors.orEmpty().count { it.status == "FAULT" || it.status == "OFFLINE" }
-                } ?: (totalCount - freeCount - chargingCount).coerceAtLeast(0)
-                val deviceCount = detail?.devices?.size?.takeIf { it > 0 } ?: row.deviceCount
-                val updatedLabel = (detail?.generatedAt ?: detail?.devices?.firstOrNull { !it.syncedAt.isNullOrBlank() }?.syncedAt)
-                    ?.replace('T', ' ')?.take(16)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SiteStatPill("空闲", "$freeCount", chargerIdleInk(), Modifier.weight(1f))
-                    SiteStatPill("充电中", "$chargingCount", chargerBusyInk(), Modifier.weight(1f))
-                    SiteStatPill("故障/离线", "$faultCount", if (faultCount > 0) MaterialTheme.colorScheme.error else iris.grey, Modifier.weight(1f))
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "共 $deviceCount 台设备 · $totalCount 个插座",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = iris.grey,
-                    )
-                    if (!updatedLabel.isNullOrBlank()) {
-                        Text(
-                            text = "更新 $updatedLabel",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = iris.grey,
-                        )
-                    }
-                }
-                StationActions(
-                    watched = watched,
-                    busy = watchBusyKey != null,
-                    loading = watchBusyKey == row.key,
-                    onToggleWatch = onToggleWatch,
-                    onNavigate = onNavigate,
-                    onShare = onShare,
-                )
-                Surface(
-                    shape = CouiShape(14.dp, 2.5f),
-                    color = iris.ground,
-                    border = BorderStroke(0.75.dp, iris.hairline),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("资费与使用须知", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = iris.ink)
-                        Text(
-                            "按电动车充电功率阶梯计费，扫码启动、充满自停；单口实时状态存在数秒延迟，请以现场指示灯为准。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = iris.grey,
-                        )
-                    }
-                }
-
-                when {
-                    loading -> {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = iris.iris, modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                        }
-                    }
-                    error != null -> {
-                        Text("$error，当前显示列表统计。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        LiquidButton(text = "重试", onClick = onRetry, primary = false)
-                    }
-                    detail != null -> {
-                        val zones = listOf("all", "north", "south")
-                        val splitZones = detail.devices.any { it.zone == "north" } && detail.devices.any { it.zone == "south" }
-                        if (splitZones) {
-                            LiquidSegmentedControl(
-                                items = listOf("全部设备", "北区", "南区"),
-                                selectedIndex = zones.indexOf(zone),
-                                onSelect = { zone = zones[it] },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        if (detail.devices.any { !it.connectors.isNullOrEmpty() }) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                SocketBadge("空闲", chargerIdleInk())
-                                SocketBadge("充电中", chargerBusyInk())
-                                SocketBadge("故障 / 离线", iris.grey)
-                            }
-                            Text(
-                                text = "点击任意插口可开启/关闭顶部充电实况岛（支持超级岛与流体云）",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = iris.grey,
-                            )
-                        }
-                        activeLive?.let { live ->
-                            Surface(
-                                shape = CouiShape(14.dp, 2.5f),
-                                color = iris.irisTint,
-                                border = BorderStroke(0.75.dp, iris.iris.copy(alpha = 0.35f)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = "充电实况岛运行中 · ${live.displayName} ${live.connectorId}号口",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = iris.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "设备 ${live.stationId} · 每 5 分钟自动同步并盯口提醒",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = iris.grey,
-                                        )
-                                    }
-                                    LiquidChip(
-                                        text = "关闭",
-                                        selected = false,
-                                        onClick = {
-                                            ChargeLiveIslandController.stop(context)
-                                            Toast.makeText(context, "已关闭充电实况岛", Toast.LENGTH_SHORT).show()
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        if (detail.devices.isEmpty()) {
-                            Text("该站点未返回设备明细，请以现场指示灯为准。", style = MaterialTheme.typography.bodySmall, color = iris.grey)
-                        }
-                        detail.devices.filter {
-                            !splitZones || zone == "all" || it.zone == zone || (zone == "north" && it.zone.isNullOrBlank())
-                        }.forEach { device ->
-                            DevicePortCard(
-                                device = device,
-                                activeLive = activeLive,
-                                onToggleSocketLive = { connector ->
-                                    val cid = connector.connectorId.trim()
-                                    if (cid.isEmpty()) return@DevicePortCard
-                                    val sameActive = activeLive != null &&
-                                        activeLive?.stationId == device.stationId &&
-                                        activeLive?.connectorId == cid
-                                    if (sameActive) {
-                                        ChargeLiveIslandController.stop(context)
-                                        Toast.makeText(context, "已关闭 ${cid} 号口实况岛", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        val nowMs = System.currentTimeMillis()
-                                        val target = ChargeLiveIslandController.LiveTarget(
-                                            provider = row.provider.ifBlank { device.provider },
-                                            stationName = row.rawName.ifBlank { device.name },
-                                            displayName = row.name,
-                                            stationId = device.stationId,
-                                            connectorId = cid,
-                                            status = connector.status.uppercase(Locale.ROOT),
-                                            baseElapsedMinutes = connector.elapsedMinutes?.toInt() ?: -1,
-                                            anchorAtMs = nowMs,
-                                            startedWatchAtMs = nowMs,
-                                            powerW = connector.power?.toInt() ?: -1,
-                                            lastSyncAtMs = nowMs,
-                                        )
-                                        val started = ChargeLiveIslandController.startOrUpdate(context, target)
-                                        Toast.makeText(
-                                            context,
-                                            if (started) "已将 ${row.name} ${cid} 号口钉到充电实况岛"
-                                            else "请先授予系统通知权限后重试",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StationNavigation(row: ChargerSiteRow, onLocate: () -> Unit, onDismiss: () -> Unit) {
-    val iris = IrisKeepsake.palette
-    val context = LocalContext.current
-    val name = "${row.campus().fullName} ${row.name}"
-    val target = Uri.encode(name)
-    val point = remember(row.lat, row.lng) { stationNavigationPoint(row.lat, row.lng) }
-    val amapApp = if (point != null) {
-        "androidamap://route/plan/?sourceApplication=kexiaomiao&dlat=${point.latitude}&dlon=${point.longitude}&dname=$target&dev=1&t=2"
-    } else {
-        "androidamap://poi?sourceApplication=kexiaomiao&keywords=$target&dev=1"
-    }
-    val amapWeb = if (point != null) {
-        "https://uri.amap.com/marker?position=${point.longitude},${point.latitude}&name=$target&src=kexiaomiao&callnative=1"
-    } else {
-        "https://uri.amap.com/search?keyword=$target&city=410300&callnative=1"
-    }
-    val baiduDestination = point?.let { Uri.encode("latlng:${it.latitude},${it.longitude}|name:$name") }
-    val baiduApp = if (baiduDestination != null) {
-        "baidumap://map/direction?destination=$baiduDestination&coord_type=wgs84&mode=walking&src=andr.haust.kexiaomiao"
-    } else {
-        "baidumap://map/place/search?query=$target&region=${Uri.encode("洛阳市")}&src=andr.haust.kexiaomiao"
-    }
-    val baiduWeb = if (baiduDestination != null) {
-        "https://api.map.baidu.com/direction?destination=$baiduDestination&coord_type=wgs84&mode=walking&output=html&src=webapp.haust.kexiaomiao"
-    } else {
-        "https://map.baidu.com/search/$target/"
-    }
-    Dialog(onDismissRequest = onDismiss) {
-        IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(24.dp, 2.5f)) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text("3D定位/导航", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(row.name, style = MaterialTheme.typography.bodySmall, color = iris.grey)
-                    }
-                    LiquidCircleButton(onClick = onDismiss, size = 36.dp, contentDescription = "关闭导航选项") {
-                        Icon(Icons.Outlined.Close, null, modifier = Modifier.align(Alignment.Center).size(17.dp), tint = iris.ink)
-                    }
-                }
-                LiquidButton(
-                    text = "在 3D 地图定位",
-                    onClick = onLocate,
-                    leadingIcon = Icons.Outlined.Map,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                LiquidButton(
-                    text = if (point != null) "高德步行导航" else "在高德地图搜索",
-                    onClick = { openStationMap(context, amapApp, amapWeb, onDismiss) },
-                    primary = false,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                LiquidButton(
-                    text = if (point != null) "百度步行导航" else "在百度地图搜索",
-                    onClick = { openStationMap(context, baiduApp, baiduWeb, onDismiss) },
-                    primary = false,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-    }
-}
-
-private data class StationNavigationPoint(val latitude: String, val longitude: String)
+internal data class StationNavigationPoint(val latitude: String, val longitude: String)
 
 // Charger coordinates are GCJ-02. Use the v0.4.3 correction before opening a WGS-84 route.
-private fun stationNavigationPoint(lat: Double?, lng: Double?): StationNavigationPoint? {
+internal fun stationNavigationPoint(lat: Double?, lng: Double?): StationNavigationPoint? {
     if (lat == null || lng == null || !lat.isFinite() || !lng.isFinite()) return null
     if (abs(lat) > 90 || abs(lng) > 180 || (abs(lat) < 0.001 && abs(lng) < 0.001)) return null
     fun point(latitude: Double, longitude: Double) = StationNavigationPoint(
@@ -1141,7 +872,7 @@ private fun stationNavigationPoint(lat: Double?, lng: Double?): StationNavigatio
     return point(correctedLatitude, correctedLongitude)
 }
 
-private fun openStationMap(context: Context, appUrl: String, webUrl: String, onOpened: () -> Unit) {
+internal fun openStationMap(context: Context, appUrl: String, webUrl: String, onOpened: () -> Unit) {
     fun tryOpen(url: String): Boolean = runCatching {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.isSuccess
@@ -1152,7 +883,7 @@ private fun openStationMap(context: Context, appUrl: String, webUrl: String, onO
     }
 }
 
-private fun shareStation(context: Context, row: ChargerSiteRow, cached: Boolean) {
+internal fun shareStation(context: Context, row: ChargerSiteRow, cached: Boolean) {
     val summary = buildString {
         append("${row.campus().fullName} · ${row.name}（${row.providerName}）")
         append("\n空闲 ${row.freePorts} / ${row.totalPorts} 口 · 充电中 ${row.chargingPorts} 口")
@@ -1169,7 +900,7 @@ private fun shareStation(context: Context, row: ChargerSiteRow, cached: Boolean)
 }
 
 @Composable
-private fun DevicePortCard(
+internal fun DevicePortCard(
     device: ChargerStationItem,
     activeLive: ChargeLiveIslandController.LiveTarget? = null,
     onToggleSocketLive: (cn.edu.haust.scraper.chargers.ChargerConnector) -> Unit = {},
@@ -1285,7 +1016,7 @@ private fun DevicePortCard(
 }
 
 @Composable
-private fun SiteStatPill(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
+internal fun SiteStatPill(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
     val iris = IrisKeepsake.palette
     Surface(
         modifier = modifier,
@@ -1314,10 +1045,37 @@ private fun SiteStatPill(label: String, value: String, accent: Color, modifier: 
     }
 }
 
+private val chargerBannerCache = object : LruCache<String, ImageBitmap>(12) {}
+
+private suspend fun loadAnnouncementBitmap(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    val clean = url.trim()
+    if (!clean.startsWith("https://", ignoreCase = true)) return@withContext null
+    synchronized(chargerBannerCache) { chargerBannerCache.get(clean) }?.let { return@withContext it }
+    runCatching {
+        val conn = (URL(clean).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 5_000
+            readTimeout = 5_000
+            instanceFollowRedirects = true
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@runCatching null
+            conn.inputStream.use { stream ->
+                BitmapFactory.decodeStream(stream)?.asImageBitmap()?.also { bmp ->
+                    synchronized(chargerBannerCache) { chargerBannerCache.put(clean, bmp) }
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+}
+
 @Composable
 private fun ChargerAnnouncementCarousel(
     announcements: List<ChargerAnnouncement>,
     onOpenLink: (String) -> Unit,
+    onExposed: ((ChargerAnnouncement, Int) -> Unit)? = null,
+    onItemClick: ((ChargerAnnouncement, Int) -> Unit)? = null,
 ) {
     val iris = IrisKeepsake.palette
     var detailItem by remember { mutableStateOf<ChargerAnnouncement?>(null) }
@@ -1326,6 +1084,12 @@ private fun ChargerAnnouncementCarousel(
         else listOf(ChargerAnnouncement(label = "服务公告", title = "空闲状态由各运营商同步，实际使用以现场为准。"))
     }
     val pagerState = rememberPagerState(pageCount = { items.size })
+
+    LaunchedEffect(pagerState.currentPage, items, announcements.isNotEmpty()) {
+        if (announcements.isNotEmpty() && pagerState.currentPage in items.indices) {
+            onExposed?.invoke(items[pagerState.currentPage], pagerState.currentPage)
+        }
+    }
 
     LaunchedEffect(items.size) {
         if (items.size <= 1) return@LaunchedEffect
@@ -1339,10 +1103,31 @@ private fun ChargerAnnouncementCarousel(
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         HorizontalPager(state = pagerState, modifier = Modifier.fillMaxWidth()) { index ->
             val item = items[index]
+            val isAd = item.label.contains("广告") || item.label.equals("ad", ignoreCase = true)
+            val badgeText = when {
+                isAd -> "广告"
+                item.label.isNotBlank() -> item.label
+                else -> "公告"
+            }
+            val badgeAccent = if (isAd) iris.hueApricot else iris.iris
+            var coverBitmap by remember(item.imageUrl) {
+                mutableStateOf(
+                    item.imageUrl.trim().takeIf { it.startsWith("https://", ignoreCase = true) }?.let {
+                        synchronized(chargerBannerCache) { chargerBannerCache.get(it) }
+                    },
+                )
+            }
+            LaunchedEffect(item.imageUrl) {
+                if (coverBitmap == null && item.imageUrl.startsWith("https://", ignoreCase = true)) {
+                    coverBitmap = loadAnnouncementBitmap(item.imageUrl)
+                }
+            }
+
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
+                        if (announcements.isNotEmpty()) onItemClick?.invoke(item, index)
                         if (item.linkUrl.isNotBlank() && announcements.isNotEmpty()) onOpenLink(item.linkUrl)
                         else if (announcements.isNotEmpty()) detailItem = item
                     },
@@ -1350,29 +1135,97 @@ private fun ChargerAnnouncementCarousel(
                 color = iris.card,
                 border = BorderStroke(Dp.Hairline, iris.outline),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Outlined.Notifications, contentDescription = null, tint = iris.iris, modifier = Modifier.size(20.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(item.label.ifBlank { "服务公告" }, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = iris.ink)
-                        Text(
-                            text = item.title.ifBlank { "点击查看公告详情" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = iris.body,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                if (coverBitmap != null) {
+                    Box(modifier = Modifier.fillMaxWidth().height(112.dp)) {
+                        Image(
+                            bitmap = checkNotNull(coverBitmap),
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
                         )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.Black.copy(alpha = 0.58f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
+                        if (item.title.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .background(Color.Black.copy(alpha = 0.52f))
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
-                    if (announcements.isNotEmpty()) {
-                        Text(
-                            text = if (item.linkUrl.isNotBlank()) "打开 ›" else "全文 ›",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = iris.iris,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                } else {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.Notifications, contentDescription = null, tint = badgeAccent, modifier = Modifier.size(20.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(badgeAccent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = badgeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = badgeAccent,
+                                    )
+                                }
+                                if (isAd) {
+                                    Text(
+                                        text = "合作推荐",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = iris.grey,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = item.title.ifBlank { "点击查看公告详情" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = iris.body,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (announcements.isNotEmpty()) {
+                            Text(
+                                text = if (item.linkUrl.isNotBlank()) "打开 ›" else "全文 ›",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = iris.iris,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }

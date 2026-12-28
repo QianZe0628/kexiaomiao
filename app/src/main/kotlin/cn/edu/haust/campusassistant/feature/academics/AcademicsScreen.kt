@@ -82,8 +82,7 @@ fun AcademicsScreen(
     val context = LocalContext.current
     var semester by rememberSaveable(data.username) { mutableStateOf<String?>(null) }
     var activeTab by rememberSaveable { mutableIntStateOf(if (showExams) 2 else 0) }
-    var excludedKeys by remember(data.username) { mutableStateOf<Set<String>>(emptySet()) }
-    var factorOverrides by remember(data.username) { mutableStateOf<Map<String, Double>>(emptyMap()) }
+    val gradesPanelState = rememberGradesPanelState(data.username)
     var dismissedExamKeys by remember(data.username) { mutableStateOf(ExamDismissStore.readKeys(context)) }
     var showDismissedExams by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(showExams) {
@@ -92,19 +91,6 @@ fun AcademicsScreen(
     }
     val forecast = rememberForecastDraft(data)
     val allGrades = data.grades.items
-    val electiveAudit = remember(allGrades, data.courses.items, data.account?.semesterName) {
-        PublicElectiveCalculator.compute(
-            grades = allGrades,
-            enrolledCourses = data.courses.items,
-            currentTerm = data.account?.semesterName.orEmpty(),
-        )
-    }
-    val semesters = remember(allGrades) { allGrades.map(GradeItem::semester).distinct().sortedDescending() }
-    val selected = semester?.takeIf { it in semesters }
-    val displayedGrades = remember(allGrades, selected) { allGrades.filter { selected == null || it.semester == selected } }
-    val includedGrades = remember(displayedGrades, excludedKeys) {
-        displayedGrades.filterNot { gradeTrialKey(it) in excludedKeys }
-    }
     val exams = remember(data.exams.items) { examOccurrences(data.exams.items) }
     val visibleExams = remember(exams, dismissedExamKeys, now) {
         exams.filterNot { ExamDismissStore.isExamFinished(it, now) && ExamDismissStore.dismissKey(it.exam) in dismissedExamKeys }
@@ -123,7 +109,7 @@ fun AcademicsScreen(
         actions = {
             LiquidMorphMenuButton(
                 buttonSize = 42.dp,
-                badgeDot = busy || excludedKeys.isNotEmpty() || factorOverrides.isNotEmpty(),
+                badgeDot = busy || gradesPanelState.hasOverrides,
                 items = buildList {
                     add(
                         LiquidMorphMenuItem(
@@ -155,7 +141,7 @@ fun AcademicsScreen(
                             ),
                         )
                     }
-                    if (excludedKeys.isNotEmpty() || factorOverrides.isNotEmpty() || selected != null) {
+                    if (gradesPanelState.hasOverrides) {
                         add(
                             LiquidMorphMenuItem(
                                 label = "重置筛选与试算",
@@ -163,8 +149,7 @@ fun AcademicsScreen(
                                 dividerBefore = true,
                                 onClick = {
                                     semester = null
-                                    excludedKeys = emptySet()
-                                    factorOverrides = emptyMap()
+                                    gradesPanelState.resetAll()
                                 },
                             ),
                         )
@@ -293,88 +278,27 @@ fun AcademicsScreen(
                         }
                     }
                 }
-            } else if (activeTab == 1) {
-                val rows = forecast.rows
-                item { ForecastSummary(allGrades, rows, forecast.draft.target, forecast::setTarget) }
-                item {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("勾选课程，修改学分与预计分数", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        LiquidButton("＋ 手动加课", forecast::addCourse, primary = false)
-                    }
-                }
-                if (rows.isEmpty()) {
-                    item { AcademicCard("暂无待推算课程", "", "同步本学期课表，或手动添加课程。") }
-                }
-                items(rows, key = { it.id }) { row ->
-                    ForecastCourseCard(row, forecast::update, forecast::remove)
-                }
             } else {
-                if (allGrades.isEmpty() && data.grades.hasSnapshot) item {
-                    Text(if (data.grades.trust == DataTrustLevel.TRUSTED_EMPTY) "教务系统暂无成绩记录" else "缓存中无成绩记录")
-                }
-                if (allGrades.isNotEmpty()) {
-                    item(key = "public_elective_audit") {
-                        PublicElectiveCard(audit = electiveAudit, onOpenElectives = onOpenElectives)
-                    }
-                    item {
-                        SemesterSelector(semesters, selected) { semester = it }
-                        GradeSummaryCard(includedGrades, factorOverrides)
-                    if (excludedKeys.isNotEmpty() || factorOverrides.isNotEmpty()) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "试算调整：已排除 ${excludedKeys.size} 门 · 手动改系数 ${factorOverrides.size} 门",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = IrisKeepsake.palette.iris,
-                                modifier = Modifier.weight(1f),
-                            )
-                            LiquidChip(
-                                text = "重置试算",
-                                selected = false,
-                                onClick = {
-                                    excludedKeys = emptySet()
-                                    factorOverrides = emptyMap()
-                                },
-                            )
-                        }
-                    }
-                }
-                }
-                items(displayedGrades) { grade ->
-                    val key = gradeTrialKey(grade)
-                    val excluded = key in excludedKeys
-                    val activeFactor = factorOverrides[key] ?: courseFactor(grade.category)
-                    val attributes = listOfNotNull(
-                        grade.semester.takeIf(String::isNotBlank),
-                        "${metric(grade.credits)} 学分",
-                        gradePoint(grade)?.let { "绩点 ${metric(it)}" },
-                        factorLabel(activeFactor),
-                        grade.category.takeIf(String::isNotBlank),
-                        "重修".takeIf { grade.isRetake },
-                    )
-                    GradeTrialCard(
-                        title = grade.courseName,
-                        trailing = grade.scoreText.ifBlank { "未公布" },
-                        detail = attributes.joinToString(" · "),
-                        excluded = excluded,
-                        factor = activeFactor,
-                        onToggleExclude = {
-                            excludedKeys = if (excluded) excludedKeys - key else excludedKeys + key
-                        },
-                        onToggleFactor = {
-                            val next = if (activeFactor == 1.0) 1.2 else 1.0
-                            val defaultFactor = courseFactor(grade.category)
-                            factorOverrides = if (next == defaultFactor) factorOverrides - key else factorOverrides + (key to next)
-                        },
-                    )
-                }
+                gradesPanelItems(
+                    keyPrefix = "acad",
+                    grades = allGrades,
+                    enrolledCourses = data.courses.items,
+                    currentTerm = data.account?.semesterName.orEmpty(),
+                    loggedIn = data.username.isNotBlank(),
+                    refreshing = busy,
+                    fetchedAtMillis = data.grades.fetchedAt,
+                    panelState = gradesPanelState,
+                    forecast = forecast,
+                    mode = if (activeTab == 1) 1 else 0,
+                    showModeSwitch = false,
+                    onModeChange = { next ->
+                        activeTab = if (next == 1) 1 else 0
+                        selectExams(false)
+                    },
+                    onLogin = onLogin,
+                    onRefresh = onRefresh,
+                    onOpenElectives = onOpenElectives,
+                )
             }
         }
     }
