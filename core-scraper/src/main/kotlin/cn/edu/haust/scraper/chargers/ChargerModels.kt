@@ -10,6 +10,11 @@ import kotlin.math.sqrt
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.time.Instant
 
 @Serializable
 data class ChargerConnector(
@@ -89,6 +94,31 @@ data class ChargerSiteRow(
     val lng: Double?,
     val full: Boolean,
     val stationIds: List<String> = emptyList(),
+    val jump: ChargerJump? = null,
+)
+
+@Serializable
+data class ChargerAnnouncementItem(val title: String, val imageUrl: String = "", val linkUrl: String = "",
+    val label: String = "notice", val campaignId: Long? = null, val adSlot: Int? = null)
+
+@Serializable
+data class ChargerSiteContentItem(
+    val bannerImage: String = "", val bannerTitle: String = "", val rate: String = "",
+    val rateDetails: List<String> = emptyList(), val noticeImage: String = "", val noticeTitle: String = "充电须知",
+    val noticeLines: List<String> = emptyList(),
+)
+
+@Serializable
+data class ChargerAppConfig(
+    val announcements: List<ChargerAnnouncementItem> = emptyList(),
+    val siteContent: ChargerSiteContentItem = ChargerSiteContentItem(),
+    val siteContentByProvider: Map<String, ChargerSiteContentItem> = emptyMap(),
+) {
+    fun siteContentFor(provider: String): ChargerSiteContentItem = siteContentByProvider[provider] ?: siteContent
+}
+
+data class ChargeDescription(
+    val minutes: Int?, val percent: Int, val overtime: Boolean, val elapsed: String, val remaining: String, val sub: String,
 )
 
 enum class ChargerSortMode(val label: String) {
@@ -142,14 +172,91 @@ object ChargerCore {
         return "$provider|$rawName|${areaId.orEmpty()}"
     }
 
+    fun notifyPortKeyOf(provider: String, stationId: String, connectorId: String?): String =
+        if (provider.isEmpty() || stationId.isEmpty() || connectorId.isNullOrEmpty()) ""
+        else "port:$provider:$stationId:$connectorId"
+
+    fun pinLabel(connectorId: Any?): String = connectorId?.toString()?.ifEmpty { "—" } ?: "—"
+
+    fun describeCharge(connector: ChargerConnector?, nowMs: Long = System.currentTimeMillis()): ChargeDescription {
+        val elapsed = connector?.elapsedMinutes
+        val minutes = if (elapsed != null) elapsed.takeIf { it.isFinite() && it >= 0 }?.toInt()
+        else connector?.chargingSince?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+            ?.let { ((nowMs - it).coerceAtLeast(0L) / 60_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() }
+        if (minutes == null) return ChargeDescription(null, 0, false, "时长未知", "", "预计最多充 12 小时")
+        val overtime = minutes > CAP_MINUTES
+        val remaining = durationText((CAP_MINUTES - minutes).coerceAtLeast(0))
+        return ChargeDescription(minutes, capProgress(minutes.toDouble()), overtime, durationText(minutes),
+            if (overtime) "" else remaining, if (overtime) "已超过预计的 12 小时" else "预计最多剩余 $remaining")
+    }
+
+    fun recommendPort(connectors: List<ChargerConnector>?): String =
+        connectors.orEmpty().firstOrNull { it.status == "AVAILABLE" }?.let { pinLabel(it.connectorId) }.orEmpty()
+
+    fun deviceLongestCharging(connectors: List<ChargerConnector>?, nowMs: Long = System.currentTimeMillis()): ChargeDescription? =
+        connectors.orEmpty().asSequence().filter { it.status == "CHARGING" }.map { describeCharge(it, nowMs) }
+            .filter { (it.minutes ?: 0) > 0 }.maxByOrNull { it.minutes ?: 0 }
+
+    fun validCoordinates(lat: Double?, lng: Double?) = lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0
+
+    fun withDistances(rows: List<ChargerSiteRow>, lat: Double?, lng: Double?): List<ChargerSiteRow> {
+        if (!validCoordinates(lat, lng)) return rows
+        return rows.map { row ->
+            if (validCoordinates(row.lat, row.lng)) row.copy(distanceMeters = haversineMeters(lat!!, lng!!, row.lat!!, row.lng!!)) else row
+        }
+    }
+
+    fun checkedHttpsUrl(value: String, relativeImage: Boolean = false): String {
+        val text = value.trim()
+        val url = if (relativeImage && text.startsWith('/') && !text.startsWith("//")) "https://charge.qianze.top$text" else text
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        return url.takeIf { uri?.scheme.equals("https", ignoreCase = true) && !uri?.host.isNullOrBlank() &&
+            uri?.rawUserInfo == null && '\\' !in url }.orEmpty()
+    }
+
+    fun parseAppConfig(raw: String): ChargerAppConfig? {
+        val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+        fun JsonObject?.text(key: String) = (this?.get(key) as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+        fun JsonObject?.obj(key: String) = this?.get(key) as? JsonObject
+        fun lines(text: String) = text.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        val carousel = root.obj("carousel")
+        val items = if (carousel.text("enabled") == "true") (carousel?.get("items") as? JsonArray).orEmpty() else emptyList()
+        val announcements = items.mapNotNull { node ->
+            val item = node as? JsonObject ?: return@mapNotNull null
+            val title = item.text("title")
+            val image = checkedHttpsUrl(item.text("image"), true)
+            if (title.isEmpty() && image.isEmpty()) return@mapNotNull null
+            val link = checkedHttpsUrl(item.text("link"))
+            val ad = item.text("label") == "ad"
+            val campaign = item.text("campaignId").toLongOrNull()?.takeIf { ad && link.isNotEmpty() && it in 1L..9_007_199_254_740_991L }
+            val slot = item.text("adSlot").toIntOrNull()?.takeIf { it in 1..3 && campaign != null }
+            ChargerAnnouncementItem(title, image, link, if (ad) "ad" else "notice", campaign?.takeIf { slot != null }, slot)
+        }.toMutableList()
+        val legacy = root.obj("announcement").text("text")
+        if (legacy.isNotEmpty() && announcements.none { it.title == legacy }) announcements += ChargerAnnouncementItem(legacy)
+        val banner = root.obj("siteBanner")
+        val notices = root.obj("chargeNotice")
+        val banners = root.obj("siteBannerByProvider")
+        val providerNotices = root.obj("chargeNoticeByProvider")
+        fun content(b: JsonObject?, n: JsonObject?) = ChargerSiteContentItem(
+            checkedHttpsUrl(b.text("url"), true), b.text("title"), b.text("rate"), lines(b.text("rateDetail")),
+            checkedHttpsUrl(n.text("image"), true), n.text("title").ifBlank { "充电须知" }, lines(n.text("text")))
+        val providers = (banners?.keys.orEmpty() + providerNotices?.keys.orEmpty()).associateWith { provider ->
+            content(banners.obj(provider) ?: banner, providerNotices.obj(provider) ?: notices)
+        }
+        return ChargerAppConfig(announcements, content(banner, notices), providers)
+    }
+
     fun parseStationListJson(rawJson: String): ChargerStationListResponse? = try {
-        json.decodeFromString<ChargerStationListResponse>(rawJson)
+        (json.parseToJsonElement(rawJson) as? JsonObject)?.takeIf { it["items"] is JsonArray }
+            ?.let { json.decodeFromString<ChargerStationListResponse>(rawJson) }
     } catch (_: SerializationException) {
         null
     }
 
     fun parseSiteDetailJson(rawJson: String): ChargerSiteDetailResponse? = try {
-        json.decodeFromString<ChargerSiteDetailResponse>(rawJson)
+        (json.parseToJsonElement(rawJson) as? JsonObject)?.takeIf { it["devices"] is JsonArray }
+            ?.let { json.decodeFromString<ChargerSiteDetailResponse>(rawJson) }
     } catch (_: SerializationException) {
         null
     }
@@ -173,8 +280,8 @@ object ChargerCore {
             val maxElapsed = group.mapNotNull { it.maxElapsedMinutes?.toInt() }.maxOrNull()
             val lat = group.firstNotNullOfOrNull { it.lat }
             val lng = group.firstNotNullOfOrNull { it.lng }
-            val dist = if (userLat != null && userLng != null && lat != null && lng != null) {
-                haversineMeters(userLat, userLng, lat, lng)
+            val dist = if (validCoordinates(userLat, userLng) && validCoordinates(lat, lng)) {
+                haversineMeters(userLat!!, userLng!!, lat!!, lng!!)
             } else {
                 group.firstNotNullOfOrNull { it.distanceMeters?.roundToInt() }
             }
@@ -196,6 +303,7 @@ object ChargerCore {
                 lng = lng,
                 full = total > 0 && free <= 0,
                 stationIds = group.map { it.stationId }.distinct(),
+                jump = group.firstNotNullOfOrNull { it.jump },
             )
         }
     }
