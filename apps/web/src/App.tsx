@@ -38,6 +38,7 @@ const GradesPage = lazy(() => import('./pages/GradesPage').then((m) => ({ defaul
 const FitnessPage = lazy(() => import('./pages/FitnessPage').then((m) => ({ default: m.FitnessPage })))
 const ParcelsPage = lazy(() => import('./pages/ParcelsPage').then((m) => ({ default: m.ParcelsPage })))
 const CourseSelectionPage = lazy(() => import('./pages/CourseSelectionPage').then((m) => ({ default: m.CourseSelectionPage })))
+const EvaluationPage = lazy(() => import('./pages/EvaluationPage').then((m) => ({ default: m.EvaluationPage })))
 import { CourseAlarmModal } from './components/CourseAlarmModal'
 import { DdlAlertModal } from './components/DdlAlertModal'
 import { TermReportModal } from './components/TermReportModal'
@@ -225,7 +226,7 @@ import type { AirconRoom, AirconElectricityResult } from './types/aircon-electri
 import type { DormRoom, DormElectricityResult } from './types/dorm-electricity'
 
 type Tab = AppTab
-type Sub = null | 'schedule' | 'notices' | 'card' | 'exam' | 'classrooms' | 'mentors' | 'food' | 'fitness' | 'ai' | 'parcels' | 'electives'
+type Sub = null | 'schedule' | 'notices' | 'card' | 'exam' | 'classrooms' | 'mentors' | 'food' | 'fitness' | 'ai' | 'parcels' | 'electives' | 'evaluation'
 
 const READ_KEY = 'haust-kxm-read-v1'
 const VIEW_KEY = 'haust-kxm-sched-view'
@@ -3293,6 +3294,21 @@ export default function App() {
             onLogin={onLoginTap}
             onRefreshGrades={() => void refreshGrades(true)}
             onRefreshCourses={() => void refreshAll({ force: true })}
+            onOpenEvaluation={() => setSub('evaluation')}
+            onToast={toast}
+          />
+        </Suspense>
+      )
+    if (sub === 'evaluation')
+      return (
+        <Suspense fallback={<div className="empty" style={{ paddingTop: 96 }}>正在加载终结性评教…</div>}>
+          <EvaluationPage
+            key={electiveSessionKey}
+            loggedIn={!!status?.loggedIn}
+            demoMode={demoMode}
+            onBack={() => setSub(null)}
+            onLogin={onLoginTap}
+            onOpenElectives={() => openCourseSelection()}
             onToast={toast}
           />
         </Suspense>
@@ -3657,6 +3673,7 @@ export default function App() {
           onOpenGrades={openGrades}
           onOpenFitness={() => setSub('fitness')}
           onOpenElectives={openCourseSelection}
+          onOpenEvaluation={() => setSub('evaluation')}
           onOpenParcels={() => {
             recordFeatureUse('parcels')
             setSub('parcels')

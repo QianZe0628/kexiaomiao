@@ -4,6 +4,7 @@
  */
 import type { CardInfo, ChaoxingDashboard, ChargerData, CourseTable, Exam, GradesResult, NoticeBody, NoticeItem, SessionStatus } from './types'
 import type { ElectiveCourse, ElectiveProfile } from './types/electives'
+import type { EvaluationFormResult } from './types/evaluation'
 import type { AirconElectricityResult, AirconRoom } from './types/aircon-electricity'
 
 function todayIsoDate(offsetDays = 0) {
@@ -532,5 +533,47 @@ export function getDemoNoticeBody(item: NoticeItem): NoticeBody {
     date: item.date,
     sourceUrl: item.url,
     text: bodies[item.id] || '这是演示模式的示例通知正文。登录校园账号后即可查看学校实时通知与附件。'
+  }
+}
+
+export function buildDemoEvaluationForm(): EvaluationFormResult {
+  const sampleRows = [
+    { no: 'DEMO-01', name: '高等数学（上）', category: '公共基础', teacher: '张老师', tid: '1001', lid: '2001' },
+    { no: 'DEMO-02', name: '大学英语C(2)', category: '外语', teacher: '李老师', tid: '1002', lid: '2002' },
+    { no: 'DEMO-03', name: '数据结构与算法', category: '专业必修', teacher: '王老师', tid: '1003', lid: '2003' },
+    { no: 'DEMO-04', name: '大学物理实验', category: '实验实践', teacher: '赵老师', tid: '1004', lid: '2004' },
+    { no: 'DEMO-04', name: '大学物理实验', category: '实验实践', teacher: '陈老师', tid: '1005', lid: '2004' },
+    { no: 'DEMO-05', name: '形势与政策', category: '思想政治', teacher: '刘老师', tid: '1006', lid: '2005' }
+  ]
+  return {
+    fetchedAt: new Date().toISOString(),
+    status: 'ok',
+    term: '示例学期',
+    token: 'demo-token',
+    actionPath: '/eams/quality/stdFinishEvaluate!saveAnswer.action',
+    hiddenFields: {},
+    rows: sampleRows.map((item, idx) => ({
+      index: idx + 1,
+      courseNo: item.no,
+      courseName: item.name,
+      category: item.category,
+      teacherName: item.teacher,
+      scoreField: `score_${item.tid}_${item.lid}`,
+      contentField: `content_${item.tid}_${item.lid}`,
+      teacherId: item.tid,
+      lessonId: item.lid,
+      initialScore: '',
+      initialComment: '',
+      maxCommentLength: 200
+    })),
+    rules: {
+      minScore: 60,
+      maxScore: 100,
+      minGap: 0.2,
+      highThreshold: 90,
+      maxHighRatio: 0.4,
+      rawRuleText: '满分为100分，打分区间60-100，要求：分差不能小于0.2；90分以上人数占比上限40%。'
+    },
+    portalUrl: 'https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/quality/stdFinishEvaluate.action'
   }
 }

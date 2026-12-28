@@ -423,6 +423,9 @@ export function parseElectiveOperateHtml(html: string, action: ElectiveOperateAc
   if (ratePattern.test(message)) return result('rate_limited', '教务系统提示点击过快，请稍后手动重试')
   if (captchaPattern.test(html)) return result('captcha_required', '请在学校选课页面完成验证码')
   if (authPattern.test(html)) return result('auth_required', '请重新登录教务系统')
+  if (evalRequiredPattern.test(message)) {
+    return result('eval_required', extractEvalRequiredMessage(html) || '请先完成本学期终结性评教后再选课')
+  }
   if (/失败|不能|未成功|重复|人数已满|无余量|不可|不允许|不在选课|已选过|未选中|(?:选课|退课).*冲突/.test(message)) {
     return result('rejected', '教务系统拒绝了本次操作，请到选课页面查看原因')
   }
@@ -439,13 +442,21 @@ export type ElectiveTransport = {
   recoverSession?: () => Promise<boolean>
   readPortalFallback?: (url: string, signal: AbortSignal) => Promise<HttpResponse>
 }
-type ReadStatus = 'not_open' | 'auth_required' | 'captcha_required' | 'rate_limited' | 'error'
+const evalRequiredPattern = /(?:请先完成|尚未完成|未完成)[^。\n<]{0,40}评教|完成[^。\n<]{0,20}评教后/i
+function extractEvalRequiredMessage(html: string): string | undefined {
+  const plain = visibleText(html)
+  const match = plain.match(/(?:操作\s*失败\s*[:：]\s*)?((?:请先完成|尚未完成|未完成)[^。；\n]{0,48}评教[^。；\n]{0,12})/)
+  return match ? match[1].trim() : undefined
+}
+type ReadStatus = 'not_open' | 'eval_required' | 'auth_required' | 'captcha_required' | 'rate_limited' | 'error'
 class ElectiveReadError extends Error {
   readonly status: ReadStatus
+  readonly detail?: string
 
-  constructor(status: ReadStatus) {
-    super(status)
+  constructor(status: ReadStatus, detail?: string) {
+    super(detail || status)
     this.status = status
+    this.detail = detail
   }
 }
 let session = new AbortController()
@@ -519,7 +530,9 @@ function responseStatus(response: HttpResponse): ReadStatus | null {
   }
   if (captchaPattern.test(response.body)) return 'captcha_required'
   if (response.status < 200 || response.status >= 300) return 'error'
-  if (notOpenPattern.test(visibleText(response.body))) return 'not_open'
+  const plain = visibleText(response.body)
+  if (evalRequiredPattern.test(plain)) return 'eval_required'
+  if (notOpenPattern.test(plain)) return 'not_open'
   return null
 }
 async function read(
@@ -531,7 +544,10 @@ async function read(
     response = await request(transport, signal, url, 'GET', undefined, fallback, opts)
   }
   const status = responseStatus(response)
-  if (status) throw new ElectiveReadError(status)
+  if (status) {
+    const detail = status === 'eval_required' ? extractEvalRequiredMessage(response.body) : undefined
+    throw new ElectiveReadError(status, detail)
+  }
   return response.body
 }
 function statusFor(error: unknown): ReadStatus {
@@ -541,10 +557,14 @@ function statusFor(error: unknown): ReadStatus {
 }
 const statusMessage: Record<ReadStatus, string> = {
   not_open: '当前没有开放的选课轮次',
+  eval_required: '请先完成本学期终结性评教后再选课',
   auth_required: '请重新登录教务系统',
   captcha_required: '请在学校选课页面完成验证码',
   rate_limited: '教务系统提示点击过快，请稍后重试',
   error: '无法确认教务结果，请刷新后重试或打开教务选课页面'
+}
+function errorMessageFor(error: unknown, status: ReadStatus): string {
+  return (error instanceof ElectiveReadError && error.detail) || statusMessage[status]
 }
 const fetchedAt = () => new Date().toISOString()
 
@@ -578,7 +598,7 @@ export function fetchElectiveProfiles(transport: ElectiveTransport): Promise<Ele
   }).catch((error): ElectiveProfilesResult => {
     const status = statusFor(error)
     return { fetchedAt: fetchedAt(), status: status === 'captcha_required' ? 'error' : status,
-      profiles: [], portalUrl: ELECTIVE_PORTAL_URL, message: statusMessage[status] }
+      profiles: [], portalUrl: ELECTIVE_PORTAL_URL, message: errorMessageFor(error, status) }
   })
 }
 
@@ -600,7 +620,7 @@ export function fetchElectiveData(transport: ElectiveTransport, profileId: strin
     } catch (error) {
       validateSession(transport, signal)
       const status = statusFor(error)
-      if (status === 'auth_required' || status === 'captcha_required' || status === 'not_open') throw error
+      if (status === 'auth_required' || status === 'captcha_required' || status === 'not_open' || status === 'eval_required') throw error
       message = '暂未取得最新余量'
     }
     const electedIds = [...new Set([...page.electedIds, ...data.electedIds])]
@@ -616,7 +636,7 @@ export function fetchElectiveData(transport: ElectiveTransport, profileId: strin
   }).catch((error): ElectiveDataResult => {
     const status = statusFor(error)
     return { fetchedAt: fetchedAt(), profileId, status, courses: [], electedIds: [],
-      captchaRequired: status === 'captcha_required', portalUrl: ELECTIVE_PORTAL_URL, message: statusMessage[status] }
+      captchaRequired: status === 'captcha_required', portalUrl: ELECTIVE_PORTAL_URL, message: errorMessageFor(error, status) }
   })
 }
 
@@ -638,11 +658,14 @@ export function operateElective(transport: ElectiveTransport, profileId: string,
       { referer: defaultPageUrl, xhr: true }
     )
     const status = responseStatus(response)
-    if (status) return fail(status === 'not_open' ? 'rejected' : status, statusMessage[status])
+    if (status) {
+      const detail = status === 'eval_required' ? extractEvalRequiredMessage(response.body) : undefined
+      return fail(status === 'not_open' ? 'rejected' : status, detail || statusMessage[status])
+    }
     return parseElectiveOperateHtml(response.body, action, lessonId)
   }).catch((error) => {
     const status = statusFor(error)
-    return fail(status === 'not_open' ? 'rejected' : status, statusMessage[status])
+    return fail(status === 'not_open' ? 'rejected' : status, errorMessageFor(error, status))
   }).finally(() => {
     if (session === started) submitting = false
   })

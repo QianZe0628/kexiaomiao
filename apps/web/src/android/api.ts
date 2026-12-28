@@ -8,7 +8,7 @@
  *   store   → localStorage（业务缓存），Android Keystore（教务凭据）
  *   eams / notices / card → 从桌面端逐行移植的解析模块
  */
-import { chaoxing, eams, eamsElectives, notices, card, chargers } from './lib/exports'
+import { chaoxing, eams, eamsElectives, eamsEvaluation, notices, card, chargers } from './lib/exports'
 import { clearCachedFitness, parseFitnessHtml, readCachedFitness, writeCachedFitness } from '../lib/grades'
 import { createCapacitorChargeHttp, createChargeBackend, createDeviceStore } from './lib/charge-backend'
 import { getOrCreateVisitorId, type ChargeTrackBatchPayload } from './lib/charge-track'
@@ -55,7 +55,7 @@ import {
   saveNoticeBody,
   upsertNotices
 } from '../notice-db'
-import type { AuthOptions, AuthRequest, AuthResult, CaptchaAnswer, ChaoxingActivitiesResult, ChaoxingCourse, ChaoxingCourseMaterialItem, ChaoxingCourseMaterialsResult, ChaoxingDashboard, ChaoxingProgressResult, ChaoxingRecoveryInfo, CourseFileDownloadResult, CourseTable, ElectiveOperateAction, NoticeBody, NoticeItem, SchoolLogin, SessionStatus } from '../types'
+import type { AuthOptions, AuthRequest, AuthResult, CaptchaAnswer, ChaoxingActivitiesResult, ChaoxingCourse, ChaoxingCourseMaterialItem, ChaoxingCourseMaterialsResult, ChaoxingDashboard, ChaoxingProgressResult, ChaoxingRecoveryInfo, CourseFileDownloadResult, CourseTable, ElectiveOperateAction, EvaluationSubmitPayload, NoticeBody, NoticeItem, SchoolLogin, SessionStatus } from '../types'
 
 // Keep this UA aligned with SchoolBrowserPlugin.UA.
 const NOTICE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
@@ -326,6 +326,7 @@ function keys(): string[] {
 function clearAccountCache() {
   noticeSessionVersion += 1
   eamsElectives.resetElectiveMemoryState()
+  eamsEvaluation.resetEvaluationMemoryState()
   clearDismissedExams()
   // 原生登录可能在 React 尚未订阅或正在切换演示模式时完成。
   clearHomeSnapshot()
@@ -356,6 +357,7 @@ async function changeSchoolSession<T>(change: () => Promise<T>): Promise<T> {
   schoolSessionChanging = true
   noticeSessionVersion += 1
   eamsElectives.resetElectiveMemoryState()
+  eamsEvaluation.resetEvaluationMemoryState()
   try {
     return await change()
   } finally {
@@ -1145,6 +1147,94 @@ function electiveTransport(version: number): eamsElectives.ElectiveTransport {
       try {
         if (start !== true && start !== 'true') return { status: 401, body: '' }
         const deadline = Date.now() + 9000
+        while (Date.now() < deadline) {
+          signal.throwIfAborted()
+          checkSession()
+          const result = await engine.run(`(${pageGuard}) ? window[${key}]?.response || '' : ''`)
+          checkSession()
+          if (typeof result === 'string' && result) return JSON.parse(result)
+          await sleep(250)
+        }
+        return { status: 502, body: '' }
+      } finally {
+        await engine.run(`(() => {
+          if (!(${pageGuard})) return;
+          window[${key}]?.controller.abort();
+          delete window[${key}];
+        })()`).catch(() => undefined)
+      }
+    }, 'normal')
+  }
+}
+
+function evaluationTransport(version: number): eamsEvaluation.EvaluationTransport {
+  const checkSession = () => checkSchoolSession(version)
+  return {
+    checkSession,
+    async request(url, method, body, opts) {
+      const target = eamsEvaluation.assertEvaluationUrl(url)
+      checkSession()
+      const { cookies } = await browser.cookies({ url: target })
+      checkSession()
+      if (!cookies) return { status: 401, body: '' }
+      const referer = opts?.referer ? eamsEvaluation.assertEvaluationUrl(opts.referer) : eamsEvaluation.EVALUATION_LIST_URL
+      const headers: Record<string, string> = {
+        Cookie: cookies,
+        'User-Agent': NOTICE_UA,
+        Referer: referer,
+        'Cache-Control': 'no-cache, no-store'
+      }
+      if (opts?.xhr) headers['X-Requested-With'] = 'XMLHttpRequest'
+      const options = {
+        url: target,
+        headers,
+        disableRedirects: true,
+        responseType: 'text' as const,
+        connectTimeout: 8000,
+        readTimeout: 12000
+      }
+      const result = method === 'POST'
+        ? await CapacitorHttp.post({ ...options, headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' }, data: body })
+        : await CapacitorHttp.get(options)
+      checkSession()
+      return { status: result.status, body: typeof result.data === 'string' ? result.data : '', url: result.url, headers: result.headers }
+    },
+    recoverSession: () => withEngine(async () => {
+      checkSession()
+      const recovered = await recoverSession()
+      checkSession()
+      return recovered
+    }, 'normal'),
+    readPortalFallback: (url, signal) => withEngine(async () => {
+      const target = eamsEvaluation.assertEvaluationUrl(url)
+      checkSession()
+      const current = await engine.url()
+      checkSession()
+      if (!current.startsWith(new URL(target).origin + '/eams/')) return { status: 401, body: '' }
+      signal.throwIfAborted()
+      const key = JSON.stringify('__haustEvalRead')
+      const origin = JSON.stringify(new URL(target).origin)
+      const pageGuard = `location.origin === ${origin} && location.pathname.startsWith('/eams/')`
+      const start = await engine.run(`(() => {
+        if (!(${pageGuard})) return false;
+        const key = ${key};
+        const controller = new AbortController();
+        const job = { controller, response: '' };
+        window[key] = job;
+        const timer = setTimeout(() => controller.abort(), 9000);
+        fetch(${JSON.stringify(target)}, { credentials: 'same-origin', redirect: 'error',
+          cache: 'no-store', signal: controller.signal })
+          .then(async response => {
+            const body = await response.text();
+            if (window[key] === job) job.response = JSON.stringify({ status: response.status, body, url: response.url });
+          })
+          .catch(() => { if (window[key] === job) job.response = JSON.stringify({ status: 502, body: '' }); })
+          .finally(() => clearTimeout(timer));
+        return true;
+      })()`)
+      try {
+        if (start !== true && start !== 'true') return { status: 401, body: '' }
+        const deadline = Date.now() + 10000
         while (Date.now() < deadline) {
           signal.throwIfAborted()
           checkSession()
@@ -1991,6 +2081,21 @@ export const androidApi = {
       const target = eamsElectives.assertElectiveUrl(url)
       checkSchoolSession(version)
       const opened = await androidApi.openInApp(target, '教务选课')
+      checkSchoolSession(version)
+      return opened
+    } catch {
+      return false
+    }
+  },
+  evaluationForm: () => eamsEvaluation.fetchEvaluationForm(evaluationTransport(noticeSessionVersion)),
+  evaluationSubmit: (payload: EvaluationSubmitPayload) =>
+    eamsEvaluation.submitEvaluationForm(evaluationTransport(noticeSessionVersion), payload),
+  openEvaluationPortal: async (url = eamsEvaluation.EVALUATION_LIST_URL): Promise<boolean> => {
+    try {
+      const version = noticeSessionVersion
+      const target = eamsEvaluation.assertEvaluationUrl(url)
+      checkSchoolSession(version)
+      const opened = await androidApi.openInApp(target, '终结性评教')
       checkSchoolSession(version)
       return opened
     } catch {

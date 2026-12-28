@@ -40,6 +40,9 @@ declare global {
       electiveData?: (profileId: string) => Promise<import('./types').ElectiveDataResult>
       electiveOperate?: (profileId: string, lessonId: string, action: import('./types').ElectiveOperateAction) => Promise<import('./types').ElectiveOperateResult>
       openElectivePortal?: (url?: string) => Promise<boolean>
+      evaluationForm?: () => Promise<import('./types').EvaluationFormResult>
+      evaluationSubmit?: (payload: import('./types').EvaluationSubmitPayload) => Promise<import('./types').EvaluationSubmitResult>
+      openEvaluationPortal?: (url?: string) => Promise<boolean>
       refreshGrades?: () => Promise<import('./types').GradesResult>
       syncFitness?: () => Promise<{ ok: boolean; needPortal: boolean; data: import('./types').FitnessResult | null }>
       openFitnessPortal?: (url?: string, title?: string) => Promise<{ ok: boolean; data: import('./types').FitnessResult | null }>

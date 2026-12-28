@@ -232,9 +232,29 @@ test('EAMS parsers use literal data with no execution and reject ambiguous resul
   assert.equal(parseElectiveOperateHtml('<input name="captcha">', 'elect', '11').status, 'captcha_required')
   assert.equal(parseElectiveOperateHtml('<p>选课失败：人数已满</p>', 'elect', '11').status, 'rejected')
   assert.equal(parseElectiveOperateHtml('<p>操作完成</p>', 'elect', '11').status, 'error')
+  assert.equal(
+    parseElectiveOperateHtml('<div>操作 失败:请先完成：2026-2027 第1学期评教</div>', 'elect', '11').status,
+    'eval_required'
+  )
   for (const url of ['https://example.org/eams/', ELECTIVE_PORTAL_URL.replace('/eams/', '/eams/../'), ELECTIVE_PORTAL_URL.replace('/eams/', '/eams/%2e%2e/')]) {
     assert.throws(() => assertElectiveUrl(url))
   }
+})
+
+test('defaultPage blocked by incomplete teaching evaluation returns eval_required with exact message', async () => {
+  resetElectiveMemoryState()
+  const blockedHtml = '<table width="100%"><tr><td><div style="color:red">操作 失败:请先完成：2026-2027 第1学期评教</div></td></tr></table>'
+  const transport: ElectiveTransport = {
+    checkSession() {},
+    async request(url) {
+      if (url.includes('!defaultPage')) return { status: 200, body: blockedHtml }
+      return { status: 200, body: portalHtml }
+    }
+  }
+  const res = await fetchElectiveData(transport, '2529')
+  assert.equal(res.status, 'eval_required')
+  assert.ok(res.message?.includes('请先完成：2026-2027 第1学期评教'))
+  assert.equal(res.courses.length, 0)
 })
 
 test('direct transport spaces GETs, retries reads once and submits each manual action once', async () => {

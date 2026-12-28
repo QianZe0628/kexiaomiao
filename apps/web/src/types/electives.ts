@@ -40,7 +40,7 @@ export type PublicElectiveAudit = {
 export type ElectiveProfile = { id: string; name: string; term: string; timeRange: string; notice: string; open: boolean; enterUrl: string }
 export type ElectiveProfilesResult = {
   fetchedAt: string
-  status: 'ok' | 'not_open' | 'auth_required' | 'rate_limited' | 'unsupported' | 'error'
+  status: 'ok' | 'not_open' | 'eval_required' | 'auth_required' | 'rate_limited' | 'unsupported' | 'error'
   profiles: ElectiveProfile[]
   portalUrl: string
   message?: string
@@ -71,7 +71,7 @@ export type ElectiveDataResult = {
   fetchedAt: string
   profileId: string
   profileName?: string
-  status: 'ok' | 'not_open' | 'auth_required' | 'captcha_required' | 'rate_limited' | 'unsupported' | 'error'
+  status: 'ok' | 'not_open' | 'eval_required' | 'auth_required' | 'captcha_required' | 'rate_limited' | 'unsupported' | 'error'
   courses: ElectiveCourse[]
   electedIds: string[]
   captchaRequired: boolean
@@ -83,7 +83,7 @@ export type ElectiveOperateResult = {
   ok: boolean
   action: ElectiveOperateAction
   lessonId: string
-  status: 'ok' | 'rejected' | 'auth_required' | 'captcha_required' | 'rate_limited' | 'unsupported' | 'error'
+  status: 'ok' | 'rejected' | 'eval_required' | 'auth_required' | 'captcha_required' | 'rate_limited' | 'unsupported' | 'error'
   message: string
   portalUrl?: string
 }
@@ -143,5 +143,6 @@ export type CourseSelectionPageProps = {
   onLogin: () => void
   onRefreshGrades: () => void
   onRefreshCourses?: () => void
+  onOpenEvaluation?: () => void
   onToast?: (msg: string) => void
 }

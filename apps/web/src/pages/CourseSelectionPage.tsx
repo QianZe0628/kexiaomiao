@@ -66,7 +66,7 @@ function bucketTagInfo(course: AnnotatedElectiveCourse): { cls: string; text: st
 }
 
 export function CourseSelectionPage(props: CourseSelectionPageProps) {
-  const { loggedIn, demoMode, table, gradesData, gradesRefreshing, onBack, onLogin, onRefreshGrades, onRefreshCourses, onToast } = props
+  const { loggedIn, demoMode, table, gradesData, gradesRefreshing, onBack, onLogin, onRefreshGrades, onRefreshCourses, onOpenEvaluation, onToast } = props
 
   const [profilesStatus, setProfilesStatus] = useState<ElectiveProfilesResult['status'] | 'idle'>('idle')
   const [profilesMessage, setProfilesMessage] = useState('')
@@ -327,6 +327,18 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
           })
           return
         }
+        if (res.status === 'eval_required') {
+          setBanner({
+            kind: 'warn',
+            text: res.message || '请先完成本学期终结性评教后再选课。',
+            actionLabel: '去完成评教',
+            onAction: () => {
+              if (onOpenEvaluation) onOpenEvaluation()
+              else openPortal('https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/quality/stdFinishEvaluate.action')
+            }
+          })
+          return
+        }
         if (res.status === 'auth_required') {
           setBanner({
             kind: 'error',
@@ -418,6 +430,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
     !demoMode &&
     loggedIn &&
     (effectiveStatus === 'not_open' ||
+      effectiveStatus === 'eval_required' ||
       effectiveStatus === 'auth_required' ||
       effectiveStatus === 'captcha_required' ||
       effectiveStatus === 'unsupported' ||
@@ -520,30 +533,56 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                 syncingGrades={gradesRefreshing}
               />
               <div className="cs-state-card">
-                <Icon name={effectiveStatus === 'auth_required' ? 'shield' : effectiveStatus === 'not_open' ? 'clock' : 'info'} />
+                <Icon name={effectiveStatus === 'eval_required' ? 'edit' : effectiveStatus === 'auth_required' ? 'shield' : effectiveStatus === 'not_open' ? 'clock' : 'info'} />
                 <b style={{ fontSize: 15, color: 'var(--ik-ink)' }}>
-                  {effectiveStatus === 'not_open'
-                    ? '当前不在教务选课开放时间'
-                    : effectiveStatus === 'auth_required'
-                      ? '教务登录已失效'
-                      : effectiveStatus === 'captcha_required'
-                        ? '需要图形验证码'
-                        : effectiveStatus === 'unsupported'
-                          ? '当前环境不支持内嵌选课'
-                          : '暂时无法读取选课数据'}
+                  {effectiveStatus === 'eval_required'
+                    ? '需先完成本学期评教'
+                    : effectiveStatus === 'not_open'
+                      ? '当前不在教务选课开放时间'
+                      : effectiveStatus === 'auth_required'
+                        ? '教务登录已失效'
+                        : effectiveStatus === 'captcha_required'
+                          ? '需要图形验证码'
+                          : effectiveStatus === 'unsupported'
+                            ? '当前环境不支持内嵌选课'
+                            : '暂时无法读取选课数据'}
                 </b>
                 <p style={{ fontSize: 12.5, color: 'var(--ik-slate)', maxWidth: 300, lineHeight: 1.5 }}>
                   {dataMessage ||
                     profilesMessage ||
-                    (effectiveStatus === 'not_open'
-                      ? '你仍可在上方查看公选课学分缺口；教务开放选课后刷新即可直接选课。'
-                      : '可点击下方按钮重试或前往官方原页核对。')}
+                    (effectiveStatus === 'eval_required'
+                      ? '教务系统要求先完成本学期终结性评教，完成后即可进入选课。'
+                      : effectiveStatus === 'not_open'
+                        ? '你仍可在上方查看公选课学分缺口；教务开放选课后刷新即可直接选课。'
+                        : '可点击下方按钮重试或前往官方原页核对。')}
                   {effectiveStatus === 'not_open' && profiles.length > 1
                     ? ` 上方共有 ${profiles.length} 个教务选课轮次，可切换其他轮次查看，或打开官方原页核对。`
                     : ''}
                 </p>
                 <div className="cs-state-actions">
-                  {effectiveStatus === 'auth_required' ? (
+                  {effectiveStatus === 'eval_required' ? (
+                    <>
+                      <button
+                        type="button"
+                        className="sheet-btn sheet-btn-primary"
+                        onClick={() => {
+                          haptic('light')
+                          if (onOpenEvaluation) onOpenEvaluation()
+                          else openPortal('https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/quality/stdFinishEvaluate.action')
+                        }}
+                      >
+                        立即前往评教
+                      </button>
+                      <button
+                        type="button"
+                        className="sheet-btn sheet-btn-cancel"
+                        disabled={loading}
+                        onClick={() => void loadAll(activeProfileId || undefined)}
+                      >
+                        {loading ? '刷新中…' : '重新检查'}
+                      </button>
+                    </>
+                  ) : effectiveStatus === 'auth_required' ? (
                     <button type="button" className="sheet-btn sheet-btn-primary" onClick={onLogin}>
                       重新登录教务
                     </button>
