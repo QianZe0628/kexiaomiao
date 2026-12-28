@@ -169,11 +169,11 @@ export function parseWeeksSet(weeks?: string): Set<number> {
   return result
 }
 
-const onlineWords = /线上|网课|网络课|网络教学|慕课|MOOC|超星|尔雅|智慧树|知到|雨课堂|翻转课堂|在线学习|在线开放|线上线下|自主学习/i
+const onlineWords = /线上|网课|网络课|网络教学|引进在线|在线公选|在线课程|慕课|MOOC|超星|尔雅|智慧树|知到|雨课堂|翻转课堂|在线学习|在线开放|线上线下|自主学习/i
 const isPhysicalRoom = (room: string) => !!room.trim() &&
   !/^(无|待定|暂无|[-—]+|不排教室)$/.test(room.trim()) && !onlineWords.test(room)
-type OnlineInput = Partial<Pick<ElectiveCourse, 'code' | 'name' | 'category' | 'remark' | 'scheduleText' | 'slots' | 'isPublicElective'>> &
-  { room?: string; rooms?: readonly string[] }
+type OnlineInput = Partial<Pick<ElectiveCourse, 'code' | 'name' | 'category' | 'teachClass' | 'teachers' | 'remark' | 'scheduleText' | 'slots' | 'isPublicElective'>> &
+  { room?: string; rooms?: readonly string[]; scheduled?: boolean }
 export function detectOnlineCourse(input: OnlineInput): { isOnline: boolean; onlineLabel?: string } {
   const rooms = [input.room ?? '', ...(input.rooms ?? []), ...(input.slots ?? []).map((slot) => slot.room)]
   const hasPhysicalRoom = rooms.some(isPhysicalRoom)
@@ -181,17 +181,24 @@ export function detectOnlineCourse(input: OnlineInput): { isOnline: boolean; onl
   if (catalog) {
     return { isOnline: true, onlineLabel: hasPhysicalRoom ? '线上线下' : `线上 · ${catalog.platform}` }
   }
-  const keyword = [input.name, input.category, input.remark, input.scheduleText, ...rooms].join(' ').match(onlineWords)?.[0]
+  const keyword = [input.name, input.category, input.teachClass, input.remark, input.scheduleText, ...rooms].join(' ').match(onlineWords)?.[0]
   if (keyword) {
     if (hasPhysicalRoom || keyword === '线上线下') return { isOnline: true, onlineLabel: '线上线下' }
     if (/超星|尔雅/i.test(keyword)) return { isOnline: true, onlineLabel: '线上 · 超星' }
     if (/智慧树|知到/i.test(keyword)) return { isOnline: true, onlineLabel: '线上 · 智慧树' }
+    if (/引进在线|在线公选|在线课程/.test(keyword)) return { isOnline: true, onlineLabel: '线上课程' }
     return { isOnline: true, onlineLabel: keyword }
   }
   if (!hasPhysicalRoom && /^6111\d{3}$/.test((input.code ?? '').trim())) {
     return { isOnline: true, onlineLabel: '线上课程' }
   }
-  if (!hasPhysicalRoom && (input.isPublicElective ?? isPublicElectiveCategory(input.category))) {
+  if (
+    !hasPhysicalRoom &&
+    (input.slots?.length ?? 0) === 0 &&
+    !(input.teachers ?? '').trim() &&
+    input.scheduled !== true &&
+    (input.isPublicElective ?? isPublicElectiveCategory(input.category))
+  ) {
     return { isOnline: true, onlineLabel: '线上 · 无实体教室' }
   }
   return { isOnline: false }
@@ -252,6 +259,25 @@ export function annotateElectiveCourses(courses: readonly ElectiveCourse[], audi
   })
 }
 
+const BUCKET_ORDER: Record<PublicElectiveBucketId, number> = {
+  humanities_science: 0,
+  arts_pe: 1,
+  career: 2,
+  innovation: 3,
+  mental_health: 4
+}
+
+function bucketPriorityTier(course: AnnotatedElectiveCourse): number {
+  if (course.bucketStatus === 'missing') return 0
+  if (course.bucketStatus === 'in_progress') return 1
+  if (course.bucketStatus === 'done') return 2
+  return 3
+}
+
+function bucketOrder(course: AnnotatedElectiveCourse): number {
+  return course.publicBucket ? BUCKET_ORDER[course.publicBucket] : 99
+}
+
 export function filterAndSortElectiveCourses(courses: readonly AnnotatedElectiveCourse[], filter: ElectiveFilterState): AnnotatedElectiveCourse[] {
   const query = normalizeText(filter.query)
   const sorted = courses.filter((course) => {
@@ -268,17 +294,21 @@ export function filterAndSortElectiveCourses(courses: readonly AnnotatedElective
       .some((value) => normalizeText(value).includes(query))
   })
   const compare = (a: AnnotatedElectiveCourse, b: AnnotatedElectiveCourse) => {
+    const tier = bucketPriorityTier(a) - bucketPriorityTier(b)
+    const remainingGap = (b.bucketProgress?.remainingCredits ?? 0) - (a.bucketProgress?.remainingCredits ?? 0)
+    const group = bucketOrder(a) - bucketOrder(b)
+    const credit = b.credits - a.credits
     const online = Number(b.isOnline) - Number(a.isOnline)
-    const need = Number(b.fillsMissingBucket) - Number(a.fillsMissingBucket)
     const capacity = Number(a.isFull) - Number(b.isFull)
     const compatible = Number(a.hasConflict) - Number(b.hasConflict)
     const remain = (b.remainingSeats ?? -1) - (a.remainingSeats ?? -1)
     const name = () => a.name.localeCompare(b.name, 'zh-CN')
     switch (filter.sortMode) {
-      case 'need_first': return need || online || capacity || compatible || remain || name()
-      case 'remain_desc': return remain || capacity || compatible || need || online || name()
-      case 'no_conflict': return compatible || need || capacity || online || remain || name()
-      default: return online || need || capacity || compatible || remain || name()
+      case 'credit_desc': return tier || group || credit || online || capacity || compatible || remain || name()
+      case 'need_first': return tier || remainingGap || group || credit || online || capacity || compatible || remain || name()
+      case 'remain_desc': return remain || capacity || compatible || credit || online || name()
+      case 'no_conflict': return compatible || tier || group || credit || online || capacity || remain || name()
+      default: return tier || group || online || credit || capacity || compatible || remain || name()
     }
   }
   return sorted.sort(compare)

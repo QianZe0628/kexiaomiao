@@ -124,9 +124,9 @@ function assigned(source: string, names: string): unknown {
   if (!match) return undefined
   const data = source.slice(declaration.lastIndex)
   const parsed = scanLiteral(data)
-  // Bare object assignments can end with an ASI newline, but not continue with an expression.
+  // Bare object assignments can end with an ASI newline, comment, semicolon, or </script>.
   const tail = data.slice(parsed.consumed)
-  if (tail.trim() && !/^\s*(?:;|<\/script\b)/i.test(tail) && !/^[ \t]*\r?\n[ \t]*(?:(?:var|let|const)\s|[A-Za-z_$][\w$]*\s*(?:=|\[))/.test(tail)) {
+  if (tail.trim() && !/^\s*(?:;|<\/script\b|\/\*|\/\/)/i.test(tail) && !/^[ \t]*\r?\n[ \t]*(?:(?:var|let|const)\s|[A-Za-z_$][\w$]*\s*(?:=|\[))/.test(tail)) {
     throw new SyntaxError('教务数据的赋值未结束')
   }
   return parsed.value
@@ -291,19 +291,43 @@ function collectIds(value: unknown): string[] {
 export function parseElectiveDefaultPageHtml(html: string): {
   profileId: string
   profileName?: string
+  projectId?: string
+  queryStdCountUrl?: string
   electedIds: string[]
   captchaRequired: boolean
   recognized: boolean
 } {
-  const input = [...html.matchAll(/<input\b[^>]*>/gi)].map((match) => attributes(match[0]))
-    .find((attr) => /^(profileId|electionProfile\.id)$/.test(attr.name ?? '') && validId(attr.value))
+  const inputs = [...html.matchAll(/<input\b[^>]*>/gi)].map((match) => attributes(match[0]))
+  const input = inputs.find((attr) => /^(profileId|electionProfile\.id)$/.test(attr.name ?? '') && validId(attr.value))
   const declared = html.match(/\b(?:profileId|electionProfile\.id)\s*[:=]\s*["']?(\d{1,20})(?!\d)/i)?.[1]
+  const projectInput = inputs.find((attr) => /^(projectId|project\.id)$/.test(attr.name ?? '') && validId(attr.value))
+  const projectDeclared = projectInput?.value
+    ?? html.match(/\b(?:projectId|project\.id)['"]?\s*[:=]\s*['"]?(\d{1,10})(?!\d)/i)?.[1]
+  const rawCountUrl = html.match(/(?:https:\/\/jwgl-haust-edu-cn-s\.haust\.edu\.cn)?(?:\/eams\/)?stdElectCourse!queryStdCount\.action(?:\?[^'"\s<)]+)?/i)?.[0]
+  let queryStdCountUrl: string | undefined
+  if (rawCountUrl) {
+    try {
+      const normalized = decodeEntities(rawCountUrl).replace(/^\/eams\//i, '')
+      const parsedUrl = new URL(normalized, base)
+      const checked = assertElectiveUrl(parsedUrl.href)
+      if (
+        parsedUrl.search &&
+        /^\?(?:[A-Za-z0-9_.-]+=[^&'"+\s{}]+)(?:&[A-Za-z0-9_.-]+=[^&'"+\s{}]+)*$/.test(parsedUrl.search)
+      ) {
+        queryStdCountUrl = checked
+      }
+    } catch {
+      queryStdCountUrl = undefined
+    }
+  }
   const ids = assigned(html, 'electedIds|electedLessonIds|electedLessonJSONs|selectedLessonIds')
   const electedIds = [...new Set(collectIds(ids))]
   const profileName = visibleText(html.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i)?.[1] ?? '') || undefined
   return {
     profileId: input?.value || declared || '',
     profileName,
+    ...(projectDeclared ? { projectId: projectDeclared } : {}),
+    ...(queryStdCountUrl ? { queryStdCountUrl } : {}),
     electedIds,
     captchaRequired: captchaPattern.test(html),
     recognized: !!(input || declared || ids !== undefined || /stdElectCourse!(?:data|queryStdCount|batchOperator)\.action/i.test(html))
@@ -329,17 +353,40 @@ function periodsFor(activity: Record<string, unknown>): number[] {
   if (start === null || end === null || start < 1 || end < start || end > 24) return []
   return Array.from({ length: end - start + 1 }, (_, index) => start + index)
 }
-function readSlots(value: unknown, fallbackWeeks: string): Slot[] {
-  if (!Array.isArray(value)) return []
-  return value.flatMap((row) => {
+function formatPeriodsRange(periods: number[]): string {
+  if (!periods.length) return ''
+  const sorted = [...new Set(periods)].sort((a, b) => a - b)
+  const ranges: string[] = []
+  let start = sorted[0]
+  let end = sorted[0]
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i] === end + 1) {
+      end = sorted[i]
+    } else {
+      ranges.push(start === end ? String(start) : `${start}-${end}`)
+      start = sorted[i]
+      end = sorted[i]
+    }
+  }
+  ranges.push(start === end ? String(start) : `${start}-${end}`)
+  return ranges.join('、') + '节'
+}
+function readSlots(value: unknown, fallbackWeeks: string): { slots: Slot[]; displayWeeks: string[] } {
+  if (!Array.isArray(value)) return { slots: [], displayWeeks: [] }
+  const slots: Slot[] = []
+  const displayWeeks: string[] = []
+  for (const row of value) {
     const activity = record(row)
     const weekday = count(activity.weekday ?? activity.weekDay ?? activity.day)
     const periods = periodsFor(activity)
-    if (weekday === null || weekday < 1 || weekday > 7 || !periods.length) return []
+    if (weekday === null || weekday < 1 || weekday > 7 || !periods.length) continue
     const state = text(activity.weekState)
+    const digest = text(activity.weekStateDigest)
     const weeks = state ? decodeEamsWeekState(state).join(',') : text(activity.weeks ?? activity.weekText) || fallbackWeeks
-    return [{ weekday, periods, weeks, room: people(activity.room ?? activity.roomName ?? activity.rooms ?? activity.classroom) }]
-  })
+    slots.push({ weekday, periods, weeks, room: people(activity.room ?? activity.roomName ?? activity.rooms ?? activity.classroom) })
+    displayWeeks.push(digest || text(activity.weeks ?? activity.weekText) || fallbackWeeks || weeks)
+  }
+  return { slots, displayWeeks }
 }
 
 export function parseElectiveDataScript(source: string): { courses: ElectiveCourse[]; electedIds: string[] } {
@@ -358,19 +405,28 @@ export function parseElectiveDataScript(source: string): { courses: ElectiveCour
     const publicBucket = normalizePublicElectiveBucket(category)
     const isPublicElective = publicBucket !== null || /公选|公共选修/.test(category)
     const weeks = text(row.weeks ?? row.weekText)
-    const slots = readSlots(row.arrangeInfo ?? row.activities ?? row.slots, weeks)
+    const { slots, displayWeeks } = readSlots(row.arrangeInfo ?? row.activities ?? row.slots, weeks)
     const remark = text(row.remark ?? row.lessonRemark ?? row.notes)
     const scheduleText = text(row.scheduleText ?? row.arrangeText) || slots
-      .map((slot) => [slot.weeks && slot.weeks + '周', '周' + '一二三四五六日'[slot.weekday - 1], slot.periods.join('、') + '节', slot.room].filter(Boolean).join(' ')).join('；')
+      .map((slot, idx) => {
+        const w = displayWeeks[idx] || slot.weeks
+        return [w && (w.endsWith('周') ? w : w + '周'), '周' + '一二三四五六日'[slot.weekday - 1], formatPeriodsRange(slot.periods), slot.room].filter(Boolean).join(' ')
+      }).join('；')
     const elected = selected.has(lessonId) || [true, 1, 'true', '1'].includes(row.elected as boolean)
     if (elected) selected.add(lessonId)
     const code = text(row.courseCode ?? course.code ?? row.code)
+    const teachers = people(row.teachers ?? row.teacherName ?? row.teacher)
+    const teachClass = label(row.teachClass ?? row.teachClassName)
+    const scheduled = typeof row.scheduled === 'boolean' ? row.scheduled : undefined
     courses.set(lessonId, {
       lessonId, no: text(row.no ?? row.lessonNo ?? row.lessonCode),
       code, name, credits: nonnegative(row.credits ?? course.credits ?? row.credit) ?? 0,
-      teachers: people(row.teachers ?? row.teacherName ?? row.teacher), category, publicBucket, isPublicElective,
-      campus: label(row.campus ?? row.campusName ?? row.schoolDistrict), teachClass: label(row.teachClass ?? row.teachClassName),
-      remark, weeks, slots, scheduleText, ...detectOnlineCourse({ code, name, category, remark, slots, scheduleText, isPublicElective, room: label(row.room ?? row.roomName) }),
+      teachers, category, publicBucket, isPublicElective,
+      campus: label(row.campus ?? row.campusName ?? row.schoolDistrict), teachClass,
+      remark, weeks, slots, scheduleText, ...detectOnlineCourse({
+        code, name, category, teachClass, teachers, remark, slots, scheduleText, isPublicElective, scheduled,
+        room: label(row.room ?? row.roomName)
+      }),
       limitCount: count(row.limitCount ?? row.maxStdCount ?? row.capacity ?? row.lc), stdCount: count(row.stdCount ?? row.studentCount ?? row.sc), elected
     })
   }
@@ -608,30 +664,52 @@ export function fetchElectiveData(transport: ElectiveTransport, profileId: strin
     const html = await read(transport, signal, defaultPageUrl)
     const page = parseElectiveDefaultPageHtml(html)
     if (!page.recognized || (page.profileId && page.profileId !== profileId)) throw new ElectiveReadError('error')
-    const data = parseElectiveDataScript(
-      await read(transport, signal, urlFor('data', 'profileId', profileId), false, { referer: defaultPageUrl, xhr: true })
-    )
+    const dataSource = await read(transport, signal, urlFor('data', 'profileId', profileId), false, { referer: defaultPageUrl, xhr: true })
+    const data = parseElectiveDataScript(dataSource)
     let counts: Record<string, ElectiveCountEntry> = {}
-    let message: string | undefined
-    try {
-      counts = parseElectiveCountsDetail(
-        await read(transport, signal, urlFor('queryStdCount', 'profileId', profileId), false, { referer: defaultPageUrl, xhr: true })
-      )
-    } catch (error) {
-      validateSession(transport, signal)
-      const status = statusFor(error)
-      if (status === 'auth_required' || status === 'captcha_required' || status === 'not_open' || status === 'eval_required') throw error
-      message = '暂未取得最新余量'
+    for (const inlineSource of [html, dataSource]) {
+      try {
+        const inline = parseElectiveCountsDetail(inlineSource)
+        if (Object.keys(inline).length > 0) Object.assign(counts, inline)
+      } catch {
+        // Inline counts are optional; fall back to queryStdCount below.
+      }
+    }
+    if (Object.keys(counts).length === 0) {
+      const countUrls = [...new Set([
+        ...(page.queryStdCountUrl ? [page.queryStdCountUrl] : []),
+        ...(page.projectId ? [`${base}stdElectCourse!queryStdCount.action?projectId=${encodeURIComponent(page.projectId)}`] : []),
+        urlFor('queryStdCount', 'profileId', profileId)
+      ])].slice(0, 2)
+      for (const countUrl of countUrls) {
+        try {
+          const parsed = parseElectiveCountsDetail(
+            await read(transport, signal, countUrl, false, { referer: defaultPageUrl, xhr: true })
+          )
+          if (Object.keys(parsed).length > 0) {
+            counts = parsed
+            break
+          }
+        } catch (error) {
+          validateSession(transport, signal)
+          const status = statusFor(error)
+          if (status === 'auth_required' || status === 'captcha_required' || status === 'not_open' || status === 'eval_required') throw error
+        }
+      }
     }
     const electedIds = [...new Set([...page.electedIds, ...data.electedIds])]
     const elected = new Set(electedIds)
+    const mergedCourses = data.courses.map((course) => ({
+      ...course,
+      stdCount: counts[course.lessonId]?.stdCount ?? course.stdCount,
+      limitCount: counts[course.lessonId]?.limitCount ?? course.limitCount,
+      elected: elected.has(course.lessonId)
+    }))
+    const message = mergedCourses.length > 0 && mergedCourses.every((c) => c.limitCount === null || c.stdCount === null)
+      ? '教务暂未返回实时余量，可打开官方原页核对'
+      : undefined
     return { fetchedAt: fetchedAt(), profileId, profileName: page.profileName, status: 'ok',
-      courses: data.courses.map((course) => ({
-        ...course,
-        stdCount: counts[course.lessonId]?.stdCount ?? course.stdCount,
-        limitCount: counts[course.lessonId]?.limitCount ?? course.limitCount,
-        elected: elected.has(course.lessonId)
-      })),
+      courses: mergedCourses,
       electedIds, captchaRequired: false, portalUrl: ELECTIVE_PORTAL_URL, message }
   }).catch((error): ElectiveDataResult => {
     const status = statusFor(error)
@@ -651,7 +729,12 @@ export function operateElective(transport: ElectiveTransport, profileId: string,
   const started = session
   const elect = action === 'elect'
   const defaultPageUrl = urlFor('defaultPage', 'electionProfile.id', profileId)
-  const form = new URLSearchParams({ optype: String(elect), operator0: lessonId + (elect ? ':true:0' : ':false') })
+  const form = new URLSearchParams({
+    optype: String(elect),
+    operator0: lessonId + (elect ? ':true:0' : ':false'),
+    lesson0: lessonId
+  })
+  if (elect) form.set(`schLessonGroup_${lessonId}`, 'undefined')
   return run(async (signal) => {
     const response = await request(
       transport, signal, urlFor('batchOperator', 'profileId', profileId), 'POST', form.toString(), false,

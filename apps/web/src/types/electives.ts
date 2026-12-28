@@ -109,7 +109,7 @@ export type AnnotatedElectiveCourse = ElectiveCourse & {
   isSelected: boolean
 }
 export type ElectiveTab = 'public' | 'major' | 'enrolled'
-export type ElectiveSortMode = 'online_first' | 'need_first' | 'remain_desc' | 'no_conflict'
+export type ElectiveSortMode = 'online_first' | 'credit_desc' | 'need_first' | 'remain_desc' | 'no_conflict'
 export type ElectiveFilterState = {
   tab: ElectiveTab
   bucket: PublicElectiveBucketId | 'all'

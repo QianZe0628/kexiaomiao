@@ -464,6 +464,69 @@
   margin-top: 4px;
 }
 
+.cs-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cs-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-group-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: var(--ik-card);
+  border: 1px solid var(--ik-hairline);
+  box-shadow: var(--ik-shadow-control);
+  text-align: left;
+}
+
+.cs-group-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cs-group-title {
+  font-size: 13.5px;
+  font-weight: 750;
+  color: var(--ik-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cs-group-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cs-group-meta {
+  font-size: 11.5px;
+  color: var(--ik-slate);
+  white-space: nowrap;
+}
+
+.cs-group-toggle {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ik-iris);
+  white-space: nowrap;
+}
+
 /* ── 深色模式 ────────────────────────────────────────────────────────── */
 [data-theme='dark'] .cs-tag.is-online {
   background: rgba(92, 165, 255, 0.18);

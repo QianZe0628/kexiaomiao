@@ -158,6 +158,131 @@ test('annotations and filter/sort modes keep unknown seats distinct', () => {
   assert.deepEqual(filterAndSortElectiveCourses(all, { ...filters, tab: 'enrolled' }).map((item) => item.lessonId), ['3'])
 })
 
+test('public electives cluster by category and sort by credits descending inside each bucket', () => {
+  const audit = computePublicElectiveAudit(
+    [grade('DONE1', '创新创业类', 2, true, '已修创新')],
+    []
+  )
+  const items = annotateElectiveCourses([
+    lesson({ lessonId: 'm1', code: 'M1', name: '心理1分', category: '心理健康类', publicBucket: 'mental_health', credits: 1, isOnline: true, slots: [] }),
+    lesson({ lessonId: 'h1', code: 'H1', name: '自然1.5分', category: '自然科学类', publicBucket: 'humanities_science', credits: 1.5, isOnline: true, slots: [] }),
+    lesson({ lessonId: 'i1', code: 'I1', name: '创业2分', category: '创新创业类', publicBucket: 'innovation', credits: 2, isOnline: true, slots: [] }),
+    lesson({ lessonId: 'h2', code: 'H2', name: '人文2.5分', category: '人文社科类', publicBucket: 'humanities_science', credits: 2.5, isOnline: true, slots: [] }),
+    lesson({ lessonId: 'm2', code: 'M2', name: '心理2分', category: '心理健康类', publicBucket: 'mental_health', credits: 2, isOnline: false }),
+    lesson({ lessonId: 'h3', code: 'H3', name: '人文2分线下', category: '人文社科类', publicBucket: 'humanities_science', credits: 2, isOnline: false }),
+    lesson({ lessonId: 'i2', code: 'I2', name: '创业1分', category: '创新创业类', publicBucket: 'innovation', credits: 1, isOnline: true, slots: [] })
+  ], audit, [], [])
+
+  const baseFilter: ElectiveFilterState = {
+    tab: 'public', bucket: 'all', onlyMissing: false, onlyOnline: false,
+    hideConflicts: false, onlyAvailable: false, query: '', sortMode: 'online_first'
+  }
+  const byOnline = filterAndSortElectiveCourses(items, baseFilter)
+  assert.deepEqual(byOnline.map((c) => c.lessonId), ['h2', 'h1', 'h3', 'm1', 'm2', 'i1', 'i2'])
+
+  const byCredit = filterAndSortElectiveCourses(items, { ...baseFilter, sortMode: 'credit_desc' })
+  assert.deepEqual(byCredit.map((c) => c.lessonId), ['h2', 'h3', 'h1', 'm2', 'm1', 'i1', 'i2'])
+
+  const byNeed = filterAndSortElectiveCourses(items, { ...baseFilter, sortMode: 'need_first' })
+  assert.deepEqual(byNeed.map((c) => c.lessonId), ['h2', 'h3', 'h1', 'm2', 'm1', 'i1', 'i2'])
+
+  // When mental_health is missing 2 and humanities_science is missing 4, need_first puts humanities_science first
+  // even when mental_health appears earlier in a bucket-agnostic list; verify with partial credit earned in humanities_science
+  const partialAudit = computePublicElectiveAudit(
+    [grade('H_DONE', '人文社科类', 3, true, '已修人文')],
+    []
+  )
+  const partialItems = annotateElectiveCourses([
+    lesson({ lessonId: 'h_part', code: 'HP', name: '人文1分', category: '人文社科类', publicBucket: 'humanities_science', credits: 1, isOnline: true, slots: [] }),
+    lesson({ lessonId: 'm_need', code: 'MN', name: '心理2分', category: '心理健康类', publicBucket: 'mental_health', credits: 2, isOnline: true, slots: [] })
+  ], partialAudit, [], [])
+  assert.deepEqual(
+    filterAndSortElectiveCourses(partialItems, { ...baseFilter, sortMode: 'need_first' }).map((c) => c.lessonId),
+    ['m_need', 'h_part']
+  )
+})
+
+test('live HAUST lessonJSONs parsing fixes offline military PE, compact scheduleText, and projectId count fallback', async () => {
+  const sampleLiveScript = `
+    /*sc 当前人数, lc 人数上限*/
+    window.lessonId2Counts={}
+    var lessonJSONs = [
+      {id:339859,no:'0111022.001',name:'计算机绘图基础',code:'0111022',credits:2.0,courseTypeName:'自然科学类',scheduled:true,teachers:'潘为民',campusName:'开元校区',teachClassName:'全校',remark:'',arrangeInfo:[{weekDay:1,weekState:'01111111111111111000000000000000000000000000000000000',startUnit:10,endUnit:11,weekStateDigest:'[1-16]',rooms:'开元公教4-101多媒体'}]},
+      {id:339899,no:'1111025.001',name:'军事体育A',code:'1111025',credits:2.0,courseTypeName:'艺术教育类',scheduled:true,teachers:'张志奇',campusName:'开元校区',teachClassName:'全校',remark:'艺术教育类等同于艺体教育类',arrangeInfo:[{weekDay:6,weekState:'01111111111111111000000000000000000000000000000000000',startUnit:5,endUnit:6,weekStateDigest:'[1-16]',rooms:''}]},
+      {id:339971,no:'2811034.001',name:'学术研究实践（1）',code:'2811034',credits:4.0,courseTypeName:'自然科学类',scheduled:false,teachers:'刘世杰',campusName:'开元校区',teachClassName:'全校',remark:'应物25级创新班',arrangeInfo:[]},
+      {id:366909,no:'6111001.001',name:'带您走进西藏',code:'6111001',credits:2.0,courseTypeName:'人文社科类',scheduled:false,teachers:'',campusName:'开元校区',teachClassName:'全校引进在线公选课',remark:'引进在线公选课',arrangeInfo:[]},
+      {id:369999,no:'9911001.001',name:'新增未入表网课',code:'9911001',credits:1.5,courseTypeName:'心理健康类',scheduled:false,teachers:'',campusName:'开元校区',teachClassName:'全校引进在线公选课',remark:'引进在线公选课',arrangeInfo:[]}
+    ];
+  `
+  const parsed = parseElectiveDataScript(sampleLiveScript)
+  const byId = new Map(parsed.courses.map((c) => [c.lessonId, c]))
+  assert.equal(byId.get('339859')?.scheduleText, '[1-16]周 周一 10-11节 开元公教4-101多媒体')
+  assert.equal(byId.get('339859')?.isOnline, false)
+  assert.equal(byId.get('339899')?.isOnline, false)
+  assert.equal(byId.get('339971')?.isOnline, false)
+  assert.equal(byId.get('366909')?.isOnline, true)
+  assert.equal(byId.get('366909')?.onlineLabel, '线上 · 超星')
+  assert.equal(byId.get('369999')?.isOnline, true)
+
+  resetElectiveMemoryState()
+  const countCalls: string[] = []
+  const transport: ElectiveTransport = {
+    checkSession() {},
+    async request(url) {
+      if (url.includes('!defaultPage')) return { status: 200, body: '<input type="hidden" name="profileId" value="2528"><input type="hidden" name="projectId" value="1">' }
+      if (url.includes('!data')) return { status: 200, body: sampleLiveScript }
+      if (url.includes('!queryStdCount')) {
+        countCalls.push(url)
+        if (url.includes('projectId=1') && !url.includes('profileId=')) {
+          return { status: 200, body: "/*sc 当前人数, lc 人数上限*/\nwindow.lessonId2Counts={'339859':{sc:42,lc:60},'366909':{sc:80,lc:150}};" }
+        }
+        return { status: 200, body: '/*sc 当前人数, lc 人数上限*/\nwindow.lessonId2Counts={}' }
+      }
+      return { status: 200, body: portalHtml }
+    }
+  }
+  const fetched = await fetchElectiveData(transport, '2528')
+  assert.equal(fetched.status, 'ok')
+  assert.equal(fetched.courses.find((c) => c.lessonId === '339859')?.stdCount, 42)
+  assert.equal(fetched.courses.find((c) => c.lessonId === '339859')?.limitCount, 60)
+  assert.equal(fetched.courses.find((c) => c.lessonId === '366909')?.stdCount, 80)
+  assert.equal(fetched.courses.find((c) => c.lessonId === '366909')?.limitCount, 150)
+  assert.equal(countCalls.length, 1)
+
+  // Truncated JS concatenation URL must be rejected, while complete URLs are accepted
+  const truncatedPage = parseElectiveDefaultPageHtml(
+    `<input type="hidden" name="profileId" value="2528"><script>var u = "stdElectCourse!queryStdCount.action?projectId=" + id;</script>`
+  )
+  assert.equal(truncatedPage.queryStdCountUrl, undefined)
+  const completePage = parseElectiveDefaultPageHtml(
+    `<input type="hidden" name="profileId" value="2528"><script>var u = "stdElectCourse!queryStdCount.action?projectId=21&amp;semesterId=181";</script>`
+  )
+  assert.equal(
+    completePage.queryStdCountUrl,
+    'https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/stdElectCourse!queryStdCount.action?projectId=21&semesterId=181'
+  )
+
+  // Empty counts on all endpoints caps attempts at 2 and surfaces a clear message
+  resetElectiveMemoryState()
+  const emptyCountCalls: string[] = []
+  const emptyTransport: ElectiveTransport = {
+    checkSession() {},
+    async request(url) {
+      if (url.includes('!defaultPage')) return { status: 200, body: '<input type="hidden" name="profileId" value="2528"><input type="hidden" name="projectId" value="1">' }
+      if (url.includes('!data')) return { status: 200, body: sampleLiveScript }
+      if (url.includes('!queryStdCount')) {
+        emptyCountCalls.push(url)
+        return { status: 200, body: '/*sc 当前人数, lc 人数上限*/\nwindow.lessonId2Counts={}' }
+      }
+      return { status: 200, body: portalHtml }
+    }
+  }
+  const emptyFetched = await fetchElectiveData(emptyTransport, '2528')
+  assert.equal(emptyFetched.status, 'ok')
+  assert.ok(emptyCountCalls.length <= 2, `expected <= 2 count calls, got ${emptyCountCalls.length}`)
+  assert.ok(emptyFetched.message?.includes('余量'))
+})
+
 test('EAMS parsers use literal data with no execution and reject ambiguous results', () => {
   assert.deepEqual(parseJsLiteral(String.raw`{name:'引号\'与\u4e2d', n:1.25e2, list:[true, null,], 12:'x',}`), {
     name: "引号'与中", n: 125, list: [true, null], 12: 'x'
@@ -295,7 +420,10 @@ test('direct transport spaces GETs, retries reads once and submits each manual a
   assert.deepEqual(dataCall?.opts, { referer: defaultPageUrl, xhr: true })
   assert.deepEqual(countCall?.opts, { referer: defaultPageUrl, xhr: true })
   assert.ok(posts.every((call) => call.opts?.referer === defaultPageUrl && call.opts?.xhr === true))
-  assert.deepEqual(posts.map((call) => call.body), ['optype=true&operator0=11%3Atrue%3A0', 'optype=false&operator0=11%3Afalse'])
+  assert.deepEqual(posts.map((call) => call.body), [
+    'optype=true&operator0=11%3Atrue%3A0&lesson0=11&schLessonGroup_11=undefined',
+    'optype=false&operator0=11%3Afalse&lesson0=11'
+  ])
   assert.ok(posts.every((call) => call.url.endsWith('stdElectCourse!batchOperator.action?profileId=7')))
   assert.ok(calls[1].at - calls[0].at >= 2200)
   assert.ok(calls.slice(1).every((call, index) => call.at - calls[index].at >= 1200))

@@ -28,14 +28,16 @@ import './course-selection.css'
 const DEFAULT_PORTAL_URL = 'https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/stdElectCourse.action'
 
 const SORT_LABELS: Record<ElectiveSortMode, string> = {
-  online_first: '线上课程优先',
-  need_first: '缺口类型优先',
+  online_first: '线上优先 · 按类分组',
+  credit_desc: '按类 · 学分从高到低',
+  need_first: '缺口类别优先',
   remain_desc: '剩余名额最多',
   no_conflict: '无冲突优先'
 }
 
 const SORT_ORDER: readonly ElectiveSortMode[] = [
   'online_first',
+  'credit_desc',
   'need_first',
   'remain_desc',
   'no_conflict'
@@ -90,6 +92,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
   const [query, setQuery] = useState('')
   const [sortMode, setSortMode] = useState<ElectiveSortMode>('online_first')
   const [sortMenuOpen, setSortMenuOpen] = useState(false)
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
   const [pending, setPending] = useState<PendingConfirm>(null)
 
   const mountedRef = useRef(true)
@@ -147,6 +150,14 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
         if (res.status === 'ok') {
           const electedSet = new Set(res.electedIds)
           setCourses(res.courses.map((c) => ({ ...c, elected: c.elected || electedSet.has(c.lessonId) })))
+          if (res.message) {
+            setBanner({
+              kind: 'warn',
+              text: res.message,
+              actionLabel: '打开官方原页',
+              onAction: () => openPortal(res.portalUrl)
+            })
+          }
         } else {
           setCourses([])
           if (res.status === 'rate_limited') {
@@ -157,7 +168,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
         if (mountedRef.current && seq === loadSeqRef.current) setLoading(false)
       }
     },
-    []
+    [openPortal]
   )
 
   const loadAll = useCallback(
@@ -435,6 +446,163 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
       effectiveStatus === 'captcha_required' ||
       effectiveStatus === 'unsupported' ||
       effectiveStatus === 'error')
+
+  const groupedCourses = useMemo(() => {
+    if (
+      tab !== 'public' ||
+      bucket !== 'all' ||
+      sortMode === 'remain_desc' ||
+      sortMode === 'no_conflict' ||
+      filteredCourses.length === 0
+    ) {
+      return null
+    }
+    const groups: Array<{
+      key: string
+      title: string
+      badge: { cls: string; text: string } | null
+      courses: AnnotatedElectiveCourse[]
+      onlineCount: number
+    }> = []
+    for (const course of filteredCourses) {
+      const key = course.publicBucket ?? 'other_public'
+      const last = groups[groups.length - 1]
+      if (last && last.key === key) {
+        last.courses.push(course)
+        if (course.isOnline) last.onlineCount += 1
+      } else {
+        const bp = course.bucketProgress
+        const title = bp ? bp.label : '其他公选课'
+        let badge: { cls: string; text: string } | null = null
+        if (bp) {
+          if (bp.status === 'done') badge = { cls: 'is-done', text: '已修满' }
+          else if (bp.status === 'in_progress') badge = { cls: 'is-partial', text: '在修可齐' }
+          else badge = { cls: 'is-need', text: `差${fmtCredit(bp.remainingCredits)}分` }
+        }
+        groups.push({
+          key,
+          title,
+          badge,
+          courses: [course],
+          onlineCount: course.isOnline ? 1 : 0
+        })
+      }
+    }
+    return groups.length > 0 ? groups : null
+  }, [tab, bucket, sortMode, filteredCourses])
+
+  const renderCourseCard = (course: AnnotatedElectiveCourse) => {
+    const bTag = bucketTagInfo(course)
+    const busy = operatingId === course.lessonId
+    const seatKnown = course.limitCount !== null && course.stdCount !== null
+    const seatPct =
+      seatKnown && course.limitCount && course.limitCount > 0
+        ? Math.min(100, (course.stdCount! / course.limitCount) * 100)
+        : 0
+    const seatTone = course.isFull
+      ? 'is-full'
+      : course.remainingSeats !== null && course.remainingSeats <= 10
+        ? 'is-low'
+        : ''
+
+    let actClass = 'is-pick'
+    let actLabel = '选课'
+    if (busy) {
+      actLabel = '处理中…'
+    } else if (course.isSelected) {
+      actClass = 'is-drop'
+      actLabel = '退选'
+    } else if (course.isFull) {
+      actClass = 'is-full'
+      actLabel = '已满'
+    } else if (course.hasConflict) {
+      actClass = 'is-warn'
+      actLabel = '仍要选'
+    }
+
+    return (
+      <article
+        key={course.lessonId}
+        className={`cs-course${course.isSelected ? ' is-selected' : ''}`}
+      >
+        <div className="cs-course-top">
+          <div className="cs-course-main">
+            <div className="cs-course-title">
+              <span>{course.name}</span>
+              <span className="cs-credits">{fmtCredit(course.credits)}学分</span>
+            </div>
+            <div className="cs-tags">
+              {course.isOnline ? (
+                <span className="cs-tag is-online">{course.onlineLabel || '线上课程'}</span>
+              ) : (
+                <span className="cs-tag is-offline">线下授课</span>
+              )}
+              {bTag ? (
+                <span className={`cs-tag ${bTag.cls}`}>{bTag.text}</span>
+              ) : course.category ? (
+                <span className="cs-tag is-offline">{course.category}</span>
+              ) : null}
+              {course.hasConflict && !course.isSelected ? (
+                <span className="cs-tag is-conflict">时间冲突</span>
+              ) : null}
+              {course.duplicateKind === 'already_passed' ? (
+                <span className="cs-tag is-dup">已修过</span>
+              ) : course.duplicateKind === 'currently_enrolled' && !course.isSelected ? (
+                <span className="cs-tag is-dup">已在课表</span>
+              ) : null}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className={`cs-act ${actClass}`}
+            disabled={busy || Boolean(operatingId && operatingId !== course.lessonId)}
+            onClick={() => handleCourseAction(course)}
+          >
+            {actLabel}
+          </button>
+        </div>
+
+        <div className="cs-meta">
+          <span>
+            {[course.teachers || '教师待定', course.campus, course.no ? `课号 ${course.no}` : '']
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+          {course.scheduleText ? <span>{course.scheduleText}</span> : null}
+          {course.remark ? <span style={{ color: 'var(--ik-grey)' }}>{course.remark}</span> : null}
+        </div>
+
+        {course.hasConflict && !course.isSelected ? (
+          <div className="cs-conflict-box">
+            冲突提醒：{course.conflicts.map((c) => c.summary).join('；')}（仍可提交由教务裁定）
+          </div>
+        ) : null}
+
+        <div className="cs-course-foot">
+          <div className="cs-seat-wrap">
+            {seatKnown ? (
+              <>
+                <div className="cs-seat-bar" aria-hidden="true">
+                  <div className={`cs-seat-fill ${seatTone}`} style={{ width: `${seatPct}%` }} />
+                </div>
+                <span>
+                  {course.isFull
+                    ? `已满 ${course.stdCount}/${course.limitCount}`
+                    : `余 ${course.remainingSeats}（${course.stdCount}/${course.limitCount}）`}
+                </span>
+              </>
+            ) : (
+              <span>余量未知 · 以教务实时页面为准</span>
+            )}
+          </div>
+          {course.isSelected ? (
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ik-iris)' }}>已在本轮选入</span>
+          ) : null}
+        </div>
+      </article>
+    )
+  }
 
   return (
     <div className="cs-page">
@@ -772,120 +940,48 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                     </button>
                   ) : null}
                 </Empty>
-              ) : (
-                <div className="cs-list">
-                  {filteredCourses.map((course) => {
-                    const bTag = bucketTagInfo(course)
-                    const busy = operatingId === course.lessonId
-                    const seatKnown = course.limitCount !== null && course.stdCount !== null
-                    const seatPct =
-                      seatKnown && course.limitCount && course.limitCount > 0
-                        ? Math.min(100, (course.stdCount! / course.limitCount) * 100)
-                        : 0
-                    const seatTone = course.isFull
-                      ? 'is-full'
-                      : course.remainingSeats !== null && course.remainingSeats <= 10
-                        ? 'is-low'
-                        : ''
-
-                    let actClass = 'is-pick'
-                    let actLabel = '选课'
-                    if (busy) {
-                      actLabel = '处理中…'
-                    } else if (course.isSelected) {
-                      actClass = 'is-drop'
-                      actLabel = '退选'
-                    } else if (course.isFull) {
-                      actClass = 'is-full'
-                      actLabel = '已满'
-                    } else if (course.hasConflict) {
-                      actClass = 'is-warn'
-                      actLabel = '仍要选'
-                    }
-
+              ) : groupedCourses ? (
+                <div className="cs-groups">
+                  {groupedCourses.map((group) => {
+                    const collapsed = Boolean(collapsedGroups[group.key])
                     return (
-                      <article
-                        key={course.lessonId}
-                        className={`cs-course${course.isSelected ? ' is-selected' : ''}`}
-                      >
-                        <div className="cs-course-top">
-                          <div className="cs-course-main">
-                            <div className="cs-course-title">
-                              <span>{course.name}</span>
-                              <span className="cs-credits">{fmtCredit(course.credits)}学分</span>
-                            </div>
-                            <div className="cs-tags">
-                              {course.isOnline ? (
-                                <span className="cs-tag is-online">{course.onlineLabel || '线上课程'}</span>
-                              ) : (
-                                <span className="cs-tag is-offline">线下授课</span>
-                              )}
-                              {bTag ? (
-                                <span className={`cs-tag ${bTag.cls}`}>{bTag.text}</span>
-                              ) : course.category ? (
-                                <span className="cs-tag is-offline">{course.category}</span>
-                              ) : null}
-                              {course.hasConflict && !course.isSelected ? (
-                                <span className="cs-tag is-conflict">时间冲突</span>
-                              ) : null}
-                              {course.duplicateKind === 'already_passed' ? (
-                                <span className="cs-tag is-dup">已修过</span>
-                              ) : course.duplicateKind === 'currently_enrolled' && !course.isSelected ? (
-                                <span className="cs-tag is-dup">已在课表</span>
-                              ) : null}
-                            </div>
+                      <section key={group.key} className="cs-group">
+                        <button
+                          type="button"
+                          className="cs-group-head"
+                          aria-expanded={!collapsed}
+                          onClick={() => {
+                            haptic('light')
+                            setCollapsedGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }))
+                          }}
+                        >
+                          <div className="cs-group-left">
+                            <span className="cs-group-title">{group.title}</span>
+                            {group.badge ? (
+                              <span className={`cs-tag ${group.badge.cls}`}>{group.badge.text}</span>
+                            ) : null}
                           </div>
-
-                          <button
-                            type="button"
-                            className={`cs-act ${actClass}`}
-                            disabled={busy || Boolean(operatingId && operatingId !== course.lessonId)}
-                            onClick={() => handleCourseAction(course)}
-                          >
-                            {actLabel}
-                          </button>
-                        </div>
-
-                        <div className="cs-meta">
-                          <span>
-                            {[course.teachers || '教师待定', course.campus, course.no ? `课号 ${course.no}` : '']
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </span>
-                          {course.scheduleText ? <span>{course.scheduleText}</span> : null}
-                          {course.remark ? <span style={{ color: 'var(--ik-grey)' }}>{course.remark}</span> : null}
-                        </div>
-
-                        {course.hasConflict && !course.isSelected ? (
-                          <div className="cs-conflict-box">
-                            冲突提醒：{course.conflicts.map((c) => c.summary).join('；')}（仍可提交由教务裁定）
+                          <div className="cs-group-right">
+                            <span className="cs-group-meta">
+                              {group.onlineCount > 0
+                                ? `${group.courses.length} 门 · 线上 ${group.onlineCount}`
+                                : `${group.courses.length} 门`}
+                            </span>
+                            <span className="cs-group-toggle">{collapsed ? '展开' : '收起'}</span>
+                          </div>
+                        </button>
+                        {!collapsed ? (
+                          <div className="cs-list">
+                            {group.courses.map((course) => renderCourseCard(course))}
                           </div>
                         ) : null}
-
-                        <div className="cs-course-foot">
-                          <div className="cs-seat-wrap">
-                            {seatKnown ? (
-                              <>
-                                <div className="cs-seat-bar" aria-hidden="true">
-                                  <div className={`cs-seat-fill ${seatTone}`} style={{ width: `${seatPct}%` }} />
-                                </div>
-                                <span>
-                                  {course.isFull
-                                    ? `已满 ${course.stdCount}/${course.limitCount}`
-                                    : `余 ${course.remainingSeats}（${course.stdCount}/${course.limitCount}）`}
-                                </span>
-                              </>
-                            ) : (
-                              <span>余量未知 · 以教务实时页面为准</span>
-                            )}
-                          </div>
-                          {course.isSelected ? (
-                            <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ik-iris)' }}>已在本轮选入</span>
-                          ) : null}
-                        </div>
-                      </article>
+                      </section>
                     )
                   })}
+                </div>
+              ) : (
+                <div className="cs-list">
+                  {filteredCourses.map((course) => renderCourseCard(course))}
                 </div>
               )}
             </>
