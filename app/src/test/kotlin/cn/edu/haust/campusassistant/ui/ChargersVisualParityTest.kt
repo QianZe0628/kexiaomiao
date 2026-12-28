@@ -149,4 +149,24 @@ class ChargersVisualParityTest {
         composeRule.onNodeWithText("推荐 01 号口").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chargers_detail_dark.png")
     }
+
+    @Test
+    fun chargersPortDetail_darkTheme() {
+        val state = sampleState(withDetail = true)
+        val device = state.siteDetail!!.devices.first()
+        val chargingPort = device.connectors!!.first { it.connectorId == "03" }
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = true) {
+                Box(Modifier.fillMaxSize().background(IrisKeepsake.palette.ground)) {
+                    ChargersContent(
+                        state = state,
+                        initialPort = device to chargingPort,
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("乾园8号楼 · 03号口").assertIsDisplayed()
+        composeRule.onNodeWithText("充电实况岛（流体云 / 超级岛）").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chargers_port_detail_dark.png")
+    }
 }

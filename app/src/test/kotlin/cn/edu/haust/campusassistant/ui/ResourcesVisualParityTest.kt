@@ -116,13 +116,12 @@ class ResourcesVisualParityTest {
 
         composeRule.onNodeWithText("成绩绩点").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("登录教务同步真实成绩").assertIsDisplayed()
-        composeRule.onNodeWithText("本地手动试算（非官方成绩）").assertIsDisplayed()
-        composeRule.onNodeWithText("目标 GPA 反推").assertIsDisplayed()
+        composeRule.onNodeWithText("登录教务后查看成绩与绩点").assertIsDisplayed()
+        composeRule.onNodeWithText("离线手动 GPA 试算（非官方成绩）").assertIsDisplayed()
         composeRule.onNodeWithText("5.0 试算绩点").assertDoesNotExist()
         composeRule.onNodeWithText("3.667").assertDoesNotExist()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/resources_gpa_light.png")
-        composeRule.onNodeWithText("登录教务").performClick()
+        composeRule.onNodeWithText("登录教务账号").performClick()
         composeRule.runOnIdle { assertTrue(loginOpened) }
 
         composeRule.onNodeWithText("AI资讯").performClick()
