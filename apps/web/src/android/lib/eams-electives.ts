@@ -284,14 +284,73 @@ export function parseElectiveProfilesHtml(html: string): ElectiveProfile[] {
 
 function collectIds(value: unknown): string[] {
   if (typeof value === 'string') return value.split(/[,;\s]+/).filter(validId)
-  if (!Array.isArray(value)) return []
-  return value.map((item) => record(item).id ?? record(item).lessonId ?? item).filter(validId).map(String)
+  if (Array.isArray(value)) {
+    return value.map((item) => record(item).id ?? record(item).lessonId ?? item).filter(validId).map(String)
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: string[] = []
+    for (const [key, flag] of Object.entries(record(value))) {
+      if (flag === false || flag === 0 || flag === 'false' || flag === '0' || flag === null || flag === undefined || flag === '') continue
+      const normalized = key.replace(/^l(?=\d+$)/i, '')
+      if (validId(normalized)) out.push(normalized)
+    }
+    return out
+  }
+  return []
+}
+
+function collectBracketAssignedIds(source: string): string[] {
+  const out = new Set<string>()
+  const stripped = stripJsComments(source)
+  const pattern = /(?:^|[^\w$])(?:window\s*\.\s*)?(?:electedIds|electedLessonIds|selectedLessonIds)\s*\[\s*['"]?l?(\d{1,20})['"]?\s*\]\s*=\s*(?!=)([^;\r\n,]+)/gi
+  for (const match of stripped.matchAll(pattern)) {
+    const rhs = match[2].trim().toLowerCase()
+    if (
+      !rhs ||
+      rhs === 'false' ||
+      rhs === '0' ||
+      rhs === 'null' ||
+      rhs === 'undefined' ||
+      rhs === "''" ||
+      rhs === '""' ||
+      rhs === "'false'" ||
+      rhs === '"false"' ||
+      rhs === "'0'" ||
+      rhs === '"0"'
+    ) {
+      continue
+    }
+    if (validId(match[1])) out.add(match[1])
+  }
+  return [...out]
+}
+
+function stripJsComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^\w:$])\/\/[^\r\n]*/g, '$1 ')
+}
+
+function validateQueryStdCountUrl(raw: string): string | undefined {
+  try {
+    const normalized = decodeEntities(raw).replace(/^\/eams\//i, '')
+    const parsedUrl = new URL(normalized, base)
+    const checked = assertElectiveUrl(parsedUrl.href)
+    if (
+      parsedUrl.search &&
+      /^\?(?:[A-Za-z0-9_.-]+=[^&'"+\s{}]+)(?:&[A-Za-z0-9_.-]+=[^&'"+\s{}]+)*$/.test(parsedUrl.search)
+    ) {
+      return checked
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
 }
 
 export function parseElectiveDefaultPageHtml(html: string): {
   profileId: string
   profileName?: string
   projectId?: string
+  semesterId?: string
   queryStdCountUrl?: string
   electedIds: string[]
   captchaRequired: boolean
@@ -300,33 +359,50 @@ export function parseElectiveDefaultPageHtml(html: string): {
   const inputs = [...html.matchAll(/<input\b[^>]*>/gi)].map((match) => attributes(match[0]))
   const input = inputs.find((attr) => /^(profileId|electionProfile\.id)$/.test(attr.name ?? '') && validId(attr.value))
   const declared = html.match(/\b(?:profileId|electionProfile\.id)\s*[:=]\s*["']?(\d{1,20})(?!\d)/i)?.[1]
-  const projectInput = inputs.find((attr) => /^(projectId|project\.id)$/.test(attr.name ?? '') && validId(attr.value))
-  const projectDeclared = projectInput?.value
-    ?? html.match(/\b(?:projectId|project\.id)['"]?\s*[:=]\s*['"]?(\d{1,10})(?!\d)/i)?.[1]
-  const rawCountUrl = html.match(/(?:https:\/\/jwgl-haust-edu-cn-s\.haust\.edu\.cn)?(?:\/eams\/)?stdElectCourse!queryStdCount\.action(?:\?[^'"\s<)]+)?/i)?.[0]
-  let queryStdCountUrl: string | undefined
-  if (rawCountUrl) {
-    try {
-      const normalized = decodeEntities(rawCountUrl).replace(/^\/eams\//i, '')
-      const parsedUrl = new URL(normalized, base)
-      const checked = assertElectiveUrl(parsedUrl.href)
-      if (
-        parsedUrl.search &&
-        /^\?(?:[A-Za-z0-9_.-]+=[^&'"+\s{}]+)(?:&[A-Za-z0-9_.-]+=[^&'"+\s{}]+)*$/.test(parsedUrl.search)
-      ) {
-        queryStdCountUrl = checked
-      }
-    } catch {
-      queryStdCountUrl = undefined
+
+  const scripts = [...html.matchAll(/<script\b[^>]*>/gi)].map((match) => attributes(match[0]))
+  const qrScriptTag = scripts.find(
+    (attr) => attr.id === 'qr_script' && /stdElectCourse!queryStdCount\.action/i.test(attr.src ?? '')
+  )
+  const anyCountScriptTag = scripts.find((attr) => /stdElectCourse!queryStdCount\.action/i.test(attr.src ?? ''))
+  let queryStdCountUrl =
+    (qrScriptTag?.src ? validateQueryStdCountUrl(qrScriptTag.src) : undefined) ??
+    (anyCountScriptTag?.src ? validateQueryStdCountUrl(anyCountScriptTag.src) : undefined)
+
+  const stripped = stripJsComments(html)
+  if (!queryStdCountUrl) {
+    const candidates: string[] = []
+    for (const match of stripped.matchAll(/(?:https:\/\/jwgl-haust-edu-cn-s\.haust\.edu\.cn)?(?:\/eams\/)?stdElectCourse!queryStdCount\.action(?:\?[^'"\s<)]+)?/gi)) {
+      const checked = validateQueryStdCountUrl(match[0])
+      if (checked) candidates.push(checked)
     }
+    queryStdCountUrl =
+      candidates.find((url) => /[?&]profileId=\d+/i.test(url) && /[?&](?:semesterId|projectId)=\d+/i.test(url)) ??
+      candidates[0]
   }
+
+  const countParams = queryStdCountUrl ? new URL(queryStdCountUrl).searchParams : null
+  const paramProjectId = countParams?.get('projectId')
+  const paramSemesterId = countParams?.get('semesterId')
+  const projectInput = inputs.find((attr) => /^(projectId|project\.id)$/.test(attr.name ?? '') && validId(attr.value))
+  const projectDeclared =
+    (paramProjectId && validId(paramProjectId) ? paramProjectId : undefined) ??
+    projectInput?.value ??
+    stripped.match(/\b(?:projectId|project\.id)['"]?\s*[:=]\s*['"]?(\d{1,10})(?!\d)/i)?.[1]
+  const semesterInput = inputs.find((attr) => /^(semesterId|semester\.id)$/.test(attr.name ?? '') && validId(attr.value))
+  const semesterDeclared =
+    (paramSemesterId && validId(paramSemesterId) ? paramSemesterId : undefined) ??
+    semesterInput?.value ??
+    stripped.match(/\b(?:semesterId|semester\.id)['"]?\s*[:=]\s*['"]?(\d{1,10})(?!\d)/i)?.[1]
+
   const ids = assigned(html, 'electedIds|electedLessonIds|electedLessonJSONs|selectedLessonIds')
-  const electedIds = [...new Set(collectIds(ids))]
+  const electedIds = [...new Set([...collectIds(ids), ...collectBracketAssignedIds(html)])]
   const profileName = visibleText(html.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i)?.[1] ?? '') || undefined
   return {
     profileId: input?.value || declared || '',
     profileName,
     ...(projectDeclared ? { projectId: projectDeclared } : {}),
+    ...(semesterDeclared ? { semesterId: semesterDeclared } : {}),
     ...(queryStdCountUrl ? { queryStdCountUrl } : {}),
     electedIds,
     captchaRequired: captchaPattern.test(html),
@@ -392,7 +468,10 @@ function readSlots(value: unknown, fallbackWeeks: string): { slots: Slot[]; disp
 export function parseElectiveDataScript(source: string): { courses: ElectiveCourse[]; electedIds: string[] } {
   const rows = assigned(source, 'lessonJSONs')
   if (!Array.isArray(rows)) throw new SyntaxError('无法识别教务课程列表')
-  const selected = new Set(collectIds(assigned(source, 'electedIds|electedLessonIds|electedLessonJSONs|selectedLessonIds')))
+  const selected = new Set([
+    ...collectIds(assigned(source, 'electedIds|electedLessonIds|electedLessonJSONs|selectedLessonIds')),
+    ...collectBracketAssignedIds(source)
+  ])
   const courses = new Map<string, ElectiveCourse>()
   for (const value of rows) {
     const row = record(value)
@@ -678,7 +757,12 @@ export function fetchElectiveData(transport: ElectiveTransport, profileId: strin
     if (Object.keys(counts).length === 0) {
       const countUrls = [...new Set([
         ...(page.queryStdCountUrl ? [page.queryStdCountUrl] : []),
-        ...(page.projectId ? [`${base}stdElectCourse!queryStdCount.action?projectId=${encodeURIComponent(page.projectId)}`] : []),
+        ...(page.projectId && page.semesterId
+          ? [`${base}stdElectCourse!queryStdCount.action?profileId=${encodeURIComponent(profileId)}&projectId=${encodeURIComponent(page.projectId)}&semesterId=${encodeURIComponent(page.semesterId)}`]
+          : []),
+        ...(page.projectId
+          ? [`${base}stdElectCourse!queryStdCount.action?projectId=${encodeURIComponent(page.projectId)}`]
+          : []),
         urlFor('queryStdCount', 'profileId', profileId)
       ])].slice(0, 2)
       for (const countUrl of countUrls) {

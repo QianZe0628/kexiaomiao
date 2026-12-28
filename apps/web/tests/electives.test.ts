@@ -283,6 +283,58 @@ test('live HAUST lessonJSONs parsing fixes offline military PE, compact schedule
   assert.ok(emptyFetched.message?.includes('余量'))
 })
 
+test('HAR-verified qr_script queryStdCount, electedIds map, schLessonGroups counts, and code-strict online lookup', () => {
+  const haustDefaultHtml = `
+    <input type="hidden" name="profileId" value="2528">
+    <script>
+      //  global.qrScriptSrc = "/eams/stdElectCourse!queryStdCount.action?projectId=1&semesterId=240";
+      global.qrScriptSrc = "/eams/stdElectCourse!queryStdCount.action?profileId=2528&projectId=1&semesterId=240";
+      var electedIds = {};
+      electedIds["l339859"] = true;
+      electedIds["l339811"] = false;
+    </script>
+    <script id="qr_script" type="text/javascript" src="/eams/stdElectCourse!queryStdCount.action?profileId=2528&projectId=1&semesterId=240"></script>
+  `
+  const parsedPage = parseElectiveDefaultPageHtml(haustDefaultHtml)
+  assert.equal(
+    parsedPage.queryStdCountUrl,
+    'https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/stdElectCourse!queryStdCount.action?profileId=2528&projectId=1&semesterId=240'
+  )
+  assert.equal(parsedPage.projectId, '1')
+  assert.equal(parsedPage.semesterId, '240')
+  assert.deepEqual(parsedPage.electedIds, ['339859'])
+
+  // Commented-out line without qr_script tag must still be skipped in favor of uncommented full URL
+  const commentedOnlyHtml = `
+    <input type="hidden" name="profileId" value="2528">
+    <script>
+      //  global.qrScriptSrc = "/eams/stdElectCourse!queryStdCount.action?projectId=1&semesterId=240";
+      global.qrScriptSrc = "/eams/stdElectCourse!queryStdCount.action?profileId=2528&projectId=1&semesterId=240";
+    </script>
+  `
+  assert.equal(
+    parseElectiveDefaultPageHtml(commentedOnlyHtml).queryStdCountUrl,
+    'https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/stdElectCourse!queryStdCount.action?profileId=2528&projectId=1&semesterId=240'
+  )
+
+  // Nested schLessonGroups and oversubscribed pre-election counts
+  const counts = parseElectiveCountsDetail(
+    "/*sc 当前人数, lc 人数上限*/\nwindow.lessonId2Counts={'366909':{sc:277,lc:200},'360010':{sc:17,lc:51,schLessonGroups:{'23129':{indexNo:1,stdCount:17,stdCountLimit:51}}}}"
+  )
+  assert.deepEqual(counts['366909'], { stdCount: 277, limitCount: 200 })
+  assert.deepEqual(counts['360010'], { stdCount: 17, limitCount: 51 })
+
+  // Explicit offline course code must NOT fall back to name match against online catalog
+  assert.deepEqual(
+    detectOnlineCourse({ code: '1511084', name: '影视鉴赏', category: '艺体教育类', teachers: '裴云', scheduled: true, slots: [{ weeks: '1-16', weekday: 4, periods: [10, 11], room: '开元公教5-219多媒体' }] }),
+    { isOnline: false }
+  )
+  assert.deepEqual(
+    detectOnlineCourse({ code: '6111018', name: '影视鉴赏', category: '艺体教育类', teachClass: '全校引进在线公选课', remark: '引进在线公选课', scheduled: false, slots: [] }),
+    { isOnline: true, onlineLabel: '线上 · 超星' }
+  )
+})
+
 test('EAMS parsers use literal data with no execution and reject ambiguous results', () => {
   assert.deepEqual(parseJsLiteral(String.raw`{name:'引号\'与\u4e2d', n:1.25e2, list:[true, null,], 12:'x',}`), {
     name: "引号'与中", n: 125, list: [true, null], 12: 'x'

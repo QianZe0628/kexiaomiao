@@ -48,6 +48,7 @@ type PendingConfirm =
   | { kind: 'conflict'; course: AnnotatedElectiveCourse }
   | { kind: 'duplicate'; course: AnnotatedElectiveCourse }
   | { kind: 'bucket_done'; course: AnnotatedElectiveCourse }
+  | { kind: 'full'; course: AnnotatedElectiveCourse }
   | { kind: 'drop'; course: AnnotatedElectiveCourse }
   | { kind: 'captcha'; message: string; portalUrl: string }
 
@@ -395,7 +396,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
       return
     }
     if (course.isFull) {
-      onToast?.('该课程当前人数已满，可稍后刷新查看是否有退选余量')
+      setPending({ kind: 'full', course })
       return
     }
     // 软提醒：绝不硬阻断冲突课、已修过课或已修满类别
@@ -513,8 +514,8 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
       actClass = 'is-drop'
       actLabel = '退选'
     } else if (course.isFull) {
-      actClass = 'is-full'
-      actLabel = '已满'
+      actClass = 'is-warn'
+      actLabel = course.stdCount !== null && course.limitCount !== null && course.stdCount > course.limitCount ? '仍可报' : '仍要选'
     } else if (course.hasConflict) {
       actClass = 'is-warn'
       actLabel = '仍要选'
@@ -587,9 +588,11 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                   <div className={`cs-seat-fill ${seatTone}`} style={{ width: `${seatPct}%` }} />
                 </div>
                 <span>
-                  {course.isFull
-                    ? `已满 ${course.stdCount}/${course.limitCount}`
-                    : `余 ${course.remainingSeats}（${course.stdCount}/${course.limitCount}）`}
+                  {course.stdCount! > course.limitCount!
+                    ? `已报 ${course.stdCount}/${course.limitCount}（超额 ${course.stdCount! - course.limitCount!}）`
+                    : course.isFull
+                      ? `已满 ${course.stdCount}/${course.limitCount}`
+                      : `余 ${course.remainingSeats}（${course.stdCount}/${course.limitCount}）`}
                 </span>
               </>
             ) : (
@@ -1051,6 +1054,31 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
               </button>
               <button type="button" className="sheet-btn sheet-btn-primary" onClick={() => void executeOperate(pending.course, 'elect')}>
                 确认仍要选
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+
+      {pending?.kind === 'full' ? (
+        <Modal title="人数已达上限提醒" onClose={() => setPending(null)}>
+          <div className="cs-modal-body">
+            <p>
+              <b>《{pending.course.name}》</b> 当前已选/已报{' '}
+              <b>
+                {pending.course.stdCount} / {pending.course.limitCount}
+              </b>
+              。
+            </p>
+            <p style={{ fontSize: 12, color: 'var(--ik-grey)' }}>
+              预选/抽签轮次超额仍可报名，具体是否成功以教务系统返回结果为准（正选/抢课轮次可能提示人数已满）。
+            </p>
+            <div className="sheet-actions">
+              <button type="button" className="sheet-btn sheet-btn-cancel" onClick={() => setPending(null)}>
+                取消
+              </button>
+              <button type="button" className="sheet-btn sheet-btn-primary" onClick={() => void executeOperate(pending.course, 'elect')}>
+                仍要提交教务
               </button>
             </div>
           </div>
