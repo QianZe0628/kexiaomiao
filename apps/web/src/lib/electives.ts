@@ -244,17 +244,37 @@ export function detectDuplicateCourse(candidate: CourseIdentity, grades: GradeIn
   return timetableCourses.some((course) => sameCourse(course, candidate)) ? 'currently_enrolled' : 'none'
 }
 
-export function annotateElectiveCourses(courses: readonly ElectiveCourse[], audit: PublicElectiveAudit, grades: GradeInput, timetableCourses: readonly Course[]): AnnotatedElectiveCourse[] {
+export function annotateElectiveCourses(
+  courses: readonly ElectiveCourse[],
+  audit: PublicElectiveAudit,
+  grades: GradeInput,
+  timetableCourses: readonly Course[],
+  opts?: { targetTerm?: string; timetableTerm?: string }
+): AnnotatedElectiveCourse[] {
   const elected = courses.filter((course) => course.elected)
+  const targetTerm = normalizeTermKey(opts?.targetTerm)
+  const currentTerm = normalizeTermKey(opts?.timetableTerm)
+  const isDifferentTerm =
+    /^20\d{2}-20\d{2}-[123]$/.test(targetTerm) &&
+    /^20\d{2}-20\d{2}-[123]$/.test(currentTerm) &&
+    targetTerm !== currentTerm
+  const conflictTimetable = isDifferentTerm ? [] : timetableCourses
+  const rows = gradeRows(grades)
+  const activeTimetable = timetableCourses.filter((course) => {
+    if (!currentTerm) return true
+    return !rows.some(
+      (grade) => grade.passed === false && sameCourse(grade, course) && normalizeTermKey(grade.term) === currentTerm
+    )
+  })
   return courses.map((course) => {
     const bucketProgress = audit.buckets.find((bucket) => bucket.id === course.publicBucket) ?? null
-    const conflicts = findCourseConflicts(course, timetableCourses, elected)
+    const conflicts = findCourseConflicts(course, conflictTimetable, elected)
     const remainingSeats = course.limitCount === null || course.stdCount === null
       ? null : Math.max(0, course.limitCount - course.stdCount)
     return { ...course, bucketProgress, bucketStatus: bucketProgress?.status ?? null,
       fillsMissingBucket: (bucketProgress?.remainingCredits ?? 0) > 0 && course.credits > 0,
       conflicts, hasConflict: conflicts.length > 0,
-      duplicateKind: detectDuplicateCourse(course, grades, [...timetableCourses, ...elected]),
+      duplicateKind: detectDuplicateCourse(course, grades, [...activeTimetable, ...elected]),
       remainingSeats, isFull: remainingSeats === 0, isSelected: course.elected }
   })
 }

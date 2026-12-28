@@ -561,10 +561,13 @@ export function parseElectiveOperateHtml(html: string, action: ElectiveOperateAc
   if (evalRequiredPattern.test(message)) {
     return result('eval_required', extractEvalRequiredMessage(html) || '请先完成本学期终结性评教后再选课')
   }
-  if (/失败|不能|未成功|重复|人数已满|无余量|不可|不允许|不在选课|已选过|未选中|(?:选课|退课).*冲突/.test(message)) {
-    return result('rejected', '教务系统拒绝了本次操作，请到选课页面查看原因')
+  if (/失败|不能|未成功|重复|人数已满|无余量|不可|不允许|不在选课|已选过|未选中|(?:选课|退课|预选).*冲突/.test(message)) {
+    const cleaned = plain.replace(/\d{8,}/g, '').replace(/\s+/g, ' ').trim().slice(0, 72)
+    return result('rejected', cleaned ? `教务提示：${cleaned}` : '教务系统拒绝了本次操作，请到选课页面查看原因')
   }
-  const success = action === 'elect' ? /(?:选课|选中|选择)(?:操作)?成功/ : /(?:退课|退选|取消选课)(?:操作)?成功/
+  const success = action === 'elect'
+    ? /(?:选课|预选|选中|选择|操作)\s*成功|(?:选课|预选)[^。；\n<]{0,40}成功/
+    : /(?:退课|退选|取消选课|撤销|操作)\s*成功|(?:退课|退选)[^。；\n<]{0,40}成功/
   if (success.test(message)) return result('ok', action === 'elect' ? '选课成功' : '退课成功')
   return result('error', '教务系统未明确确认结果，请先刷新已选课程')
 }

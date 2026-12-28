@@ -335,6 +335,72 @@ test('HAR-verified qr_script queryStdCount, electedIds map, schLessonGroups coun
   )
 })
 
+test('cross-term conflict suppression, same-term failed duplicate exclusion, and HAUST spaced/pre-elect operate success wording', () => {
+  const audit = computePublicElectiveAudit([], [])
+  const currentTermTable = [
+    tableCourse({
+      no: 'FILM1', code: 'F100', name: '电影音乐', category: '艺体教育类',
+      slots: [{ weeks: '1-16', weekday: 2, periods: [10, 11], room: '开元公教1-101' }]
+    }),
+    tableCourse({
+      no: 'FAIL1', code: '6111707', name: '网络空间安全概论', category: '自然科学类',
+      slots: [{ weeks: '1-16', weekday: 3, periods: [10, 11], room: '线上' }]
+    })
+  ]
+  const failedGrades = [
+    { ...grade('6111707', '自然科学类', 2, false, '网络空间安全概论'), term: '2026-2027 1' }
+  ]
+  const candidate = lesson({
+    lessonId: 'c1', code: '0611030', name: '大学生职业发展与就业指导', category: '就业指导类',
+    publicBucket: 'career', slots: [{ weeks: '2,4,6,8,10,12', weekday: 2, periods: [10, 11], room: '开元农医教-208' }]
+  })
+  const sameRoundElected = lesson({
+    lessonId: 'e1', code: '0511049', name: '证券分析与投资管理', category: '人文社科类',
+    publicBucket: 'humanities_science', elected: true,
+    slots: [{ weeks: '1-16', weekday: 2, periods: [10, 11], room: '开元公教5-101' }]
+  })
+  const failedCandidate = lesson({
+    lessonId: 'c2', code: '6111707', name: '网络空间安全概论', category: '自然科学类',
+    publicBucket: 'humanities_science', isOnline: true, slots: []
+  })
+
+  // Cross-term: ignore 2026-2027-1 timetable course (电影音乐), still exclude failed same-term duplicate
+  const crossTerm = annotateElectiveCourses(
+    [candidate, failedCandidate], audit, failedGrades, currentTermTable,
+    { targetTerm: '2026-2027学年2学期 公选课选课', timetableTerm: '2026-2027-1' }
+  )
+  assert.equal(crossTerm[0].hasConflict, false)
+  assert.deepEqual(crossTerm[0].conflicts, [])
+  assert.equal(crossTerm[1].duplicateKind, 'none')
+
+  // Cross-term with another course already elected in the SAME 2026-2027-2 round STILL flags conflict
+  const crossTermWithElected = annotateElectiveCourses(
+    [candidate, sameRoundElected], audit, failedGrades, currentTermTable,
+    { targetTerm: '2026-2027学年2学期 公选课选课', timetableTerm: '2026-2027-1' }
+  )
+  assert.equal(crossTermWithElected[0].hasConflict, true)
+  assert.equal(crossTermWithElected[0].conflicts[0].source, 'elected')
+
+  // Same-term: still flags conflict against timetable course
+  const sameTerm = annotateElectiveCourses(
+    [candidate], audit, failedGrades, currentTermTable,
+    { targetTerm: '2026-2027-1', timetableTerm: '2026-2027-1' }
+  )
+  assert.equal(sameTerm[0].hasConflict, true)
+  assert.equal(sameTerm[0].conflicts[0].withCourseName, '电影音乐')
+
+  // HAUST spaced & pre-selection operate success wording
+  assert.equal(parseElectiveOperateHtml('<div>大学生职业发展与就业指导 选课 成功</div>', 'elect', '11').status, 'ok')
+  assert.equal(parseElectiveOperateHtml('<p>预选成功</p>', 'elect', '11').status, 'ok')
+  assert.equal(parseElectiveOperateHtml('<p>选课: 大学生职业发展与就业指导 成功</p>', 'elect', '11').status, 'ok')
+  assert.equal(parseElectiveOperateHtml('<p>操作 成功</p>', 'elect', '11').status, 'ok')
+  assert.equal(parseElectiveOperateHtml('<p>退课 成功</p>', 'drop', '11').status, 'ok')
+  assert.equal(parseElectiveOperateHtml('<p>操作完成</p>', 'elect', '11').status, 'error')
+  const rejected = parseElectiveOperateHtml('<p>操作 失败:人数已满</p>', 'elect', '11')
+  assert.equal(rejected.status, 'rejected')
+  assert.ok(rejected.message.includes('人数已满'))
+})
+
 test('EAMS parsers use literal data with no execution and reject ambiguous results', () => {
   assert.deepEqual(parseJsLiteral(String.raw`{name:'引号\'与\u4e2d', n:1.25e2, list:[true, null,], 12:'x',}`), {
     name: "引号'与中", n: 125, list: [true, null], 12: 'x'

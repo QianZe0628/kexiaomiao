@@ -10,7 +10,8 @@ import {
   annotateElectiveCourses,
   computePublicElectiveAudit,
   filterAndSortElectiveCourses,
-  inferTimetableTerm
+  inferTimetableTerm,
+  normalizeTermKey
 } from '../lib/electives'
 import type {
   AnnotatedElectiveCourse,
@@ -264,22 +265,30 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
 
   // 动态计算公选课 12 学分进度：本轮新选/退选实时反映到进度条；同学期已挂科的课不再计为在修
   const timetableTerm = useMemo(() => inferTimetableTerm(table, grades), [table, grades])
+  const activeRoundTerm = useMemo(
+    () => normalizeTermKey(activeProfile?.term || activeProfile?.name || activeProfile?.notice),
+    [activeProfile]
+  )
   const liveAudit = useMemo(
     () =>
       computePublicElectiveAudit(
         grades,
         [
           ...timetableCourses.map((c) => ({ ...c, term: timetableTerm })),
-          ...electedInRound.map((c) => ({ ...c, term: activeProfile?.term || '__elective_round__' }))
+          ...electedInRound.map((c) => ({ ...c, term: activeRoundTerm || '__elective_round__' }))
         ],
         { hasGradeHistory: Boolean(gradesData) }
       ),
-    [grades, timetableCourses, timetableTerm, electedInRound, activeProfile?.term, gradesData]
+    [grades, timetableCourses, timetableTerm, electedInRound, activeRoundTerm, gradesData]
   )
 
   const annotated = useMemo(
-    () => annotateElectiveCourses(courses, liveAudit, grades, timetableCourses),
-    [courses, liveAudit, grades, timetableCourses]
+    () =>
+      annotateElectiveCourses(courses, liveAudit, grades, timetableCourses, {
+        targetTerm: activeRoundTerm,
+        timetableTerm
+      }),
+    [courses, liveAudit, grades, timetableCourses, activeRoundTerm, timetableTerm]
   )
 
   const filteredCourses = useMemo(
@@ -354,9 +363,11 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
           return
         }
         if (res.status === 'eval_required') {
+          const msg = res.message || '请先完成本学期终结性评教后再选课。'
+          onToast?.(msg)
           setBanner({
             kind: 'warn',
-            text: res.message || '请先完成本学期终结性评教后再选课。',
+            text: msg,
             actionLabel: '去完成评教',
             onAction: () => {
               if (onOpenEvaluation) onOpenEvaluation()
@@ -366,33 +377,67 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
           return
         }
         if (res.status === 'auth_required') {
+          const msg = res.message || '教务登录已失效，请重新登录。'
+          onToast?.(msg)
           setBanner({
             kind: 'error',
-            text: res.message || '教务登录已失效，请重新登录。',
+            text: msg,
             actionLabel: '重新登录',
             onAction: onLogin
           })
           return
         }
         if (res.status === 'rate_limited') {
+          const msg = res.message || '教务提示「请不要过快点击」，已停止自动重试，请稍候手动重试。'
+          onToast?.(msg)
           setBanner({
             kind: 'warn',
-            text: res.message || '教务提示「请不要过快点击」，已停止自动重试，请稍候手动重试。'
+            text: msg
           })
           return
         }
         if (res.status === 'error') {
+          const synced = await data.electiveData(activeProfileId)
+          if (!mountedRef.current) return
+          if (synced.status === 'ok') {
+            const electedSet = new Set(synced.electedIds)
+            const nextCourses = synced.courses.map((c) => ({ ...c, elected: c.elected || electedSet.has(c.lessonId) }))
+            setCourses(nextCourses)
+            const target = nextCourses.find((c) => c.lessonId === course.lessonId)
+            const expectedElected = action === 'elect'
+            if (target && target.elected === expectedElected) {
+              haptic('medium')
+              onToast?.(expectedElected ? `选课成功：《${course.name}》` : `退选成功：《${course.name}》`)
+              onRefreshCourses?.()
+              return
+            }
+            const msg = expectedElected
+              ? `已自动刷新核对：教务暂未记录《${course.name}》，可打开官方原页查看原因`
+              : `已自动刷新核对：《${course.name}》仍在已选列表中`
+            onToast?.(msg)
+            setBanner({
+              kind: 'warn',
+              text: msg,
+              actionLabel: '打开官方原页',
+              onAction: () => openPortal()
+            })
+            return
+          }
+          const msg = res.message || '未能确认提交结果，请先刷新已选课程核对，再决定是否重试。'
+          onToast?.(msg)
           setBanner({
             kind: 'warn',
-            text: res.message || '未能确认提交结果，请先刷新已选课程核对，再决定是否重试。',
+            text: msg,
             actionLabel: '刷新已选课程',
             onAction: () => void loadAll(activeProfileId || undefined)
           })
           return
         }
+        const msg = res.message || (action === 'elect' ? '选课未成功，请核对教务提示或前往官方原页操作。' : '退选未成功，请重试。')
+        onToast?.(msg)
         setBanner({
           kind: 'error',
-          text: res.message || (action === 'elect' ? '选课未成功，请核对教务提示或前往官方原页操作。' : '退选未成功，请重试。'),
+          text: msg,
           actionLabel: '打开官方原页',
           onAction: () => openPortal(res.portalUrl)
         })
@@ -400,7 +445,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
         if (mountedRef.current) setOperatingId(null)
       }
     },
-    [operatingId, demoMode, activeProfileId, onToast, onRefreshCourses, portalUrl, onLogin, openPortal, loadAll]
+    [operatingId, demoMode, activeProfileId, onToast, onRefreshCourses, onOpenEvaluation, portalUrl, onLogin, openPortal, loadAll]
   )
 
   const handleCourseAction = (course: AnnotatedElectiveCourse) => {
