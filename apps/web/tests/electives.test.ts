@@ -480,7 +480,7 @@ test('kicked EAMS session triggers silent recoverSession on elective read and op
 
   const apiSource = readFileSync(new URL('../src/android/api.ts', import.meta.url), 'utf8')
   const recoverBlock = apiSource.match(/async function recoverSession\(\): Promise<boolean> \{[\s\S]*?\n\}/)?.[0] ?? ''
-  assert.match(recoverBlock, /ensureSession\(\{\s*reuseHome:\s*false\s*\}\)/)
+  assert.match(recoverBlock, /ensureSession\(\{\s*reuseHome:\s*false,\s*preferDirectRelogin:\s*true\s*\}\)/)
   assert.match(recoverBlock, /st\.recovered/)
 })
 
@@ -682,10 +682,14 @@ test('defaultPage blocked by incomplete teaching evaluation returns eval_require
   assert.equal(res.courses.length, 0)
 })
 
-test('direct transport spaces GETs, retries reads once and submits each manual action once', async () => {
+test('direct transport retries rate-limited reads once, fetches data/counts concurrently, and spaces POSTs', async () => {
   resetElectiveMemoryState()
   const calls: { url: string; method: string; body?: string; opts?: ElectiveRequestOptions; at: number }[] = []
   let first = true
+  let dataStarted = false
+  let countStarted = false
+  let sawConcurrent = false
+  const bothStarted = Promise.withResolvers<void>()
   const transport: ElectiveTransport = {
     checkSession() {},
     async request(url, method, body, opts) {
@@ -696,13 +700,33 @@ test('direct transport spaces GETs, retries reads once and submits each manual a
       if (first) { first = false; return { status: 429, body: '' } }
       if (url === ELECTIVE_PORTAL_URL) return { status: 200, body: portalHtml }
       if (url.includes('!defaultPage')) return { status: 200, body: detail }
-      if (url.includes('!queryStdCount')) return { status: 200, body: "var lessonId2Counts = {'11':{sc:29,lc:50}};" }
-      return { status: 200, body: "var lessonJSONs = [{id:11,no:'L11',courseCode:'G11',courseName:'示例课',credits:2,courseTypeName:'心理健康类',room:'教学楼301'}];" }
+      if (url.includes('!queryStdCount')) {
+        countStarted = true
+        if (dataStarted) {
+          sawConcurrent = true
+          bothStarted.resolve()
+        } else {
+          await bothStarted.promise
+        }
+        return { status: 200, body: "var lessonId2Counts = {'11':{sc:29,lc:50}};" }
+      }
+      if (url.includes('!data')) {
+        dataStarted = true
+        if (countStarted) {
+          sawConcurrent = true
+          bothStarted.resolve()
+        } else {
+          await bothStarted.promise
+        }
+        return { status: 200, body: "var lessonJSONs = [{id:11,no:'L11',courseCode:'G11',courseName:'示例课',credits:2,courseTypeName:'心理健康类',room:'教学楼301'}];" }
+      }
+      return { status: 200, body: portalHtml }
     }
   }
   const defaultPageUrl = ELECTIVE_PORTAL_URL.replace('.action', '!defaultPage.action?electionProfile.id=7')
   assert.equal((await fetchElectiveProfiles(transport)).status, 'ok')
   const result = await fetchElectiveData(transport, '7')
+  assert.equal(sawConcurrent, true, 'expected data.action and queryStdCount.action to run concurrently')
   assert.equal(result.courses[0].stdCount, 29)
   assert.equal(result.courses[0].limitCount, 50)
   assert.equal(result.courses[0].elected, true)
@@ -726,10 +750,129 @@ test('direct transport spaces GETs, retries reads once and submits each manual a
   ])
   assert.ok(posts.every((call) => call.url.endsWith('stdElectCourse!batchOperator.action?profileId=7')))
   assert.ok(calls[1].at - calls[0].at >= 2200)
-  assert.ok(calls.slice(1).every((call, index) => call.at - calls[index].at >= 1200))
+  assert.ok(posts[1].at - posts[0].at >= 1200)
+})
+
+test('pure-memory cache deduplicates in-flight calls, supports reuseCatalog, and resets cleanly', async () => {
+  resetElectiveMemoryState()
+  const counts = { portal: 0, defaultPage: 0, data: 0, queryCount: 0 }
+  let elected = true
+  const gate = Promise.withResolvers<void>()
+  const transport: ElectiveTransport = {
+    checkSession() {},
+    async request(url, method) {
+      if (method === 'POST') {
+        elected = false
+        return { status: 200, body: '<p>退课成功</p>' }
+      }
+      if (url === ELECTIVE_PORTAL_URL) {
+        counts.portal += 1
+        await gate.promise
+        return { status: 200, body: portalHtml }
+      }
+      if (url.includes('!defaultPage')) {
+        counts.defaultPage += 1
+        return { status: 200, body: `<h2>第一轮</h2><input type="hidden" name="profileId" value="7"><script>var electedIds = [${elected ? 11 : ''}];</script>` }
+      }
+      if (url.includes('!data')) {
+        counts.data += 1
+        return { status: 200, body: courseData + ' var electedLessonIds = [11];' }
+      }
+      if (url.includes('!queryStdCount')) {
+        counts.queryCount += 1
+        return { status: 200, body: "var lessonId2Counts = {'11':{sc:30,lc:50}};" }
+      }
+      return { status: 200, body: '' }
+    }
+  }
+
+  // Concurrent profile requests share a single network roundtrip
+  const [p1, p2] = await Promise.all([
+    fetchElectiveProfiles(transport),
+    fetchElectiveProfiles(transport),
+    Promise.resolve().then(() => gate.resolve())
+  ])
+  assert.equal(p1.status, 'ok')
+  assert.equal(p2.status, 'ok')
+  assert.equal(counts.portal, 1)
+
+  // Cached profile hit makes 0 extra calls; force bypasses cache
+  assert.equal((await fetchElectiveProfiles(transport)).status, 'ok')
+  assert.equal(counts.portal, 1)
+  assert.equal((await fetchElectiveProfiles(transport, { force: true })).status, 'ok')
+  assert.equal(counts.portal, 2)
+
+  // Concurrent electiveData calls share a single roundtrip
+  const [d1, d2] = await Promise.all([
+    fetchElectiveData(transport, '7'),
+    fetchElectiveData(transport, '7')
+  ])
+  assert.equal(d1.status, 'ok')
+  assert.equal(d2.status, 'ok')
+  assert.equal(counts.defaultPage, 1)
+  assert.equal(counts.data, 1)
+  assert.equal(counts.queryCount, 1)
+
+  // Cached electiveData hit makes 0 extra calls
+  assert.equal((await fetchElectiveData(transport, '7')).status, 'ok')
+  assert.equal(counts.defaultPage, 1)
+
+  // operateElective invalidates dataCache and strips dropped ID from cached catalog
+  const dropRes = await operateElective(transport, '7', '11', 'drop')
+  assert.equal(dropRes.status, 'ok')
+
+  // force + reuseCatalog skips data.action while refreshing defaultPage + queryStdCount
+  const verified = await fetchElectiveData(transport, '7', { force: true, reuseCatalog: true })
+  assert.equal(verified.status, 'ok')
+  assert.equal(counts.defaultPage, 2)
+  assert.equal(counts.data, 1)
+  assert.equal(counts.queryCount, 2)
+  assert.equal(verified.courses[0].elected, false)
+
+  // resetElectiveMemoryState clears all caches
+  resetElectiveMemoryState()
+  assert.equal((await fetchElectiveProfiles(transport)).status, 'ok')
+  assert.equal(counts.portal, 3)
+  assert.equal((await fetchElectiveData(transport, '7', { force: true, reuseCatalog: true })).status, 'ok')
+  assert.equal(counts.data, 2)
+})
+
+test('parseJsLiteral safely handles __proto__ keys without prototype pollution', () => {
+  const parsed = parseJsLiteral('{"__proto__":{"polluted":true},"name":"safe"}') as Record<string, unknown>
+  assert.equal(({} as Record<string, unknown>).polluted, undefined)
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, '__proto__'), true)
+  assert.equal(parsed.name, 'safe')
+})
+
+test('annotateElectiveCourses indexed lookup matches findCourseConflicts and detectDuplicateCourse', () => {
+  const audit = computePublicElectiveAudit([], [])
+  const grades = [
+    grade('G_PASS', '自然科学类', 2, true, '已过课'),
+    grade('', '人文社科类', 2, true, '无代码已过课')
+  ]
+  const table = [
+    tableCourse({ no: 'T1', code: 'C_TAB', name: '课表课', slots: [{ weeks: '1-8', weekday: 2, periods: [3, 4], room: 'A101' }] }),
+    tableCourse({ no: 'T2', code: '', name: '无代码在修课', slots: [{ weeks: '1-16', weekday: 5, periods: [1, 2], room: 'B202' }] })
+  ]
+  const otherElected = [
+    lesson({ lessonId: 'e9', code: 'C_OTH', name: '其他轮次课', slots: [{ weeks: '1-16', weekday: 3, periods: [5, 6], room: 'C303' }], elected: true })
+  ]
+  const candidates = [
+    lesson({ lessonId: 'c1', code: 'G_PASS', name: '同名不同码', slots: [{ weeks: '1-8', weekday: 2, periods: [4], room: 'D1' }] }),
+    lesson({ lessonId: 'c2', code: 'C_NEW', name: '无代码已过课', slots: [{ weeks: '1-8', weekday: 1, periods: [1], room: 'D2' }] }),
+    lesson({ lessonId: 'c3', code: 'C_DIFF', name: '课表课', slots: [{ weeks: '1-16', weekday: 3, periods: [6], room: 'D3' }] }),
+    lesson({ lessonId: 'c4', code: 'C_OK', name: '无代码在修课', slots: [] }),
+    lesson({ lessonId: 'c5', code: 'C_ONLINE', name: '纯线上', isOnline: true, slots: [{ weeks: '1-8', weekday: 2, periods: [3, 4], room: '线上' }] })
+  ]
+  const annotated = annotateElectiveCourses(candidates, audit, grades, table, { otherElectedCourses: otherElected })
+  for (let i = 0; i < candidates.length; i += 1) {
+    assert.deepEqual(annotated[i].conflicts, findCourseConflicts(candidates[i], table, otherElected))
+    assert.equal(annotated[i].duplicateKind, detectDuplicateCourse(candidates[i], grades, [...table, ...otherElected]))
+  }
 })
 
 test('switching identity invalidates in-flight and queued responses before the native request settles', async () => {
+  resetElectiveMemoryState()
   const pending = Promise.withResolvers<{ status: number; body: string }>()
   const started = Promise.withResolvers<void>()
   let sent = 0

@@ -46,6 +46,7 @@ export type PublicElectiveAudit = {
   hasGradeHistory: boolean
 }
 export type ElectiveProfile = { id: string; name: string; term: string; timeRange: string; notice: string; open: boolean; enterUrl: string }
+export type ElectiveFetchOptions = { force?: boolean; reuseCatalog?: boolean }
 export type ElectiveProfilesResult = {
   fetchedAt: string
   status: 'ok' | 'not_open' | 'eval_required' | 'auth_required' | 'rate_limited' | 'unsupported' | 'error'

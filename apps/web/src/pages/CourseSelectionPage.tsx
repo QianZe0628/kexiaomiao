@@ -19,6 +19,7 @@ import type {
   CourseSelectionPageProps,
   ElectiveCourse,
   ElectiveDataResult,
+  ElectiveFetchOptions,
   ElectiveProfile,
   ElectiveProfilesResult,
   ElectiveSortMode,
@@ -161,12 +162,12 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
   }, [])
 
   const loadProfileData = useCallback(
-    async (profileId: string, seq: number) => {
+    async (profileId: string, seq: number, opts?: ElectiveFetchOptions) => {
       if (!profileId) return
       setLoading(true)
       setBanner(null)
       try {
-        const res = await data.electiveData(profileId)
+        const res = await data.electiveData(profileId, opts)
         if (!mountedRef.current || seq !== loadSeqRef.current) return
         if (res.portalUrl && (res.portalUrl !== DEFAULT_PORTAL_URL || !portalUrlRef.current)) {
           setPortalUrl(res.portalUrl)
@@ -207,8 +208,9 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
   )
 
   const loadAll = useCallback(
-    async (preferredProfileId?: string) => {
+    async (preferredProfileId?: string, opts?: { force?: boolean }) => {
       const seq = ++loadSeqRef.current
+      const force = Boolean(opts?.force)
       setBanner(null)
       if (demoMode) {
         const demo = buildDemoElectiveBundle()
@@ -246,7 +248,8 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
       }
       setLoading(true)
       try {
-        const res = await data.electiveProfiles()
+        const fetchOpts = force ? { force: true } : undefined
+        const res = await data.electiveProfiles(fetchOpts)
         if (!mountedRef.current || seq !== loadSeqRef.current) return
         if (res.portalUrl && (res.portalUrl !== DEFAULT_PORTAL_URL || !portalUrlRef.current)) {
           setPortalUrl(res.portalUrl)
@@ -268,7 +271,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
           res.profiles[0]
         setActiveProfileId(chosen.id)
         setPortalUrl(chosen.enterUrl || res.portalUrl || DEFAULT_PORTAL_URL)
-        await loadProfileData(chosen.id, seq)
+        await loadProfileData(chosen.id, seq, fetchOpts)
       } catch {
         if (mountedRef.current && seq === loadSeqRef.current) {
           setProfilesStatus('error')
@@ -461,7 +464,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
           return
         }
         if (res.status === 'error') {
-          const synced = await data.electiveData(activeProfileId)
+          const synced = await data.electiveData(activeProfileId, { force: true, reuseCatalog: true })
           if (!mountedRef.current) return
           if (synced.status === 'ok') {
             const electedSet = new Set(synced.electedIds)
@@ -498,7 +501,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
             kind: 'warn',
             text: msg,
             actionLabel: '刷新已选课程',
-            onAction: () => void loadAll(activeProfileId || undefined)
+            onAction: () => void loadAll(activeProfileId || undefined, { force: true })
           })
           return
         }
@@ -741,7 +744,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
         title="选课中心"
         sub={headerSub}
         refreshing={loading}
-        onRefresh={() => void loadAll(activeProfileId || undefined)}
+        onRefresh={() => void loadAll(activeProfileId || undefined, { force: true })}
         onBack={onBack}
         extra={
           <button
@@ -876,7 +879,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                         type="button"
                         className="sheet-btn sheet-btn-cancel"
                         disabled={loading}
-                        onClick={() => void loadAll(activeProfileId || undefined)}
+                        onClick={() => void loadAll(activeProfileId || undefined, { force: true })}
                       >
                         {loading ? '刷新中…' : '重新检查'}
                       </button>
@@ -890,7 +893,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                       type="button"
                       className="sheet-btn sheet-btn-primary"
                       disabled={loading}
-                      onClick={() => void loadAll(activeProfileId || undefined)}
+                      onClick={() => void loadAll(activeProfileId || undefined, { force: true })}
                     >
                       {loading ? '刷新中…' : '重新检查'}
                     </button>

@@ -1,7 +1,7 @@
 import { decodeEamsWeekState, detectOnlineCourse, normalizePublicElectiveBucket } from '../../lib/electives.ts'
 import type { Slot } from '../../types.ts'
 import type {
-  ElectiveCourse, ElectiveDataResult, ElectiveOperateAction, ElectiveOperateResult, ElectiveProfile, ElectiveProfilesResult
+  ElectiveCourse, ElectiveDataResult, ElectiveFetchOptions, ElectiveOperateAction, ElectiveOperateResult, ElectiveProfile, ElectiveProfilesResult
 } from '../../types/electives.ts'
 
 const base = 'https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/'
@@ -52,37 +52,53 @@ function scanLiteral(source: string): { value: unknown; consumed: number } {
       return escapes[escape] ?? escape
     })
   }
-  function literal(depth: number): string {
+  const peekSymbol = (): string | undefined => current?.[4]
+  function literal(depth: number): unknown {
     if (depth > 64 || !current) throw new SyntaxError('教务数据的嵌套无效')
     const [, number, identifier, string, symbol] = take()
     if (number !== undefined) {
-      if (!Number.isFinite(Number(number))) throw new SyntaxError('教务数据的数字超出范围')
-      return number
+      const value = Number(number)
+      if (!Number.isFinite(value)) throw new SyntaxError('教务数据的数字超出范围')
+      return value
     }
-    if (string !== undefined) return JSON.stringify(stringValue(string))
-    if (identifier === 'null' || identifier === 'true' || identifier === 'false') return identifier
+    if (string !== undefined) return stringValue(string)
+    if (identifier === 'null') return null
+    if (identifier === 'true') return true
+    if (identifier === 'false') return false
     if (symbol !== '[' && symbol !== '{') throw new SyntaxError('教务数据包含非字面量表达式')
     const close = symbol === '[' ? ']' : '}'
-    const fields: string[] = []
-    while (current?.[4] !== close) {
-      if (symbol === '{') {
-        if (!current) throw new SyntaxError('教务数据缺少对象字段')
-        const [, numericKey, wordKey, quotedKey] = take()
-        const key = quotedKey === undefined ? wordKey ?? numericKey : stringValue(quotedKey)
-        if (key === undefined || current?.[4] !== ':') throw new SyntaxError('教务数据的对象字段无效')
+    if (symbol === '[') {
+      const arr: unknown[] = []
+      while (peekSymbol() !== close) {
+        arr.push(literal(depth + 1))
+        if (peekSymbol() === close) break
+        if (peekSymbol() !== ',') throw new SyntaxError('教务数据缺少分隔符')
         take()
-        fields.push(JSON.stringify(key) + ':' + literal(depth + 1))
-      } else {
-        fields.push(literal(depth + 1))
       }
-      if (current?.[4] === close) break
-      if (current?.[4] !== ',') throw new SyntaxError('教务数据缺少分隔符')
+      take()
+      return arr
+    }
+    const obj: Record<string, unknown> = {}
+    while (peekSymbol() !== close) {
+      if (!current) throw new SyntaxError('教务数据缺少对象字段')
+      const [, numericKey, wordKey, quotedKey] = take()
+      const key = quotedKey === undefined ? wordKey ?? numericKey : stringValue(quotedKey)
+      if (key === undefined || peekSymbol() !== ':') throw new SyntaxError('教务数据的对象字段无效')
+      take()
+      const val = literal(depth + 1)
+      if (key === '__proto__') {
+        Object.defineProperty(obj, key, { value: val, enumerable: true, writable: true, configurable: true })
+      } else {
+        obj[key] = val
+      }
+      if (peekSymbol() === close) break
+      if (peekSymbol() !== ',') throw new SyntaxError('教务数据缺少分隔符')
       take()
     }
     take()
-    return symbol + fields.join(',') + close
+    return obj
   }
-  return { value: JSON.parse(literal(0)), consumed: lastEnd }
+  return { value: literal(0), consumed: lastEnd }
 }
 
 export function parseJsLiteral(source: string): unknown {
@@ -697,16 +713,38 @@ class ElectiveReadError extends Error {
     this.detail = detail
   }
 }
+const PROFILES_CACHE_TTL_MS = 120_000
+const DATA_CACHE_TTL_MS = 45_000
+const CATALOG_CACHE_TTL_MS = 300_000
+
 let session = new AbortController()
 let tail: Promise<unknown> = Promise.resolve()
-let lastRequestAt = 0
+let lastWriteAt = 0
 let submitting = false
+let profilesCache: { result: ElectiveProfilesResult; cachedAt: number } | null = null
+let profilesInflight: Promise<ElectiveProfilesResult> | null = null
+const dataCache = new Map<string, { result: ElectiveDataResult; cachedAt: number }>()
+const dataInflight = new Map<string, Promise<ElectiveDataResult>>()
+const catalogCache = new Map<string, { data: { courses: ElectiveCourse[]; electedIds: string[] }; cachedAt: number }>()
 
 export function resetElectiveMemoryState(): void {
   session.abort()
   session = new AbortController()
   submitting = false
+  profilesCache = null
+  profilesInflight = null
+  dataCache.clear()
+  dataInflight.clear()
+  catalogCache.clear()
   // 保留传输队列与时间戳，旧请求仍在原生层收尾时也不会并发发出第二个请求。
+}
+function awaitWithSession<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new DOMException('校园会话已切换', 'AbortError'))
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new DOMException('校园会话已切换', 'AbortError'))
+    signal.addEventListener('abort', abort, { once: true })
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
 }
 function sessionWait(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted()
@@ -730,12 +768,7 @@ function run<T>(job: (signal: AbortSignal) => Promise<T>): Promise<T> {
   })
   tail = task.catch(() => undefined)
   // 原生 HTTP 不暴露取消钩子。立即终止旧会话对结果的等待，串行队列仍等原请求收尾。
-  if (signal.aborted) return Promise.reject(new DOMException('校园会话已切换', 'AbortError'))
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(new DOMException('校园会话已切换', 'AbortError'))
-    signal.addEventListener('abort', abort, { once: true })
-    void task.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
-  })
+  return awaitWithSession(task, signal)
 }
 function validateSession(transport: ElectiveTransport, signal: AbortSignal) {
   signal.throwIfAborted()
@@ -747,10 +780,12 @@ async function request(
 ): Promise<HttpResponse> {
   const checked = assertElectiveUrl(url)
   validateSession(transport, signal)
-  const gap = 1200 - (Date.now() - lastRequestAt)
-  if (gap > 0) await sessionWait(gap, signal)
-  validateSession(transport, signal)
-  lastRequestAt = Date.now()
+  if (method === 'POST') {
+    const gap = 1200 - (Date.now() - lastWriteAt)
+    if (gap > 0) await sessionWait(gap, signal)
+    validateSession(transport, signal)
+    lastWriteAt = Date.now()
+  }
   const response = fallback && transport.readPortalFallback
     ? await transport.readPortalFallback(checked, signal)
     : await transport.request(checked, method, postBody, opts)
@@ -806,10 +841,41 @@ function errorMessageFor(error: unknown, status: ReadStatus): string {
 }
 const fetchedAt = () => new Date().toISOString()
 
-export function fetchElectiveProfiles(transport: ElectiveTransport): Promise<ElectiveProfilesResult> {
-  return run(async (signal) => {
+export function fetchElectiveProfiles(transport: ElectiveTransport, opts?: ElectiveFetchOptions): Promise<ElectiveProfilesResult> {
+  const startedSession = session
+  const signal = startedSession.signal
+  if (!opts?.force) {
+    if (profilesCache && Date.now() - profilesCache.cachedAt < PROFILES_CACHE_TTL_MS) {
+      try {
+        validateSession(transport, signal)
+        return Promise.resolve(profilesCache.result)
+      } catch (error) {
+        const status = statusFor(error)
+        return Promise.resolve({
+          fetchedAt: fetchedAt(),
+          status: status === 'captcha_required' ? 'error' : status,
+          profiles: [],
+          portalUrl: ELECTIVE_PORTAL_URL,
+          message: errorMessageFor(error, status)
+        })
+      }
+    }
+    if (profilesInflight) {
+      return awaitWithSession(profilesInflight, signal).catch((error): ElectiveProfilesResult => {
+        const status = statusFor(error)
+        return {
+          fetchedAt: fetchedAt(),
+          status: status === 'captcha_required' ? 'error' : status,
+          profiles: [],
+          portalUrl: ELECTIVE_PORTAL_URL,
+          message: errorMessageFor(error, status)
+        }
+      })
+    }
+  }
+  const task = run(async (runSignal) => {
     const load = async (fallback = false) => {
-      const html = await read(transport, signal, ELECTIVE_PORTAL_URL, fallback)
+      const html = await read(transport, runSignal, ELECTIVE_PORTAL_URL, fallback)
       const profiles = parseElectiveProfilesHtml(html)
       if (!profiles.length && !/暂无选课|没有选课轮次|无选课任务/.test(visibleText(html))) throw new ElectiveReadError('error')
       const status = profiles.some((profile) => profile.open) ? 'ok' : 'not_open'
@@ -818,10 +884,10 @@ export function fetchElectiveProfiles(transport: ElectiveTransport): Promise<Ele
     try {
       return await load()
     } catch (error) {
-      validateSession(transport, signal)
+      validateSession(transport, runSignal)
       if (statusFor(error) === 'auth_required' && transport.recoverSession) {
         const recovered = await transport.recoverSession()
-        validateSession(transport, signal)
+        validateSession(transport, runSignal)
         if (!recovered) throw error
         try {
           return await load()
@@ -833,58 +899,159 @@ export function fetchElectiveProfiles(transport: ElectiveTransport): Promise<Ele
       if (statusFor(error) === 'error' && transport.readPortalFallback) return load(true)
       throw error
     }
+  }).then((result) => {
+    if (result.status === 'ok' && session === startedSession && !startedSession.signal.aborted) {
+      profilesCache = { result, cachedAt: Date.now() }
+    }
+    return result
   }).catch((error): ElectiveProfilesResult => {
     const status = statusFor(error)
     return { fetchedAt: fetchedAt(), status: status === 'captcha_required' ? 'error' : status,
       profiles: [], portalUrl: ELECTIVE_PORTAL_URL, message: errorMessageFor(error, status) }
   })
+  profilesInflight = task
+  void task.finally(() => {
+    if (profilesInflight === task) profilesInflight = null
+  })
+  return task
 }
 
-export function fetchElectiveData(transport: ElectiveTransport, profileId: string): Promise<ElectiveDataResult> {
-  return run(async (signal): Promise<ElectiveDataResult> => {
+function isFatalReadStatus(status: ReadStatus): boolean {
+  return status === 'auth_required' || status === 'captcha_required' || status === 'not_open' || status === 'eval_required'
+}
+
+export function fetchElectiveData(transport: ElectiveTransport, profileId: string, opts?: ElectiveFetchOptions): Promise<ElectiveDataResult> {
+  const startedSession = session
+  const signal = startedSession.signal
+  if (!validId(profileId)) {
+    return Promise.resolve({
+      fetchedAt: fetchedAt(),
+      profileId,
+      status: 'error',
+      courses: [],
+      electedIds: [],
+      captchaRequired: false,
+      portalUrl: ELECTIVE_PORTAL_URL,
+      message: errorMessageFor(new ElectiveReadError('error'), 'error')
+    })
+  }
+  if (!opts?.force) {
+    const cached = dataCache.get(profileId)
+    if (cached && Date.now() - cached.cachedAt < DATA_CACHE_TTL_MS) {
+      try {
+        validateSession(transport, signal)
+        return Promise.resolve(cached.result)
+      } catch (error) {
+        const status = statusFor(error)
+        return Promise.resolve({
+          fetchedAt: fetchedAt(),
+          profileId,
+          status,
+          courses: [],
+          electedIds: [],
+          captchaRequired: status === 'captcha_required',
+          portalUrl: ELECTIVE_PORTAL_URL,
+          message: errorMessageFor(error, status)
+        })
+      }
+    }
+    const inflight = dataInflight.get(profileId)
+    if (inflight) {
+      return awaitWithSession(inflight, signal).catch((error): ElectiveDataResult => {
+        const status = statusFor(error)
+        return {
+          fetchedAt: fetchedAt(),
+          profileId,
+          status,
+          courses: [],
+          electedIds: [],
+          captchaRequired: status === 'captcha_required',
+          portalUrl: ELECTIVE_PORTAL_URL,
+          message: errorMessageFor(error, status)
+        }
+      })
+    }
+  }
+  const task = run(async (runSignal): Promise<ElectiveDataResult> => {
     const load = async (): Promise<ElectiveDataResult> => {
       const defaultPageUrl = urlFor('defaultPage', 'electionProfile.id', profileId)
-      const html = await read(transport, signal, defaultPageUrl)
+      const html = await read(transport, runSignal, defaultPageUrl)
       const page = parseElectiveDefaultPageHtml(html)
       if (!page.recognized || (page.profileId && page.profileId !== profileId)) throw new ElectiveReadError('error')
-      const dataSource = await read(transport, signal, urlFor('data', 'profileId', profileId), false, { referer: defaultPageUrl, xhr: true })
-      const data = parseElectiveDataScript(dataSource)
-      let counts: Record<string, ElectiveCountEntry> = {}
-      for (const inlineSource of [html, dataSource]) {
-        try {
-          const inline = parseElectiveCountsDetail(inlineSource)
-          if (Object.keys(inline).length > 0) Object.assign(counts, inline)
-        } catch {
-          // Inline counts are optional; fall back to queryStdCount below.
-        }
+
+      let inlineHtmlCounts: Record<string, ElectiveCountEntry> = {}
+      try {
+        const inline = parseElectiveCountsDetail(html)
+        if (Object.keys(inline).length > 0) inlineHtmlCounts = inline
+      } catch {
+        // Inline counts are optional; fall back to queryStdCount below.
       }
-      if (Object.keys(counts).length === 0) {
-        const countUrls = [...new Set([
-          ...(page.queryStdCountUrl ? [page.queryStdCountUrl] : []),
-          ...(page.projectId && page.semesterId
-            ? [`${base}stdElectCourse!queryStdCount.action?profileId=${encodeURIComponent(profileId)}&projectId=${encodeURIComponent(page.projectId)}&semesterId=${encodeURIComponent(page.semesterId)}`]
-            : []),
-          ...(page.projectId
-            ? [`${base}stdElectCourse!queryStdCount.action?projectId=${encodeURIComponent(page.projectId)}`]
-            : []),
-          urlFor('queryStdCount', 'profileId', profileId)
-        ])].slice(0, 2)
-        for (const countUrl of countUrls) {
-          try {
-            const parsed = parseElectiveCountsDetail(
-              await read(transport, signal, countUrl, false, { referer: defaultPageUrl, xhr: true })
-            )
-            if (Object.keys(parsed).length > 0) {
-              counts = parsed
-              break
+
+      const cachedCatalog = opts?.reuseCatalog ? catalogCache.get(profileId) : undefined
+      const canReuseCatalog = Boolean(cachedCatalog && Date.now() - cachedCatalog.cachedAt < CATALOG_CACHE_TTL_MS)
+
+      let dataSource = ''
+      const dataTask: Promise<{ courses: ElectiveCourse[]; electedIds: string[] }> = canReuseCatalog
+        ? Promise.resolve(cachedCatalog!.data)
+        : read(transport, runSignal, urlFor('data', 'profileId', profileId), false, { referer: defaultPageUrl, xhr: true }).then((source) => {
+            dataSource = source
+            const parsed = parseElectiveDataScript(source)
+            if (session === startedSession && !startedSession.signal.aborted) {
+              catalogCache.set(profileId, { data: parsed, cachedAt: Date.now() })
             }
-          } catch (error) {
-            validateSession(transport, signal)
-            const status = statusFor(error)
-            if (status === 'auth_required' || status === 'captcha_required' || status === 'not_open' || status === 'eval_required') throw error
-          }
+            return parsed
+          })
+
+      const countsTask: Promise<Record<string, ElectiveCountEntry>> = Object.keys(inlineHtmlCounts).length > 0
+        ? Promise.resolve(inlineHtmlCounts)
+        : (async () => {
+            const countUrls = [...new Set([
+              ...(page.queryStdCountUrl ? [page.queryStdCountUrl] : []),
+              ...(page.projectId && page.semesterId
+                ? [`${base}stdElectCourse!queryStdCount.action?profileId=${encodeURIComponent(profileId)}&projectId=${encodeURIComponent(page.projectId)}&semesterId=${encodeURIComponent(page.semesterId)}`]
+                : []),
+              ...(page.projectId
+                ? [`${base}stdElectCourse!queryStdCount.action?projectId=${encodeURIComponent(page.projectId)}`]
+                : []),
+              urlFor('queryStdCount', 'profileId', profileId)
+            ])].slice(0, 2)
+            for (const countUrl of countUrls) {
+              try {
+                const parsed = parseElectiveCountsDetail(
+                  await read(transport, runSignal, countUrl, false, { referer: defaultPageUrl, xhr: true })
+                )
+                if (Object.keys(parsed).length > 0) return parsed
+              } catch (error) {
+                validateSession(transport, runSignal)
+                const status = statusFor(error)
+                if (isFatalReadStatus(status)) throw error
+              }
+            }
+            return {}
+          })()
+
+      const [dataSettled, countsSettled] = await Promise.allSettled([dataTask, countsTask])
+      if (dataSettled.status === 'rejected') {
+        if (countsSettled.status === 'rejected' && isFatalReadStatus(statusFor(countsSettled.reason)) && !isFatalReadStatus(statusFor(dataSettled.reason))) {
+          throw countsSettled.reason
+        }
+        throw dataSettled.reason
+      }
+      if (countsSettled.status === 'rejected') {
+        throw countsSettled.reason
+      }
+
+      const data = dataSettled.value
+      let counts: Record<string, ElectiveCountEntry> = countsSettled.value
+      if (Object.keys(counts).length === 0 && dataSource) {
+        try {
+          const inline = parseElectiveCountsDetail(dataSource)
+          if (Object.keys(inline).length > 0) counts = inline
+        } catch {
+          // Inline counts are optional.
         }
       }
+
       const preElectedIds = page.preElectedIds ?? []
       const preElectedSet = new Set(preElectedIds)
       const electedIds = [...new Set([...page.electedIds, ...data.electedIds, ...preElectedIds])]
@@ -926,20 +1093,30 @@ export function fetchElectiveData(transport: ElectiveTransport, profileId: strin
     try {
       return await load()
     } catch (error) {
-      validateSession(transport, signal)
+      validateSession(transport, runSignal)
       if (statusFor(error) === 'auth_required' && transport.recoverSession) {
         const recovered = await transport.recoverSession()
-        validateSession(transport, signal)
+        validateSession(transport, runSignal)
         if (!recovered) throw error
         return await load()
       }
       throw error
     }
+  }).then((result) => {
+    if (result.status === 'ok' && session === startedSession && !startedSession.signal.aborted) {
+      dataCache.set(profileId, { result, cachedAt: Date.now() })
+    }
+    return result
   }).catch((error): ElectiveDataResult => {
     const status = statusFor(error)
     return { fetchedAt: fetchedAt(), profileId, status, courses: [], electedIds: [],
       captchaRequired: status === 'captcha_required', portalUrl: ELECTIVE_PORTAL_URL, message: errorMessageFor(error, status) }
   })
+  dataInflight.set(profileId, task)
+  void task.finally(() => {
+    if (dataInflight.get(profileId) === task) dataInflight.delete(profileId)
+  })
+  return task
 }
 
 export function operateElective(transport: ElectiveTransport, profileId: string, lessonId: string, action: ElectiveOperateAction): Promise<ElectiveOperateResult> {
@@ -950,6 +1127,7 @@ export function operateElective(transport: ElectiveTransport, profileId: string,
   }
   if (submitting) return Promise.resolve(fail('rate_limited', '已有选退课请求正在处理'))
   submitting = true
+  dataCache.delete(profileId)
   const started = session
   const elect = action === 'elect'
   const defaultPageUrl = urlFor('defaultPage', 'electionProfile.id', profileId)
@@ -984,6 +1162,21 @@ export function operateElective(transport: ElectiveTransport, profileId: string,
     const status = statusFor(error)
     return fail(status === 'not_open' ? 'rejected' : status, errorMessageFor(error, status))
   }).finally(() => {
-    if (session === started) submitting = false
+    if (session === started) {
+      dataCache.delete(profileId)
+      if (action === 'drop') {
+        const cached = catalogCache.get(profileId)
+        if (cached && cached.data.electedIds.includes(lessonId)) {
+          catalogCache.set(profileId, {
+            data: {
+              courses: cached.data.courses,
+              electedIds: cached.data.electedIds.filter((id) => id !== lessonId)
+            },
+            cachedAt: cached.cachedAt
+          })
+        }
+      }
+      submitting = false
+    }
   })
 }

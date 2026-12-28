@@ -1861,7 +1861,7 @@ export default function App() {
     const sid = schoolSession.current
     roundElectiveSyncingRef.current = true
     try {
-      const profRes = await data.electiveProfiles()
+      const profRes = await data.electiveProfiles({ force })
       if (schoolSession.current !== sid) return
       if (profRes.status !== 'ok' || profRes.profiles.length === 0) {
         if (profRes.status === 'not_open') roundElectiveSyncedRef.current = true
@@ -1874,7 +1874,7 @@ export default function App() {
         roundElectiveSyncedRef.current = true
         return
       }
-      const dataRes = await data.electiveData(chosen.id)
+      const dataRes = await data.electiveData(chosen.id, { force })
       if (schoolSession.current !== sid) return
       if (dataRes.status === 'ok') {
         const term = normalizeTermKey(chosen.term || chosen.name || chosen.notice) || '__elective_round__'
@@ -1902,6 +1902,23 @@ export default function App() {
   const handleLazySyncRoundElectives = useCallback(() => {
     void syncRoundElectives(false)
   }, [syncRoundElectives])
+
+  const refreshCoursesOnly = useCallback(async () => {
+    if (demoModeRef.current || !status?.loggedIn) return
+    const session = schoolSession.current
+    try {
+      const t = await data.courses()
+      if (demoModeRef.current || session !== schoolSession.current) return
+      if (t && Array.isArray(t.courses) && t.courses.length > 0) {
+        setTable(t)
+        updateFingerprint('focus', fingerprintFocus(t, true), !!fpRef.current.focus)
+        setCourseError('')
+        syncTimesRef.current.academic = Date.now()
+      }
+    } catch {
+      // Non-blocking lightweight sync after course selection; user can still manually refresh.
+    }
+  }, [status?.loggedIn, updateFingerprint])
 
   const publicElectiveAudit = useMemo(() => {
     const timetableTerm = inferTimetableTerm(effectiveTable, gradesData)
@@ -3373,7 +3390,7 @@ export default function App() {
             onBack={() => setSub(null)}
             onLogin={onLoginTap}
             onRefreshGrades={() => void refreshGrades(true)}
-            onRefreshCourses={() => void refreshAll({ force: true })}
+            onRefreshCourses={() => void refreshCoursesOnly()}
             onSyncRoundElected={handleSyncRoundElected}
             onOpenEvaluation={() => setSub('evaluation')}
             onToast={toast}

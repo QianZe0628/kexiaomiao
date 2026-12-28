@@ -246,6 +246,38 @@ export function detectDuplicateCourse(candidate: CourseIdentity, grades: GradeIn
   return timetableCourses.some((course) => sameCourse(course, candidate)) ? 'currently_enrolled' : 'none'
 }
 
+function buildCourseMatcher(items: readonly CourseIdentity[]) {
+  const codes = new Set<string>()
+  const names = new Set<string>()
+  const codelessNames = new Set<string>()
+  for (const item of items) {
+    const code = normalizeText(item.code ?? '')
+    const name = normalizeText(item.name)
+    if (code) codes.add(code)
+    if (name) {
+      names.add(name)
+      if (!code) codelessNames.add(name)
+    }
+  }
+  return (candidate: CourseIdentity): boolean => {
+    const cCode = normalizeText(candidate.code ?? '')
+    const cName = normalizeText(candidate.name)
+    if (cCode) return codes.has(cCode) || (!!cName && codelessNames.has(cName))
+    return !!cName && names.has(cName)
+  }
+}
+
+type IndexedConflictTarget = {
+  course: ScheduledCourse & { isOnline?: boolean; onlineLabel?: string }
+  source: ElectiveConflict['source']
+  order: number
+  key: string
+  codeNorm: string
+  nameNorm: string
+  weeksSet: Set<number>
+  periodsSet: Set<number>
+}
+
 export function annotateElectiveCourses(
   courses: readonly ElectiveCourse[],
   audit: PublicElectiveAudit,
@@ -269,15 +301,112 @@ export function annotateElectiveCourses(
       (grade) => grade.passed === false && sameCourse(grade, course) && normalizeTermKey(grade.term) === currentTerm
     )
   })
+  const bucketMap = new Map(audit.buckets.map((bucket) => [bucket.id, bucket]))
+  const passedMatcher = buildCourseMatcher(rows.filter((grade) => grade.passed === true))
+  const enrolledMatcher = buildCourseMatcher([...activeTimetable, ...allElected])
+  const weeksCache = new Map<string, Set<number>>()
+  const getWeeks = (raw?: string): Set<number> => {
+    const key = raw ?? ''
+    let cached = weeksCache.get(key)
+    if (!cached) {
+      cached = parseWeeksSet(key)
+      weeksCache.set(key, cached)
+    }
+    return cached
+  }
+  const targetsByDay = new Map<number, IndexedConflictTarget[]>()
+  let nextOrder = 0
+  const indexTargets = (list: readonly (ScheduledCourse & { isOnline?: boolean; onlineLabel?: string })[], source: ElectiveConflict['source']) => {
+    for (const target of list) {
+      const order = nextOrder++
+      if (pureOnline(target)) continue
+      const key = courseKey(target)
+      const codeNorm = normalizeText(target.code ?? '')
+      const nameNorm = normalizeText(target.name)
+      for (const slot of target.slots ?? []) {
+        if (slot.weekday < 1 || slot.weekday > 7) continue
+        const entry: IndexedConflictTarget = {
+          course: target,
+          source,
+          order,
+          key,
+          codeNorm,
+          nameNorm,
+          weeksSet: getWeeks(slot.weeks || target.weeks),
+          periodsSet: new Set(slot.periods)
+        }
+        let bucket = targetsByDay.get(slot.weekday)
+        if (!bucket) {
+          bucket = []
+          targetsByDay.set(slot.weekday, bucket)
+        }
+        bucket.push(entry)
+      }
+    }
+  }
+  indexTargets(conflictTimetable, 'timetable')
+  indexTargets(allElected, 'elected')
+
   return courses.map((course) => {
-    const bucketProgress = audit.buckets.find((bucket) => bucket.id === course.publicBucket) ?? null
-    const conflicts = findCourseConflicts(course, conflictTimetable, allElected)
+    const bucketProgress = course.publicBucket ? bucketMap.get(course.publicBucket) ?? null : null
+    let conflicts: ElectiveConflict[] = []
+    if (!pureOnline(course) && course.slots.length > 0 && targetsByDay.size > 0) {
+      const seen = new Set<string>()
+      const ordered: Array<{ order: number; slotIdx: number; conflict: ElectiveConflict }> = []
+      const cCode = normalizeText(course.code ?? '')
+      const cName = normalizeText(course.name)
+      for (let slotIdx = 0; slotIdx < course.slots.length; slotIdx += 1) {
+        const a = course.slots[slotIdx]
+        const dayTargets = targetsByDay.get(a.weekday)
+        if (!dayTargets) continue
+        const aWeeks = getWeeks(a.weeks || course.weeks)
+        for (const t of dayTargets) {
+          const sameIdentity = (cCode && t.codeNorm) ? cCode === t.codeNorm : (!!cName && cName === t.nameNorm)
+          if (
+            (t.course.lessonId && t.course.lessonId === course.lessonId) ||
+            (!t.course.lessonId && t.course.no && t.course.no === course.no) ||
+            (!t.course.lessonId && !t.course.no && sameIdentity)
+          ) {
+            continue
+          }
+          const overlapWeeks = overlap(aWeeks, t.weeksSet)
+          if (!overlapWeeks.length) continue
+          const overlapPeriods = overlap(a.periods, t.periodsSet)
+          if (!overlapPeriods.length) continue
+          const dedupKey = JSON.stringify([t.key, a.weekday, overlapWeeks, overlapPeriods])
+          if (seen.has(dedupKey)) continue
+          seen.add(dedupKey)
+          ordered.push({
+            order: t.order,
+            slotIdx,
+            conflict: {
+              withCourseName: t.course.name,
+              withCourseCode: t.course.code || undefined,
+              source: t.source,
+              weekday: a.weekday,
+              overlapWeeks,
+              overlapPeriods,
+              summary: t.course.name + ' · 周' + '一二三四五六日'[a.weekday - 1] + '第' + overlapPeriods.join('、') + '节'
+            }
+          })
+        }
+      }
+      if (ordered.length > 1) {
+        ordered.sort((x, y) => x.order - y.order || x.slotIdx - y.slotIdx)
+      }
+      conflicts = ordered.map((item) => item.conflict)
+    }
+    const duplicateKind: ElectiveDuplicateKind = passedMatcher(course)
+      ? 'already_passed'
+      : enrolledMatcher(course)
+        ? 'currently_enrolled'
+        : 'none'
     const remainingSeats = course.limitCount === null || course.stdCount === null
       ? null : Math.max(0, course.limitCount - course.stdCount)
     return { ...course, bucketProgress, bucketStatus: bucketProgress?.status ?? null,
       fillsMissingBucket: (bucketProgress?.remainingCredits ?? 0) > 0 && course.credits > 0,
       conflicts, hasConflict: conflicts.length > 0,
-      duplicateKind: detectDuplicateCourse(course, grades, [...activeTimetable, ...allElected]),
+      duplicateKind,
       remainingSeats, isFull: remainingSeats === 0, isSelected: course.elected }
   })
 }

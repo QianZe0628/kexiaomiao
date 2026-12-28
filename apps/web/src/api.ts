@@ -18,6 +18,7 @@ import type {
   CourseTable,
   Exam,
   ElectiveDataResult,
+  ElectiveFetchOptions,
   ElectiveOperateAction,
   ElectiveOperateResult,
   ElectiveProfilesResult,
@@ -133,17 +134,17 @@ export const data = {
   courses: () => guard<CourseTable | null>(haust()?.refreshCourses, null),
   exams: () => guard<{ fetchedAt: string; exams: Exam[] } | null>(haust()?.refreshExams, null),
   grades: () => guard<GradesResult | null>(haust()?.refreshGrades, null),
-  electiveProfiles: async (): Promise<ElectiveProfilesResult> => {
+  electiveProfiles: async (opts?: ElectiveFetchOptions): Promise<ElectiveProfilesResult> => {
     const read = haust()?.electiveProfiles
     const empty = { fetchedAt: new Date().toISOString(), profiles: [], portalUrl: electivePortal }
     if (!read) return { ...empty, status: 'unsupported', message: electiveUnsupported }
-    return guard<ElectiveProfilesResult>(read, { ...empty, status: 'error', message: electiveUnavailable })
+    return guard<ElectiveProfilesResult>(() => read(opts), { ...empty, status: 'error', message: electiveUnavailable })
   },
-  electiveData: async (profileId: string): Promise<ElectiveDataResult> => {
+  electiveData: async (profileId: string, opts?: ElectiveFetchOptions): Promise<ElectiveDataResult> => {
     const read = haust()?.electiveData
     const empty = { fetchedAt: new Date().toISOString(), profileId, courses: [], electedIds: [], captchaRequired: false, portalUrl: electivePortal }
     if (!read) return { ...empty, status: 'unsupported', message: electiveUnsupported }
-    return guard<ElectiveDataResult>(() => read(profileId), { ...empty, status: 'error', message: electiveUnavailable })
+    return guard<ElectiveDataResult>(() => read(profileId, opts), { ...empty, status: 'error', message: electiveUnavailable })
   },
   electiveOperate: async (profileId: string, lessonId: string, action: ElectiveOperateAction): Promise<ElectiveOperateResult> => {
     const operate = haust()?.electiveOperate

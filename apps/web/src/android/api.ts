@@ -55,7 +55,7 @@ import {
   saveNoticeBody,
   upsertNotices
 } from '../notice-db'
-import type { AuthOptions, AuthRequest, AuthResult, CaptchaAnswer, ChaoxingActivitiesResult, ChaoxingCourse, ChaoxingCourseMaterialItem, ChaoxingCourseMaterialsResult, ChaoxingDashboard, ChaoxingProgressResult, ChaoxingRecoveryInfo, CourseFileDownloadResult, CourseTable, ElectiveOperateAction, EvaluationSubmitPayload, NoticeBody, NoticeItem, SchoolLogin, SessionStatus } from '../types'
+import type { AuthOptions, AuthRequest, AuthResult, CaptchaAnswer, ChaoxingActivitiesResult, ChaoxingCourse, ChaoxingCourseMaterialItem, ChaoxingCourseMaterialsResult, ChaoxingDashboard, ChaoxingProgressResult, ChaoxingRecoveryInfo, CourseFileDownloadResult, CourseTable, ElectiveFetchOptions, ElectiveOperateAction, EvaluationSubmitPayload, NoticeBody, NoticeItem, SchoolLogin, SessionStatus } from '../types'
 
 // Keep this UA aligned with SchoolBrowserPlugin.UA.
 const NOTICE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
@@ -536,7 +536,12 @@ async function verifyOnce(reuseHome = false): Promise<{ ok: boolean; url: string
       log('landing click', await engine.run(LANDING_CLICK_JS))
     } catch (_) {}
     await sleep(1500)
-    await engine.load(HOME)
+    const landed2 = await engine.load(HOME)
+    const pageKind2 = eams.classifySchoolPage(landed2)
+    if (pageKind2 === 'expired' || pageKind2 === 'network' || pageKind2 === 'timeout' || pageKind2 === 'cancelled') {
+      log('verify short-circuit after landing', pageKind2)
+      return { ok: false, url: landed2, last: `kind=${pageKind2}` }
+    }
   } else {
     const pageKind = eams.classifySchoolPage(landed)
     if (pageKind === 'expired' || pageKind === 'network' || pageKind === 'timeout' || pageKind === 'cancelled') {
@@ -551,7 +556,7 @@ async function verifyOnce(reuseHome = false): Promise<{ ok: boolean; url: string
       return { ok: true, url: p.url || landed, last }
     }
     last = `len=${p.len} url=${casPageKey(p.url || landed)}`
-    if (!reuseHome && i >= 1 && (p.hasPwd || isCasPage(p.url))) {
+    if (!reuseHome && (p.hasPwd || isCasPage(p.url))) {
       break
     }
     await sleep(600)
@@ -1001,13 +1006,33 @@ async function silentReloginSchool(credential: Credential, verifyPortal: boolean
 
 /** 调用方已持有 withEngine 锁，续登与验活在同一队列操作内完成。 */
 async function ensureSession(
-  { forceRelogin = false, verifyPortal = false, reuseHome = true }: { forceRelogin?: boolean; verifyPortal?: boolean; reuseHome?: boolean } = {}
+  { forceRelogin = false, verifyPortal = false, reuseHome = true, preferDirectRelogin = false }: {
+    forceRelogin?: boolean
+    verifyPortal?: boolean
+    reuseHome?: boolean
+    preferDirectRelogin?: boolean
+  } = {}
 ): Promise<SessionStatus & { portalReady?: boolean; recovered?: boolean }> {
   await checkRuntimeVersion()
   const previousSession = read<SessionStatus>('session')
   const previousName = previousSession?.studentName
   const portalReady = verifyPortal && !forceRelogin && await hasNoticePortalCookie().catch(() => false)
-  const probedDirect = !(forceRelogin || (verifyPortal && !portalReady))
+  const cooldownKey = verifyPortal && !portalReady ? PORTAL_AUTO_LOGIN_TS_KEY : AUTO_LOGIN_TS_KEY
+  let preloadedCredential: Credential | null | undefined
+  let skipProbe = false
+  if (preferDirectRelogin && !forceRelogin && !autoLoginTripped && !isCasLockActive()) {
+    if (Date.now() - readLastAutoLoginAt(cooldownKey) >= AUTO_LOGIN_COOLDOWN_MS) {
+      preloadedCredential = await readCred().catch((error: unknown) => {
+        log('silentReloginSchool fail', authFailureReason(error))
+        return null
+      })
+      const savedAccount = localStorage.getItem(SCHOOL_IDENTITY_KEY)
+      if (preloadedCredential && (savedAccount === null || savedAccount === preloadedCredential.username)) {
+        skipProbe = true
+      }
+    }
+  }
+  const probedDirect = !skipProbe && !(forceRelogin || (verifyPortal && !portalReady))
   const st = probedDirect
     ? await statusNow(false, 10 * 60 * 1000, null, undefined, true, reuseHome)
     : { loggedIn: false, checkedAt: new Date().toISOString() }
@@ -1034,15 +1059,16 @@ async function ensureSession(
     return finalizeLoggedOut(false)
   }
   const now = Date.now()
-  const cooldownKey = verifyPortal && !portalReady ? PORTAL_AUTO_LOGIN_TS_KEY : AUTO_LOGIN_TS_KEY
   if (now - readLastAutoLoginAt(cooldownKey) < AUTO_LOGIN_COOLDOWN_MS) {
     log('auto login skipped: cooldown active')
     return finalizeLoggedOut(false)
   }
-  const credential = await readCred().catch((error: unknown) => {
-    log('silentReloginSchool fail', authFailureReason(error))
-    return null
-  })
+  const credential = preloadedCredential !== undefined
+    ? preloadedCredential
+    : await readCred().catch((error: unknown) => {
+        log('silentReloginSchool fail', authFailureReason(error))
+        return null
+      })
   const account = localStorage.getItem(SCHOOL_IDENTITY_KEY)
   if (!credential || (account !== null && account !== credential.username)) {
     return finalizeLoggedOut(Boolean(st.verified))
@@ -1073,7 +1099,7 @@ async function ensureSession(
 
 /** 会话被学校判失效时，强制联网重验并按需静默续登（不复用旧首页 DOM，也不把旧缓存当成续登成功）。 */
 async function recoverSession(): Promise<boolean> {
-  const st = await ensureSession({ reuseHome: false })
+  const st = await ensureSession({ reuseHome: false, preferDirectRelogin: true })
   const ok = Boolean(st.recovered)
   log('recoverSession', ok)
   return ok
@@ -2078,8 +2104,8 @@ const nativeAI = registerPlugin<import('../lib/ai').AIService & {
 }>('CampusAI')
 
 export const androidApi = {
-  electiveProfiles: () => eamsElectives.fetchElectiveProfiles(electiveTransport(noticeSessionVersion)),
-  electiveData: (profileId: string) => eamsElectives.fetchElectiveData(electiveTransport(noticeSessionVersion), profileId),
+  electiveProfiles: (opts?: ElectiveFetchOptions) => eamsElectives.fetchElectiveProfiles(electiveTransport(noticeSessionVersion), opts),
+  electiveData: (profileId: string, opts?: ElectiveFetchOptions) => eamsElectives.fetchElectiveData(electiveTransport(noticeSessionVersion), profileId, opts),
   electiveOperate: (profileId: string, lessonId: string, action: ElectiveOperateAction) =>
     eamsElectives.operateElective(electiveTransport(noticeSessionVersion), profileId, lessonId, action),
   openElectivePortal: async (url = eamsElectives.ELECTIVE_PORTAL_URL): Promise<boolean> => {
