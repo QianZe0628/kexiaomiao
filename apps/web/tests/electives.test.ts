@@ -504,6 +504,11 @@ test('elective domain and transport modules contain no persistence or dynamic sc
     const source = readFileSync(new URL(path, import.meta.url), 'utf8')
     assert.doesNotMatch(source, /\b(?:localStorage|sessionStorage|indexedDB|SQLite|eval)\b|\bnew\s+Function\b/)
   }
+  const pageSource = readFileSync(new URL('../src/pages/CourseSelectionPage.tsx', import.meta.url), 'utf8')
+  assert.match(pageSource, /\bconst\s+portalUrlRef\s*=\s*useRef\b/)
+  const openPortalBlock = pageSource.match(/const\s+openPortal\s*=\s*useCallback\([\s\S]*?\}\s*,\s*\[\s*\]\s*\)/)?.[0] ?? ''
+  assert.ok(openPortalBlock.length > 0, 'openPortal useCallback should use empty deps []')
+  assert.match(openPortalBlock, /portalUrlRef\.current/)
 })
 
 test('Android adapter routes cookies only to EAMS, disables redirects and clears local exam keys', async () => {

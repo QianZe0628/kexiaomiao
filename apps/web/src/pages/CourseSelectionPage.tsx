@@ -94,10 +94,22 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
   const [sortMode, setSortMode] = useState<ElectiveSortMode>('online_first')
   const [sortMenuOpen, setSortMenuOpen] = useState(false)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
+  const [flatLimit, setFlatLimit] = useState(60)
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
   const [pending, setPending] = useState<PendingConfirm>(null)
 
   const mountedRef = useRef(true)
   const loadSeqRef = useRef(0)
+  const portalUrlRef = useRef(DEFAULT_PORTAL_URL)
+
+  useEffect(() => {
+    portalUrlRef.current = portalUrl
+  }, [portalUrl])
+
+  useEffect(() => {
+    setFlatLimit(60)
+    setExpandedGroups({})
+  }, [activeProfileId, tab, bucket, query, sortMode, onlyMissing, onlyOnline, hideConflicts, onlyAvailable])
 
   useEffect(() => {
     mountedRef.current = true
@@ -122,20 +134,17 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
     return false
   })
 
-  const openPortal = useCallback(
-    (target?: string) => {
-      haptic('light')
-      const url = target || portalUrl || DEFAULT_PORTAL_URL
-      void data.openElectivePortal(url).then((ok) => {
-        if (!ok) {
-          void data.openInApp(url, '教务选课').then((inAppOk) => {
-            if (!inAppOk) void data.openExternal(url)
-          })
-        }
-      })
-    },
-    [portalUrl]
-  )
+  const openPortal = useCallback((target?: string) => {
+    haptic('light')
+    const url = target || portalUrlRef.current || DEFAULT_PORTAL_URL
+    void data.openElectivePortal(url).then((ok) => {
+      if (!ok) {
+        void data.openInApp(url, '教务选课').then((inAppOk) => {
+          if (!inAppOk) void data.openExternal(url)
+        })
+      }
+    })
+  }, [])
 
   const loadProfileData = useCallback(
     async (profileId: string, seq: number) => {
@@ -145,7 +154,9 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
       try {
         const res = await data.electiveData(profileId)
         if (!mountedRef.current || seq !== loadSeqRef.current) return
-        if (res.portalUrl) setPortalUrl(res.portalUrl)
+        if (res.portalUrl && (res.portalUrl !== DEFAULT_PORTAL_URL || !portalUrlRef.current)) {
+          setPortalUrl(res.portalUrl)
+        }
         setDataStatus(res.status)
         setDataMessage(res.message || '')
         if (res.status === 'ok') {
@@ -206,7 +217,9 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
       try {
         const res = await data.electiveProfiles()
         if (!mountedRef.current || seq !== loadSeqRef.current) return
-        if (res.portalUrl) setPortalUrl(res.portalUrl)
+        if (res.portalUrl && (res.portalUrl !== DEFAULT_PORTAL_URL || !portalUrlRef.current)) {
+          setPortalUrl(res.portalUrl)
+        }
         setProfilesStatus(res.status)
         setProfilesMessage(res.message || '')
         setProfiles(res.profiles)
@@ -219,6 +232,7 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
         }
         const chosen =
           (preferredProfileId && res.profiles.find((p) => p.id === preferredProfileId)) ||
+          res.profiles.find((p) => p.open && /公选|通识/.test(p.name)) ||
           res.profiles.find((p) => p.open) ||
           res.profiles[0]
         setActiveProfileId(chosen.id)
@@ -947,6 +961,8 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                 <div className="cs-groups">
                   {groupedCourses.map((group) => {
                     const collapsed = Boolean(collapsedGroups[group.key])
+                    const limit = expandedGroups[group.key] ? group.courses.length : 60
+                    const visible = group.courses.slice(0, limit)
                     return (
                       <section key={group.key} className="cs-group">
                         <button
@@ -975,7 +991,19 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                         </button>
                         {!collapsed ? (
                           <div className="cs-list">
-                            {group.courses.map((course) => renderCourseCard(course))}
+                            {visible.map((course) => renderCourseCard(course))}
+                            {group.courses.length > limit ? (
+                              <button
+                                type="button"
+                                className="cs-more-btn"
+                                onClick={() => {
+                                  haptic('light')
+                                  setExpandedGroups((prev) => ({ ...prev, [group.key]: true }))
+                                }}
+                              >
+                                展开本类全部（已显示 {limit} / {group.courses.length} 门）
+                              </button>
+                            ) : null}
                           </div>
                         ) : null}
                       </section>
@@ -984,7 +1012,19 @@ export function CourseSelectionPage(props: CourseSelectionPageProps) {
                 </div>
               ) : (
                 <div className="cs-list">
-                  {filteredCourses.map((course) => renderCourseCard(course))}
+                  {filteredCourses.slice(0, flatLimit).map((course) => renderCourseCard(course))}
+                  {filteredCourses.length > flatLimit ? (
+                    <button
+                      type="button"
+                      className="cs-more-btn"
+                      onClick={() => {
+                        haptic('light')
+                        setFlatLimit((n) => n + 80)
+                      }}
+                    >
+                      加载更多（已显示 {flatLimit} / {filteredCourses.length} 门）
+                    </button>
+                  ) : null}
                 </div>
               )}
             </>
