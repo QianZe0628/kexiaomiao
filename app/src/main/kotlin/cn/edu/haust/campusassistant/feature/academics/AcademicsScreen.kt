@@ -40,6 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import cn.edu.haust.campusassistant.feature.electives.ElectiveSessionStore
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
 import cn.edu.haust.campusassistant.core.designsystem.IrisFocusWashCard
@@ -76,10 +78,12 @@ fun AcademicsScreen(
     onRefresh: () -> Unit,
     onBack: (() -> Unit)? = null,
     onOpenElectives: (() -> Unit)? = null,
+    onOpenElectivesForBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
     onLocateRoom: ((String) -> Unit)? = null,
     navigation: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val roundElected by ElectiveSessionStore.roundElectedCourses.collectAsStateWithLifecycle()
     var semester by rememberSaveable(data.username) { mutableStateOf<String?>(null) }
     var activeTab by rememberSaveable { mutableIntStateOf(if (showExams) 2 else 0) }
     val gradesPanelState = rememberGradesPanelState(data.username)
@@ -298,6 +302,8 @@ fun AcademicsScreen(
                     onLogin = onLogin,
                     onRefresh = onRefresh,
                     onOpenElectives = onOpenElectives,
+                    onOpenElectivesForBucket = onOpenElectivesForBucket,
+                    roundElectedCourses = roundElected,
                 )
             }
         }

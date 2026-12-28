@@ -64,6 +64,7 @@ internal fun ChargerPortDetailScreen(
     portWatched: Boolean = false,
     bottomPadding: Dp = 16.dp,
     onTogglePortWatch: (() -> Unit)? = null,
+    onJumpMiniProgram: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
@@ -95,14 +96,12 @@ internal fun ChargerPortDetailScreen(
         "OFFLINE" -> "离线" to iris.grey
         else -> "状态未知" to iris.grey
     }
-    val elapsedInt = connector.elapsedMinutes?.takeIf { it.isFinite() && it >= 0 }?.roundToInt()
-    val remainingInt = connector.remainingMinutes?.takeIf { it.isFinite() && it >= 0 }?.roundToInt()
-        ?: elapsedInt?.let { (ChargerCore.CAP_MINUTES - it).coerceAtLeast(0) }
-    val progressPct = if (statusUpper == "CHARGING") ChargerCore.capProgress(connector.elapsedMinutes) else 0
+    val description = remember(connector) { ChargerCore.describeCharge(connector) }
+    val progressPct = if (statusUpper == "CHARGING") description.percent else 0
     val powerLabel = connector.power?.takeIf { it.isFinite() && it > 0 }?.let { "${it.roundToInt()} W" } ?: "—"
     val startClock = connector.chargingSince?.takeIf(String::isNotBlank)?.replace('T', ' ')?.take(16)
     val isPinned = activeLive?.stationId == device.stationId && activeLive?.connectorId == cid
-    val jumpAppId = device.jump?.appId?.takeIf(String::isNotBlank)
+    val jumpAppId = device.jump?.appId?.takeIf(String::isNotBlank) ?: row.jump?.appId?.takeIf(String::isNotBlank)
 
     Box(Modifier.fillMaxSize().background(iris.ground)) {
         LiquidDetailScaffold(
@@ -168,9 +167,11 @@ internal fun ChargerPortDetailScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = if (startClock != null) "开始时间：$startClock" else "12 小时满额断电保护基准",
+                                        text = if (statusUpper == "CHARGING") description.sub
+                                        else if (startClock != null) "开始时间：$startClock"
+                                        else "12 小时满额断电保护基准",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                        color = iris.grey,
+                                        color = if (description.overtime && statusUpper == "CHARGING") busy else iris.grey,
                                     )
                                     Text(
                                         text = "上限 12 小时",
@@ -186,18 +187,18 @@ internal fun ChargerPortDetailScreen(
                             ) {
                                 PortKpiBox(
                                     label = "已充时长",
-                                    value = elapsedInt?.let(ChargerCore::durationText) ?: "—",
+                                    value = if (statusUpper == "CHARGING") description.elapsed else "—",
                                     accent = if (statusUpper == "CHARGING") busy else iris.ink,
                                     modifier = Modifier.weight(1f),
                                 )
                                 PortKpiBox(
                                     label = "剩余估算",
-                                    value = if (statusUpper == "CHARGING") {
-                                        remainingInt?.let(ChargerCore::durationText) ?: "—"
-                                    } else {
-                                        "—"
+                                    value = when {
+                                        statusUpper != "CHARGING" -> "—"
+                                        description.overtime -> "已超12h"
+                                        else -> description.remaining.ifBlank { "—" }
                                     },
-                                    accent = iris.ink,
+                                    accent = if (description.overtime && statusUpper == "CHARGING") busy else iris.ink,
                                     modifier = Modifier.weight(1f),
                                 )
                                 PortKpiBox(
@@ -330,7 +331,10 @@ internal fun ChargerPortDetailScreen(
                         LiquidButton(
                             text = "去扫码充电",
                             leadingIcon = Icons.Outlined.QrCodeScanner,
-                            onClick = { openChargerMiniProgram(context, jumpAppId) },
+                            onClick = {
+                                onJumpMiniProgram?.invoke()
+                                openChargerMiniProgram(context, jumpAppId)
+                            },
                             primary = true,
                             height = 46.dp,
                             modifier = Modifier.fillMaxWidth(),

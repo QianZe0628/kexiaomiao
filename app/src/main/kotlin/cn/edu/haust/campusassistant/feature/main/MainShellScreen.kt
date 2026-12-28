@@ -83,6 +83,7 @@ import cn.edu.haust.campusassistant.data.termMonday
 import androidx.compose.ui.platform.LocalContext
 import cn.edu.haust.campusassistant.core.shortcuts.AlipayShortcuts
 import cn.edu.haust.campusassistant.feature.academics.AcademicsScreen
+import cn.edu.haust.campusassistant.feature.academics.PublicElectiveBucketId
 import cn.edu.haust.campusassistant.feature.assistant.LocalAssistantScreen
 import cn.edu.haust.campusassistant.feature.auth.LocalManualSchoolLogin
 import cn.edu.haust.campusassistant.feature.auth.LoginSheet
@@ -93,6 +94,7 @@ import cn.edu.haust.campusassistant.feature.classrooms.ClassroomsScreen
 import cn.edu.haust.campusassistant.feature.diagnostics.Phase0DiagnosticsScreen
 import cn.edu.haust.campusassistant.feature.electricity.ElectricityScreen
 import cn.edu.haust.campusassistant.feature.electives.CourseSelectionScreen
+import cn.edu.haust.campusassistant.feature.evaluation.EvaluationRouteScreen
 import cn.edu.haust.campusassistant.feature.fitness.FitnessScreen
 import cn.edu.haust.campusassistant.feature.food.FoodPickerScreen
 import cn.edu.haust.campusassistant.feature.home.HomeScreen
@@ -180,6 +182,8 @@ fun MainShellScreen(
     var showMentors by rememberSaveable { mutableStateOf(false) }
     var showAssistant by rememberSaveable { mutableStateOf(false) }
     var showElectives by rememberSaveable { mutableStateOf(false) }
+    var showEvaluation by rememberSaveable { mutableStateOf(false) }
+    var electiveInitialBucket by rememberSaveable { mutableStateOf<String?>(null) }
     var showGuide by rememberSaveable { mutableStateOf(false) }
     var showAutoNewYearSplash by rememberSaveable { mutableStateOf(false) }
     val appContext = LocalContext.current
@@ -231,6 +235,11 @@ fun MainShellScreen(
             viewModel.consumeRoute()
             return@LaunchedEffect
         }
+        if (key == "evaluation" || key == "evaluate") {
+            showEvaluation = true
+            viewModel.consumeRoute()
+            return@LaunchedEffect
+        }
         val tab = when (key) {
             "chaoxing", "dashboard", "study" -> AppTab.STUDY
             "resources" -> AppTab.RESOURCES
@@ -268,7 +277,7 @@ fun MainShellScreen(
     var drawingReveal by remember(showOnboarding) { mutableStateOf(false) }
     val anySubpageOpen = showMap || showClassrooms || showNotices || showElectricity ||
         showSchedule || showAcademics || showFitness || showFood || showParcels || showMentors ||
-        showAssistant || showElectives || showGuide || showDiagnostics
+        showAssistant || showElectives || showEvaluation || showGuide || showDiagnostics
     val homeTabActive = pager.currentPage == AppTab.HOME.ordinal
     val shellScale by animateFloatAsState(
         targetValue = when {
@@ -457,7 +466,14 @@ fun MainShellScreen(
                             showExams = false
                             showAcademics = true
                         },
-                        onOpenElectives = { showElectives = true },
+                        onOpenElectives = {
+                            electiveInitialBucket = null
+                            showElectives = true
+                        },
+                        onOpenElectivesForBucket = { bucket ->
+                            electiveInitialBucket = bucket?.name
+                            showElectives = true
+                        },
                         onOpenAssistant = { showAssistant = true },
                     )
                     AppTab.CHARGERS -> ChargersScreen(
@@ -671,7 +687,14 @@ fun MainShellScreen(
                     onLogin = viewModel::openLogin,
                     onRefresh = viewModel::refresh,
                     onBack = { showAcademics = false },
-                    onOpenElectives = { showElectives = true },
+                    onOpenElectives = {
+                        electiveInitialBucket = null
+                        showElectives = true
+                    },
+                    onOpenElectivesForBucket = { bucket ->
+                        electiveInitialBucket = bucket?.name
+                        showElectives = true
+                    },
                     onLocateRoom = { room ->
                         mapCampusHint = if (room.contains("西苑") || room.contains("南院") || room.contains("北院")) "西苑" else "开元"
                         mapBuildingHint = room
@@ -729,8 +752,30 @@ fun MainShellScreen(
                 CourseSelectionScreen(
                     data = data,
                     bottomPadding = 24.dp,
+                    initialBucket = electiveInitialBucket?.let { name ->
+                        runCatching { PublicElectiveBucketId.valueOf(name) }.getOrNull()
+                    },
                     onLogin = viewModel::openLogin,
+                    onOpenEvaluation = {
+                        showElectives = false
+                        showEvaluation = true
+                    },
+                    onRefreshGrades = viewModel::refresh,
                     onBack = { showElectives = false },
+                )
+            }
+        }
+        FluidSubpageOverlay(visible = showEvaluation, onDismiss = { showEvaluation = false }) {
+            AmbientGlassBackground {
+                EvaluationRouteScreen(
+                    loggedIn = signedIn,
+                    bottomPadding = 24.dp,
+                    onBack = { showEvaluation = false },
+                    onLogin = viewModel::openLogin,
+                    onOpenElectives = {
+                        showEvaluation = false
+                        showElectives = true
+                    },
                 )
             }
         }

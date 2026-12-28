@@ -40,10 +40,14 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import cn.edu.haust.campusassistant.feature.electives.ElectiveOfficialWebDialog
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,7 +95,28 @@ data class EvaluationRulesUi(
     val minGap: Double = 0.2,
     val highThreshold: Double = 90.0,
     val maxHighRatio: Double = 0.4,
-)
+    val inclusiveHighThreshold: Boolean = false,
+) {
+    fun toCore(): EvaluationRules = EvaluationRules(
+        minScore = minScore,
+        maxScore = maxScore,
+        minGap = minGap,
+        highThreshold = highThreshold,
+        maxHighRatio = maxHighRatio,
+        inclusiveHighThreshold = inclusiveHighThreshold,
+    )
+
+    companion object {
+        fun fromCore(rules: EvaluationRules): EvaluationRulesUi = EvaluationRulesUi(
+            minScore = rules.minScore,
+            maxScore = rules.maxScore,
+            minGap = rules.minGap,
+            highThreshold = rules.highThreshold,
+            maxHighRatio = rules.maxHighRatio,
+            inclusiveHighThreshold = rules.inclusiveHighThreshold,
+        )
+    }
+}
 
 data class EvaluationRowUi(
     val index: Int,
@@ -104,7 +129,41 @@ data class EvaluationRowUi(
     val initialScore: String = "",
     val initialComment: String = "",
     val maxCommentLength: Int = 200,
-)
+    val teacherId: String = "",
+    val lessonId: String = "",
+) {
+    fun toCore(): EvaluationRow = EvaluationRow(
+        index = index,
+        courseNo = courseNo,
+        courseName = courseName,
+        category = category,
+        teacherName = teacherName,
+        scoreField = scoreField,
+        contentField = contentField,
+        teacherId = teacherId,
+        lessonId = lessonId,
+        initialScore = initialScore,
+        initialComment = initialComment,
+        maxCommentLength = maxCommentLength,
+    )
+
+    companion object {
+        fun fromCore(row: EvaluationRow): EvaluationRowUi = EvaluationRowUi(
+            index = row.index,
+            scoreField = row.scoreField,
+            contentField = row.contentField,
+            courseName = row.courseName,
+            teacherName = row.teacherName,
+            category = row.category,
+            courseNo = row.courseNo,
+            initialScore = row.initialScore,
+            initialComment = row.initialComment,
+            maxCommentLength = row.maxCommentLength,
+            teacherId = row.teacherId,
+            lessonId = row.lessonId,
+        )
+    }
+}
 
 data class EvaluationBannerUi(
     val isError: Boolean,
@@ -149,19 +208,7 @@ data class EvaluationUiState(
     val banner: EvaluationBannerUi? = null,
 )
 
-private val DEFAULT_COMMENTS = listOf(
-    "老师备课认真，讲解清晰，收获很大。",
-    "课堂氛围好，重点突出，板书与课件很用心。",
-    "教学节奏适中，答疑耐心及时，感谢老师。",
-    "案例丰富实用，有助于理解课程核心内容。",
-)
-
-private fun parseEvalScore(raw: String): Double? {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return null
-    val value = trimmed.toDoubleOrNull() ?: return null
-    return value.takeIf { it.isFinite() }
-}
+private fun parseEvalScore(raw: String): Double? = EvaluationEngine.parseScoreInput(raw)
 
 private fun formatEvalScore(value: Double): String {
     val rounded = round(value * 100.0) / 100.0
@@ -172,75 +219,37 @@ private fun formatEvalScore(value: Double): String {
     }
 }
 
+private fun isHighScore(score: Double, rules: EvaluationRulesUi): Boolean =
+    if (rules.inclusiveHighThreshold) score >= rules.highThreshold else score > rules.highThreshold
+
 fun validateEvaluationUiDraft(
     rows: List<EvaluationRowUi>,
     scores: Map<String, String>,
     rules: EvaluationRulesUi = EvaluationRulesUi(),
 ): EvaluationValidationUi {
-    val missing = linkedSetOf<String>()
-    val outOfRange = linkedSetOf<String>()
-    val gapConflict = linkedSetOf<String>()
-    val parsed = mutableListOf<Pair<EvaluationRowUi, Double>>()
-
-    for (row in rows) {
-        val raw = scores[row.scoreField].orEmpty()
-        val num = parseEvalScore(raw)
-        if (num == null) {
-            missing += row.scoreField
-            continue
-        }
-        if (num < rules.minScore || num > rules.maxScore) {
-            outOfRange += row.scoreField
-        }
-        parsed += row to num
-    }
-
-    var highCount = 0
-    for ((_, score) in parsed) {
-        if (score >= rules.highThreshold) highCount++
-    }
-
-    var conflictPairs = 0
-    for (i in parsed.indices) {
-        for (j in i + 1 until parsed.size) {
-            if (abs(parsed[i].second - parsed[j].second) + 1e-9 < rules.minGap) {
-                conflictPairs++
-                gapConflict += parsed[i].first.scoreField
-                gapConflict += parsed[j].first.scoreField
-            }
-        }
-    }
-
-    val total = rows.size
-    val maxHigh = floor(total * rules.maxHighRatio + 1e-9).toInt()
-    val overHigh = highCount > maxHigh
-    val highRatio = if (total > 0) highCount.toDouble() / total else 0.0
-
-    val issues = buildList {
-        if (missing.isNotEmpty()) add("还有 ${missing.size} 位教师未填写分数")
-        if (outOfRange.isNotEmpty()) add("有 ${outOfRange.size} 项分数超出 ${formatEvalScore(rules.minScore)}–${formatEvalScore(rules.maxScore)} 区间")
-        if (conflictPairs > 0) add("有 $conflictPairs 组教师分差小于 ${rules.minGap}")
-        if (overHigh) add("${formatEvalScore(rules.highThreshold)} 分及以上最多 $maxHigh 人，当前已填 $highCount 人")
-    }
-
-    val rangeLabel = if (parsed.isEmpty()) {
+    val coreRows = rows.map(EvaluationRowUi::toCore)
+    val result = EvaluationEngine.validateEvaluationDraft(
+        rows = coreRows,
+        scores = scores,
+        rules = rules.toCore(),
+    )
+    val parsedScores = rows.mapNotNull { parseEvalScore(scores[it.scoreField].orEmpty()) }.sorted()
+    val rangeLabel = if (parsedScores.isEmpty()) {
         "—"
     } else {
-        val sorted = parsed.map { it.second }.sorted()
-        "${formatEvalScore(sorted.first())} ~ ${formatEvalScore(sorted.last())}"
+        "${formatEvalScore(parsedScores.first())} ~ ${formatEvalScore(parsedScores.last())}"
     }
-
     return EvaluationValidationUi(
-        totalCount = total,
-        filledCount = parsed.size,
-        highCount = highCount,
-        maxHighCount = maxHigh,
-        highRatio = highRatio,
-        overHighQuota = overHigh,
-        missingFields = missing,
-        outOfRangeFields = outOfRange,
-        gapConflictFields = gapConflict,
-        issues = issues,
+        totalCount = result.totalCount,
+        filledCount = result.filledCount,
+        highCount = result.highCount,
+        maxHighCount = result.maxHighCount,
+        highRatio = result.highRatio,
+        overHighQuota = result.overHighQuota,
+        missingFields = result.missingFields.toSet(),
+        outOfRangeFields = result.outOfRangeFields.toSet(),
+        gapConflictFields = result.gapConflictFields,
+        issues = result.issues,
         scoreRangeLabel = rangeLabel,
     )
 }
@@ -250,45 +259,139 @@ fun generateEvaluationPresetScores(
     preset: EvaluationPresetUi,
     rules: EvaluationRulesUi = EvaluationRulesUi(),
 ): Map<String, String> {
-    if (rows.isEmpty()) return emptyMap()
-    val maxHigh = floor(rows.size * rules.maxHighRatio + 1e-9).toInt()
-    val step = rules.minGap.coerceAtLeast(0.2)
-    val result = linkedMapOf<String, String>()
-    when (preset) {
-        EvaluationPresetUi.HIGH_GRADIENT -> {
-            rows.forEachIndexed { idx, row ->
-                val raw = if (idx < maxHigh) {
-                    (rules.highThreshold + 6.5 - idx * (step.coerceAtLeast(0.5)))
-                        .coerceIn(rules.highThreshold, rules.maxScore)
-                } else {
-                    (rules.highThreshold - 0.5 - (idx - maxHigh) * (step.coerceAtLeast(0.3)))
-                        .coerceIn(rules.minScore, (rules.highThreshold - 0.2).coerceAtLeast(rules.minScore))
-                }
-                result[row.scoreField] = formatEvalScore(raw)
-            }
-        }
-        EvaluationPresetUi.BALANCED_GRADIENT -> {
-            rows.forEachIndexed { idx, row ->
-                val raw = (89.5 - idx * (step.coerceAtLeast(0.4)))
-                    .coerceIn(rules.minScore, (rules.highThreshold - 0.2).coerceAtLeast(rules.minScore))
-                result[row.scoreField] = formatEvalScore(raw)
-            }
-        }
-        EvaluationPresetUi.GENTLE_GRADIENT -> {
-            rows.forEachIndexed { idx, row ->
-                val raw = (86.0 - idx * (step.coerceAtLeast(0.5)))
-                    .coerceIn(rules.minScore, (rules.highThreshold - 0.2).coerceAtLeast(rules.minScore))
-                result[row.scoreField] = formatEvalScore(raw)
-            }
-        }
+    val corePreset = when (preset) {
+        EvaluationPresetUi.HIGH_GRADIENT -> EvaluationPreset.HIGH_GRADIENT
+        EvaluationPresetUi.BALANCED_GRADIENT -> EvaluationPreset.BALANCED_GRADIENT
+        EvaluationPresetUi.GENTLE_GRADIENT -> EvaluationPreset.GENTLE_GRADIENT
     }
-    return result
+    return EvaluationEngine.generateCompliantScores(
+        rows = rows.map(EvaluationRowUi::toCore),
+        preset = corePreset,
+        rules = rules.toCore(),
+    )
 }
 
 fun generateDefaultEvaluationComments(rows: List<EvaluationRowUi>): Map<String, String> =
-    rows.mapIndexed { idx, row ->
-        row.contentField to DEFAULT_COMMENTS[idx % DEFAULT_COMMENTS.size]
-    }.toMap()
+    EvaluationEngine.generateDefaultComments(rows.map(EvaluationRowUi::toCore))
+
+@Composable
+fun EvaluationRouteScreen(
+    loggedIn: Boolean,
+    bottomPadding: Dp = 24.dp,
+    onBack: () -> Unit,
+    onLogin: () -> Unit,
+    onOpenElectives: (() -> Unit)? = null,
+) {
+    // 严格仅保存在内存；禁止写入 SharedPreferences / DataStore / Room / 文件
+    val scope = rememberCoroutineScope()
+    var activeForm by remember { mutableStateOf<EvaluationFormResult?>(null) }
+    var uiState by remember { mutableStateOf(EvaluationUiState(loggedIn = loggedIn)) }
+    var officialPortalUrl by remember { mutableStateOf<String?>(null) }
+
+    fun loadForm() {
+        if (!loggedIn) {
+            activeForm = null
+            uiState = EvaluationUiState(status = EvaluationUiStatus.IDLE, loggedIn = false)
+            return
+        }
+        uiState = uiState.copy(status = EvaluationUiStatus.LOADING, loggedIn = true, loading = true, banner = null)
+        scope.launch {
+            val res = EamsEvaluationClient.fetchEvaluationForm()
+            activeForm = res.takeIf { it.status == EvaluationStatus.OK }
+            uiState = EvaluationUiState(
+                status = when (res.status) {
+                    EvaluationStatus.OK -> EvaluationUiStatus.OK
+                    EvaluationStatus.DONE -> EvaluationUiStatus.DONE
+                    EvaluationStatus.NOT_OPEN -> EvaluationUiStatus.NOT_OPEN
+                    EvaluationStatus.AUTH_REQUIRED -> EvaluationUiStatus.AUTH_REQUIRED
+                    EvaluationStatus.UNSUPPORTED -> EvaluationUiStatus.UNSUPPORTED
+                    else -> EvaluationUiStatus.ERROR
+                },
+                term = res.term.orEmpty(),
+                message = res.message,
+                loggedIn = loggedIn,
+                loading = false,
+                rules = EvaluationRulesUi.fromCore(res.rules),
+                rows = res.rows.map(EvaluationRowUi::fromCore),
+            )
+        }
+    }
+
+    LaunchedEffect(loggedIn) {
+        loadForm()
+    }
+
+    EvaluationScreen(
+        state = uiState,
+        bottomPadding = bottomPadding,
+        onBack = onBack,
+        onRefresh = ::loadForm,
+        onLogin = onLogin,
+        onOpenPortal = { officialPortalUrl = activeForm?.portalUrl ?: EVALUATION_LIST_URL },
+        onOpenElectives = onOpenElectives,
+        onSubmit = { entries ->
+            val form = activeForm ?: return@EvaluationScreen
+            if (uiState.submitting) return@EvaluationScreen
+            uiState = uiState.copy(submitting = true, banner = null)
+            scope.launch {
+                val res = EamsEvaluationClient.submitEvaluationForm(
+                    EvaluationSubmitPayload(
+                        token = form.token,
+                        actionPath = form.actionPath,
+                        entries = entries.map {
+                            EvaluationSubmitEntry(it.scoreField, it.contentField, it.score, it.comment)
+                        },
+                        hiddenFields = form.hiddenFields,
+                        rules = form.rules,
+                    ),
+                )
+                if (res.ok) {
+                    activeForm = null
+                    uiState = uiState.copy(
+                        status = EvaluationUiStatus.DONE,
+                        message = res.message,
+                        submitting = false,
+                        banner = null,
+                    )
+                } else {
+                    val banner = when (res.status) {
+                        EvaluationStatus.AUTH_REQUIRED -> EvaluationBannerUi(
+                            isError = true,
+                            text = res.message,
+                            actionLabel = "重新登录",
+                            onAction = onLogin,
+                        )
+                        EvaluationStatus.RATE_LIMITED -> EvaluationBannerUi(
+                            isError = false,
+                            text = res.message,
+                        )
+                        EvaluationStatus.REJECTED -> EvaluationBannerUi(
+                            isError = true,
+                            text = res.message,
+                            actionLabel = "打开官方原页",
+                            onAction = { officialPortalUrl = res.portalUrl },
+                        )
+                        else -> EvaluationBannerUi(
+                            isError = false,
+                            text = res.message.ifBlank { "未能确认提交结果，请先刷新核对是否已完成评教。" },
+                            actionLabel = "刷新状态",
+                            onAction = ::loadForm,
+                        )
+                    }
+                    uiState = uiState.copy(submitting = false, banner = banner)
+                }
+            }
+        },
+    )
+
+    officialPortalUrl?.let { url ->
+        ElectiveOfficialWebDialog(
+            url = url,
+            title = "终结性评教官方原页",
+            onDismiss = { officialPortalUrl = null },
+        )
+    }
+}
 
 private fun clampEvaluationStep(raw: String, delta: Double, rules: EvaluationRulesUi): String {
     val current = parseEvalScore(raw) ?: 88.0
@@ -667,8 +770,9 @@ fun EvaluationContent(
                                         fontWeight = FontWeight.Bold,
                                         color = iris.ink,
                                     )
+                                    val highPhrase = if (state.rules.inclusiveHighThreshold) "及以上" else "以上（不含${formatEvalScore(state.rules.highThreshold)}）"
                                     Text(
-                                        text = "打分区间 ${formatEvalScore(state.rules.minScore)}–${formatEvalScore(state.rules.maxScore)} 分 · 任意两人分差 ≥ ${state.rules.minGap} · ${formatEvalScore(state.rules.highThreshold)} 分以上占比 ≤ ${Math.round(state.rules.maxHighRatio * 100)}%（最多 ${validation.maxHighCount} 人）",
+                                        text = "打分区间 ${formatEvalScore(state.rules.minScore)}–${formatEvalScore(state.rules.maxScore)} 分 · 任意两人分差 ≥ ${state.rules.minGap} · ${formatEvalScore(state.rules.highThreshold)} 分${highPhrase}占比 ≤ ${Math.round(state.rules.maxHighRatio * 100)}%（最多 ${validation.maxHighCount} 人）",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
                                         color = iris.slate,
                                     )
@@ -767,7 +871,7 @@ fun EvaluationContent(
                 items(state.rows, key = { it.scoreField }) { row ->
                     val rawScore = scores[row.scoreField].orEmpty()
                     val numScore = parseEvalScore(rawScore)
-                    val isHigh = numScore != null && numScore >= state.rules.highThreshold
+                    val isHigh = numScore != null && isHighScore(numScore, state.rules)
                     val isConflict = row.scoreField in validation.gapConflictFields
                     val isOutOfRange = row.scoreField in validation.outOfRangeFields
                     val isMissing = row.scoreField in validation.missingFields

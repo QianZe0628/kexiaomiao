@@ -22,15 +22,20 @@ import cn.edu.haust.campusassistant.data.CampusSnapshot
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveCalculator
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveCard
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveCardMode
+import cn.edu.haust.campusassistant.feature.academics.PublicElectiveEngine
+import cn.edu.haust.campusassistant.feature.academics.PublicElectiveSource
+import cn.edu.haust.campusassistant.feature.academics.RoundElectedCourseRef
 import cn.edu.haust.campusassistant.feature.electives.ElectiveTimetableCellUi
 import cn.edu.haust.campusassistant.feature.electives.ElectiveTimetableCourseUi
 import cn.edu.haust.campusassistant.feature.electives.ElectiveTimetableGridUi
 import cn.edu.haust.campusassistant.feature.electives.ElectiveTimetableSection
 import cn.edu.haust.campusassistant.feature.electives.buildElectiveTimetableUnits
 import cn.edu.haust.campusassistant.feature.evaluation.EvaluationRowUi
+import cn.edu.haust.campusassistant.feature.evaluation.EvaluationRulesUi
 import cn.edu.haust.campusassistant.feature.evaluation.EvaluationScreen
 import cn.edu.haust.campusassistant.feature.evaluation.EvaluationUiState
 import cn.edu.haust.campusassistant.feature.evaluation.EvaluationUiStatus
+import cn.edu.haust.campusassistant.feature.evaluation.validateEvaluationUiDraft
 import cn.edu.haust.campusassistant.feature.resources.ResourcesContent
 import cn.edu.haust.campusassistant.feature.resources.ResourcesHubTab
 import cn.edu.haust.campusassistant.feature.resources.ResourcesUiState
@@ -285,5 +290,61 @@ class ElectivesAndEvaluationVisualParityTest {
         composeRule.onNodeWithText("公选课毕业学分进度").assertIsDisplayed()
         composeRule.onNodeWithText("去选课中心补齐缺口").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/public_elective_expanded_light.png")
+    }
+
+    @Test
+    fun publicElectiveCardWithElectedCourses_showsElectedAndZeroGap() {
+        val snap = sampleGradesSnapshot()
+        val elected = listOf(
+            RoundElectedCourseRef("0511039", "看电影学经济", "人文社科类", 2.0, "2026-2027 2", "101", "p1", PublicElectiveSource.ELECTED),
+            RoundElectedCourseRef("0611030", "大学生职业发展与就业指导", "就业指导类", 2.0, "2026-2027 2", "102", "p1", PublicElectiveSource.ELECTED),
+            RoundElectedCourseRef("1511001", "大学生心理健康教育", "心理健康类", 2.0, "2026-2027 2", "103", "p1", PublicElectiveSource.ELECTED),
+        )
+        val audit = PublicElectiveEngine.compute(
+            grades = snap.grades.items,
+            enrolledCourses = snap.courses.items,
+            currentTerm = "2026-2027 1",
+            roundElectedCourses = elected,
+        )
+        org.junit.Assert.assertTrue(audit.missingBuckets.isEmpty())
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = true) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .background(IrisKeepsake.palette.ground)
+                        .padding(16.dp),
+                ) {
+                    PublicElectiveCard(
+                        audit = audit,
+                        mode = PublicElectiveCardMode.EXPANDED,
+                        onOpenElectivesForBucket = {},
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("在修/已选可齐").assertIsDisplayed()
+        composeRule.onNodeWithText("已选 · 看电影学经济 (2分)").assertIsDisplayed()
+        composeRule.onNodeWithText("已选 · 大学生职业发展与就业指导 (2分)").assertIsDisplayed()
+        composeRule.onNodeWithText("已选 · 大学生心理健康教育 (2分)").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/public_elective_elected_dark.png")
+    }
+
+    @Test
+    fun evaluationRules_respectInclusiveVsExclusiveThreshold() {
+        val rows = listOf(
+            EvaluationRowUi(1, "s1", "c1", "课程1", "师1"),
+            EvaluationRowUi(2, "s2", "c2", "课程2", "师2"),
+            EvaluationRowUi(3, "s3", "c3", "课程3", "师3"),
+            EvaluationRowUi(4, "s4", "c4", "课程4", "师4"),
+            EvaluationRowUi(5, "s5", "c5", "课程5", "师5"),
+        )
+        val scores = mapOf("s1" to "95", "s2" to "94", "s3" to "90", "s4" to "86", "s5" to "84")
+        val exclusive = validateEvaluationUiDraft(rows, scores, EvaluationRulesUi(inclusiveHighThreshold = false))
+        val inclusive = validateEvaluationUiDraft(rows, scores, EvaluationRulesUi(inclusiveHighThreshold = true))
+        org.junit.Assert.assertEquals(2, exclusive.highCount)
+        org.junit.Assert.assertTrue(exclusive.valid)
+        org.junit.Assert.assertEquals(3, inclusive.highCount)
+        org.junit.Assert.assertFalse(inclusive.valid)
     }
 }

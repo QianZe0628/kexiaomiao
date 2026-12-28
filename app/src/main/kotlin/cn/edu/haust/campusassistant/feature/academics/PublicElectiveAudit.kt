@@ -233,10 +233,77 @@ enum class PublicElectiveCardMode {
     INTERACTIVE,
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private fun inProgressWord(courses: List<RoundElectedCourseRef>): String {
+    val hasEnrolled = courses.any { it.source == PublicElectiveSource.ENROLLED }
+    val hasElected = courses.any { it.source == PublicElectiveSource.ELECTED }
+    return when {
+        hasElected && hasEnrolled -> "在修/已选"
+        hasElected -> "已选"
+        else -> "在修"
+    }
+}
+
+private fun PublicElectiveAudit.toResult(): PublicElectiveAuditResult {
+    val mappedBuckets = buckets.map { b ->
+        PublicElectiveBucketResult(
+            id = b.bucket,
+            earnedCredits = b.earnedCredits,
+            inProgressCredits = b.inProgressCredits,
+            projectedCredits = b.projectedCredits,
+            remainingCredits = b.remainingCredits,
+            remainingEarnedOnly = (b.bucket.requiredCredits - b.earnedCredits).coerceAtLeast(0.0),
+            status = b.status,
+            passedCourses = b.passedCourses.map { ref ->
+                RoundElectedCourseRef(ref.code, ref.name, ref.category, ref.credits, ref.term, source = PublicElectiveSource.PASSED)
+            },
+            enrolledCourses = b.enrolledCourses.map { ref ->
+                RoundElectedCourseRef(ref.code, ref.name, ref.category, ref.credits, ref.term, source = PublicElectiveSource.ENROLLED)
+            },
+        )
+    }
+    return PublicElectiveAuditResult(
+        requiredTotal = requiredTotal,
+        earnedCappedTotal = earnedCappedTotal,
+        projectedCappedTotal = projectedCappedTotal,
+        earnedRawTotal = mappedBuckets.sumOf { it.earnedCredits },
+        inProgressRawTotal = mappedBuckets.sumOf { it.inProgressCredits },
+        remainingTotal = remainingTotal,
+        buckets = mappedBuckets,
+        hasGradeHistory = hasGradeHistory,
+    )
+}
+
 @Composable
 fun PublicElectiveCard(
     audit: PublicElectiveAudit,
+    modifier: Modifier = Modifier,
+    mode: PublicElectiveCardMode = PublicElectiveCardMode.COMPACT,
+    defaultExpanded: Boolean = true,
+    title: String? = null,
+    activeBucket: PublicElectiveBucketId? = null,
+    onSelectBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
+    onOpenElectives: (() -> Unit)? = null,
+    onOpenElectivesForBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
+    onSyncGrades: (() -> Unit)? = null,
+    syncingGrades: Boolean = false,
+) = PublicElectiveCard(
+    audit = audit.toResult(),
+    modifier = modifier,
+    mode = mode,
+    defaultExpanded = defaultExpanded,
+    title = title,
+    activeBucket = activeBucket,
+    onSelectBucket = onSelectBucket,
+    onOpenElectives = onOpenElectives,
+    onOpenElectivesForBucket = onOpenElectivesForBucket,
+    onSyncGrades = onSyncGrades,
+    syncingGrades = syncingGrades,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PublicElectiveCard(
+    audit: PublicElectiveAuditResult,
     modifier: Modifier = Modifier,
     mode: PublicElectiveCardMode = PublicElectiveCardMode.COMPACT,
     defaultExpanded: Boolean = true,
@@ -261,11 +328,12 @@ fun PublicElectiveCard(
     val inProgCapped = (audit.projectedCappedTotal - audit.earnedCappedTotal).coerceAtLeast(0.0)
     val inProgRatio = (inProgCapped / requiredTotal).toFloat().coerceIn(0f, (1f - earnedRatio).coerceAtLeast(0f))
 
-    val earnedRaw = audit.buckets.sumOf { it.earnedCredits }
-    val inProgRaw = audit.buckets.sumOf { it.inProgressCredits }
-    val doneBuckets = audit.buckets.filter { it.status == BucketProgressStatus.DONE }
-    val inProgBuckets = audit.buckets.filter { it.status == BucketProgressStatus.IN_PROGRESS }
-    val missingBuckets = audit.buckets.filter { it.status == BucketProgressStatus.MISSING }
+    val earnedRaw = audit.earnedRawTotal
+    val inProgRaw = audit.inProgressRawTotal
+    val doneBuckets = audit.doneBuckets
+    val inProgBuckets = audit.inProgressBuckets
+    val missingBuckets = audit.missingBuckets
+    val globalInProgWord = inProgressWord(audit.buckets.flatMap { it.enrolledCourses })
 
     val totalStatusColor = when {
         missingBuckets.isNotEmpty() -> missingColor
@@ -274,7 +342,7 @@ fun PublicElectiveCard(
     }
     val totalStatusText = when {
         missingBuckets.isNotEmpty() -> "缺 ${missingBuckets.size} 类"
-        inProgBuckets.isNotEmpty() -> "在修可齐"
+        inProgBuckets.isNotEmpty() -> "${globalInProgWord}可齐"
         else -> "已全部达标"
     }
 
@@ -286,20 +354,20 @@ fun PublicElectiveCard(
     }
     val hasOpenAction = onOpenElectivesForBucket != null || onOpenElectives != null
 
-    fun bucketAccent(b: PublicElectiveBucketProgress): Color = when {
+    fun bucketAccent(b: PublicElectiveBucketResult): Color = when {
         b.status == BucketProgressStatus.DONE -> doneColor
         b.status == BucketProgressStatus.IN_PROGRESS -> iris.iris
         b.earnedCredits > 0.0 || b.inProgressCredits > 0.0 -> partialColor
         else -> missingColor
     }
 
-    fun bucketCompactValue(b: PublicElectiveBucketProgress): String {
+    fun bucketCompactValue(b: PublicElectiveBucketResult): String {
         val e = fmtCredit(b.earnedCredits)
         val ip = fmtCredit(b.inProgressCredits)
-        val req = fmtCredit(b.bucket.requiredCredits)
+        val req = fmtCredit(b.requiredCredits)
         return when {
             b.status == BucketProgressStatus.DONE -> "$e/$req ✓"
-            b.status == BucketProgressStatus.IN_PROGRESS -> "$e+$ip/$req 在修"
+            b.status == BucketProgressStatus.IN_PROGRESS -> "$e+$ip/$req ${inProgressWord(b.enrolledCourses)}"
             b.earnedCredits > 0.0 && b.inProgressCredits > 0.0 -> "$e+$ip/$req 差${fmtCredit(b.remainingCredits)}"
             b.earnedCredits > 0.0 -> "$e/$req 差${fmtCredit(b.remainingCredits)}"
             b.inProgressCredits > 0.0 -> "0+$ip/$req 差${fmtCredit(b.remainingCredits)}"
@@ -307,15 +375,15 @@ fun PublicElectiveCard(
         }
     }
 
-    fun bucketPillText(b: PublicElectiveBucketProgress): String {
-        val req = fmtCredit(b.bucket.requiredCredits)
+    fun bucketPillText(b: PublicElectiveBucketResult): String {
+        val req = fmtCredit(b.requiredCredits)
         return when {
-            b.status == BucketProgressStatus.DONE -> "${b.bucket.shortLabel} ${fmtCredit(b.earnedCredits)}/$req ✓"
+            b.status == BucketProgressStatus.DONE -> "${b.shortLabel} ${fmtCredit(b.earnedCredits)}/$req ✓"
             b.status == BucketProgressStatus.IN_PROGRESS ->
-                "${b.bucket.shortLabel} ${fmtCredit(b.earnedCredits)}+${fmtCredit(b.inProgressCredits)}/$req"
+                "${b.shortLabel} ${fmtCredit(b.earnedCredits)}+${fmtCredit(b.inProgressCredits)}/$req"
             b.earnedCredits > 0.0 || b.inProgressCredits > 0.0 ->
-                "${b.bucket.shortLabel} ${fmtCredit(b.projectedCredits)}/$req"
-            else -> "${b.bucket.shortLabel} 缺${fmtCredit(b.remainingCredits)}"
+                "${b.shortLabel} ${fmtCredit(b.projectedCredits)}/$req"
+            else -> "${b.shortLabel} 缺${fmtCredit(b.remainingCredits)}"
         }
     }
 
@@ -340,7 +408,7 @@ fun PublicElectiveCard(
                         Text(
                             text = buildString {
                                 append("已修").append(fmtCredit(earnedRaw))
-                                if (inProgRaw > 0.0) append("+在修").append(fmtCredit(inProgRaw))
+                                if (inProgRaw > 0.0) append("+$globalInProgWord").append(fmtCredit(inProgRaw))
                                 append(" / ").append(fmtCredit(requiredTotal)).append("分")
                             },
                             style = MaterialTheme.typography.labelSmall.copy(
@@ -367,7 +435,7 @@ fun PublicElectiveCard(
                     ) {
                         audit.buckets.forEach { b ->
                             val accent = bucketAccent(b)
-                            val selected = activeBucket == b.bucket
+                            val selected = activeBucket == b.id
                             Surface(
                                 shape = CircleShape,
                                 color = if (selected) accent else accent.copy(alpha = 0.12f),
@@ -377,7 +445,7 @@ fun PublicElectiveCard(
                                 ),
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable { onSelectBucket?.invoke(if (selected) null else b.bucket) },
+                                    .clickable { onSelectBucket?.invoke(if (selected) null else b.id) },
                             ) {
                                 Text(
                                     text = bucketPillText(b),
@@ -433,7 +501,7 @@ fun PublicElectiveCard(
                                     append(fmtCredit(earnedRaw))
                                 }
                                 if (inProgRaw > 0.0) {
-                                    append(" + 在修 ")
+                                    append(" + $globalInProgWord ")
                                     withStyle(SpanStyle(color = iris.iris, fontWeight = FontWeight.Bold)) {
                                         append(fmtCredit(inProgRaw))
                                     }
@@ -478,7 +546,7 @@ fun PublicElectiveCard(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "已达标 / 本学期在修补齐",
+                                    text = "已达标 / 本学期在修或已选补齐",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = iris.ink,
@@ -514,7 +582,7 @@ fun PublicElectiveCard(
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 Text(
-                                                    text = b.bucket.label,
+                                                    text = b.label,
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.Bold,
                                                     color = iris.ink,
@@ -538,7 +606,8 @@ fun PublicElectiveCard(
                                                         CourseTagChip("已修 · ${ref.name} (${fmtCredit(ref.credits)}分)", enrolled = false)
                                                     }
                                                     b.enrolledCourses.forEach { ref ->
-                                                        CourseTagChip("在修 · ${ref.name} (${fmtCredit(ref.credits)}分)", enrolled = true)
+                                                        val prefix = if (ref.source == PublicElectiveSource.ELECTED) "已选" else "在修"
+                                                        CourseTagChip("$prefix · ${ref.name} (${fmtCredit(ref.credits)}分)", enrolled = true)
                                                     }
                                                 }
                                             }
@@ -589,10 +658,10 @@ fun PublicElectiveCard(
                                             border = BorderStroke(0.75.dp, missingColor.copy(alpha = 0.35f)),
                                             modifier = Modifier
                                                 .clip(CircleShape)
-                                                .clickable(enabled = hasOpenAction) { openForBucket(b.bucket) },
+                                                .clickable(enabled = hasOpenAction) { openForBucket(b.id) },
                                         ) {
                                             Text(
-                                                text = "${b.bucket.shortLabel} 差 ${fmtCredit(b.remainingCredits)} 分",
+                                                text = "${b.shortLabel} 差 ${fmtCredit(b.remainingCredits)} 分",
                                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                                 fontWeight = FontWeight.Bold,
@@ -616,7 +685,7 @@ fun PublicElectiveCard(
                     if (hasOpenAction) {
                         LiquidButton(
                             text = if (missingBuckets.isNotEmpty()) "去选课中心补齐缺口" else "前往选课中心",
-                            onClick = { openForBucket(missingBuckets.firstOrNull()?.bucket) },
+                            onClick = { openForBucket(missingBuckets.firstOrNull()?.id) },
                             primary = true,
                             height = 40.dp,
                             modifier = Modifier.fillMaxWidth(),
@@ -680,7 +749,7 @@ fun PublicElectiveCard(
                                 color = iris.iris,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { openForBucket(missingBuckets.firstOrNull()?.bucket) }
+                                    .clickable { openForBucket(missingBuckets.firstOrNull()?.id) }
                                     .padding(horizontal = 6.dp, vertical = 3.dp),
                             )
                         }
@@ -698,7 +767,7 @@ fun PublicElectiveCard(
                                     append(fmtCredit(earnedRaw))
                                 }
                                 if (inProgRaw > 0.0) {
-                                    append(" + 在修 ")
+                                    append(" + $globalInProgWord ")
                                     withStyle(SpanStyle(color = iris.iris, fontWeight = FontWeight.Bold)) {
                                         append(fmtCredit(inProgRaw))
                                     }
@@ -731,8 +800,8 @@ fun PublicElectiveCard(
                                 ) {
                                     pair.forEach { b ->
                                         val accent = bucketAccent(b)
-                                        val eRatio = (b.earnedCredits / b.bucket.requiredCredits).toFloat().coerceIn(0f, 1f)
-                                        val iRatio = (b.inProgressCredits / b.bucket.requiredCredits)
+                                        val eRatio = (b.earnedCredits / b.requiredCredits).toFloat().coerceIn(0f, 1f)
+                                        val iRatio = (b.inProgressCredits / b.requiredCredits)
                                             .toFloat()
                                             .coerceIn(0f, (1f - eRatio).coerceAtLeast(0f))
                                         val earnedBarColor = if (b.status == BucketProgressStatus.DONE) doneColor else partialColor
@@ -746,7 +815,7 @@ fun PublicElectiveCard(
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 Text(
-                                                    text = b.bucket.label,
+                                                    text = b.label,
                                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = iris.ink,

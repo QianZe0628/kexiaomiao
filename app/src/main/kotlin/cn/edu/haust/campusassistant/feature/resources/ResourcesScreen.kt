@@ -115,9 +115,11 @@ import cn.edu.haust.campusassistant.data.HekehuiUgcReceipt
 import cn.edu.haust.campusassistant.data.HekehuiUgcReportResult
 import cn.edu.haust.campusassistant.data.HekehuiUgcSubmission
 import cn.edu.haust.campusassistant.data.LocalUgcRecord
+import cn.edu.haust.campusassistant.feature.academics.PublicElectiveBucketId
 import cn.edu.haust.campusassistant.feature.academics.gradesPanelItems
 import cn.edu.haust.campusassistant.feature.academics.rememberForecastDraft
 import cn.edu.haust.campusassistant.feature.academics.rememberGradesPanelState
+import cn.edu.haust.campusassistant.feature.electives.ElectiveSessionStore
 import cn.edu.haust.campusassistant.feature.profile.ContributorSupportHeaderPill
 import cn.edu.haust.campusassistant.feature.profile.SponsorRecipient
 import cn.edu.haust.scraper.eams.GradeItem
@@ -157,9 +159,11 @@ fun ResourcesScreen(
     onRefreshGrades: () -> Unit = {},
     onOpenGrades: () -> Unit = {},
     onOpenElectives: () -> Unit = {},
+    onOpenElectivesForBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
     onOpenAssistant: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val roundElected by ElectiveSessionStore.roundElectedCourses.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -192,6 +196,8 @@ fun ResourcesScreen(
         onRefreshGrades = onRefreshGrades,
         onOpenGrades = onOpenGrades,
         onOpenElectives = onOpenElectives,
+        onOpenElectivesForBucket = onOpenElectivesForBucket,
+        roundElectedCourses = roundElected,
         onOpenAssistant = onOpenAssistant,
     )
 }
@@ -226,6 +232,8 @@ fun ResourcesContent(
     onRefreshGrades: () -> Unit = {},
     onOpenGrades: () -> Unit = {},
     onOpenElectives: () -> Unit = {},
+    onOpenElectivesForBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
+    roundElectedCourses: List<cn.edu.haust.campusassistant.feature.academics.RoundElectedCourseRef> = emptyList(),
     onOpenAssistant: () -> Unit = {},
 ) {
     val iris = IrisKeepsake.palette
@@ -599,6 +607,8 @@ fun ResourcesContent(
                         onLogin = onLogin,
                         onRefresh = onRefreshGrades,
                         onOpenElectives = onOpenElectives,
+                        onOpenElectivesForBucket = onOpenElectivesForBucket,
+                        roundElectedCourses = roundElectedCourses,
                     )
 
                     item(key = "local_gpa_toggle") {

@@ -116,35 +116,20 @@ internal fun computeGradesPanelSummary(
     grades: List<GradeItem>,
     factorOverrides: Map<String, Double>,
 ): GradesPanelSummary {
-    val haust = historicalGpa(grades, factorOverrides)
-    val scored = grades.filter { it.credits.isFinite() && it.credits > 0 && it.numericScore != null }
-    val scoreCredits = scored.sumOf(GradeItem::credits)
-    val weightedScore = if (scoreCredits > 0) {
-        scored.sumOf { it.credits * checkNotNull(it.numericScore) } / scoreCredits
-    } else {
-        0.0
-    }
-    var gpa5Credits = 0.0
-    var gpa5Points = 0.0
-    for (g in grades) {
-        val gp = gradePoint(g) ?: continue
-        if (!g.credits.isFinite() || g.credits <= 0) continue
-        gpa5Credits += g.credits
-        gpa5Points += g.credits * gp
-    }
-    val gpa5 = if (gpa5Credits > 0) gpa5Points / gpa5Credits else 0.0
-    val earnedCredits = grades.filter { it.passed && it.credits.isFinite() && it.credits > 0 }.sumOf(GradeItem::credits)
-    val failedCount = grades.count { !it.passed }
-    val termCount = grades.map { it.semester.trim() }.filter(String::isNotEmpty).distinct().size
+    val summary = GradesSummaryCalculator.summarizeGrades(
+        records = grades,
+        factorOverrides = factorOverrides,
+        idOf = { g, _ -> gradeTrialKey(g) },
+    )
     return GradesPanelSummary(
-        haustGpa = haust.gpa ?: 0.0,
-        totalCreditPoints = haust.rawPoints,
-        gpa5 = gpa5,
-        weightedScore = weightedScore,
-        earnedCredits = earnedCredits,
-        count = grades.size,
-        failedCount = failedCount,
-        termCount = termCount,
+        haustGpa = summary.haustGpa,
+        totalCreditPoints = summary.totalCreditPoints,
+        gpa5 = summary.gpa5,
+        weightedScore = summary.weightedScore,
+        earnedCredits = summary.earnedCredits,
+        count = summary.count,
+        failedCount = summary.failedCount,
+        termCount = summary.termSummaries.size,
     )
 }
 
@@ -165,6 +150,7 @@ internal fun LazyListScope.gradesPanelItems(
     onRefresh: () -> Unit,
     onOpenElectives: (() -> Unit)? = null,
     onOpenElectivesForBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
+    roundElectedCourses: List<RoundElectedCourseRef> = emptyList(),
     demoHint: Boolean = false,
 ) {
     val terms = grades.map(GradeItem::semester).filter(String::isNotBlank).distinct().sortedDescending()
@@ -287,11 +273,13 @@ internal fun LazyListScope.gradesPanelItems(
     }
 
     item(key = "${keyPrefix}_public_elective") {
-        val audit = remember(grades, enrolledCourses, currentTerm) {
-            PublicElectiveCalculator.compute(
+        val audit = remember(grades, enrolledCourses, currentTerm, roundElectedCourses) {
+            PublicElectiveEngine.compute(
                 grades = grades,
                 enrolledCourses = enrolledCourses,
                 currentTerm = currentTerm,
+                roundElectedCourses = roundElectedCourses,
+                hasGradeHistory = grades.isNotEmpty(),
             )
         }
         PublicElectiveCard(

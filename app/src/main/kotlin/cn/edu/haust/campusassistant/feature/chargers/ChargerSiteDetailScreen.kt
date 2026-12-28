@@ -67,6 +67,7 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.scraper.chargers.ChargerConnector
+import cn.edu.haust.scraper.chargers.ChargerSiteContentItem
 import cn.edu.haust.scraper.chargers.ChargerSiteDetailResponse
 import cn.edu.haust.scraper.chargers.ChargerSiteRow
 import cn.edu.haust.scraper.chargers.ChargerStationItem
@@ -83,6 +84,7 @@ internal fun ChargerSiteDetailScreen(
     watchBusy: Boolean,
     watchLoading: Boolean,
     siteNoticeText: String? = null,
+    siteContent: ChargerSiteContentItem? = null,
     bottomPadding: Dp = 16.dp,
     onToggleFavorite: () -> Unit,
     onToggleWatch: () -> Unit,
@@ -90,6 +92,7 @@ internal fun ChargerSiteDetailScreen(
     onShare: () -> Unit,
     onRetry: () -> Unit,
     onOpenPort: (ChargerStationItem, ChargerConnector) -> Unit,
+    onJumpMiniProgram: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
@@ -109,8 +112,9 @@ internal fun ChargerSiteDetailScreen(
     val deviceCount = detail?.devices?.size?.takeIf { it > 0 } ?: row.deviceCount
     val updatedLabel = (detail?.generatedAt ?: detail?.devices?.firstOrNull { !it.syncedAt.isNullOrBlank() }?.syncedAt)
         ?.replace('T', ' ')?.take(16)
-    val jumpAppId = remember(detail) {
+    val jumpAppId = remember(detail, row) {
         detail?.devices?.firstNotNullOfOrNull { it.jump?.appId?.takeIf(String::isNotBlank) }
+            ?: row.jump?.appId?.takeIf(String::isNotBlank)
     }
     val deviceIds = remember(detail, row) {
         val ids = detail?.devices?.map { it.stationId }?.filter(String::isNotBlank).orEmpty()
@@ -297,18 +301,48 @@ internal fun ChargerSiteDetailScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "资费与使用须知",
+                                text = siteContent?.noticeTitle?.takeIf(String::isNotBlank) ?: "资费与使用须知",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = iris.ink,
                             )
-                            Text(
-                                text = siteNoticeText?.takeIf(String::isNotBlank)
-                                    ?: "按电动车充电功率阶梯计费，扫码启动、充满自停；单口实时状态存在数秒延迟，请以现场指示灯为准。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = iris.grey,
-                                lineHeight = 18.sp,
-                            )
+                            if (siteContent != null && siteContent.rate.isNotBlank()) {
+                                Text(
+                                    text = siteContent.rate,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = iris.iris,
+                                )
+                            }
+                            siteContent?.rateDetails?.forEach { line ->
+                                if (line.isNotBlank()) {
+                                    Text(
+                                        text = line,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = iris.slate,
+                                        lineHeight = 16.sp,
+                                    )
+                                }
+                            }
+                            val noticeLines = siteContent?.noticeLines?.filter(String::isNotBlank).orEmpty()
+                            if (noticeLines.isNotEmpty()) {
+                                noticeLines.forEach { line ->
+                                    Text(
+                                        text = "• $line",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = iris.grey,
+                                        lineHeight = 18.sp,
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = siteNoticeText?.takeIf(String::isNotBlank)
+                                        ?: "按电动车充电功率阶梯计费，扫码启动、充满自停；单口实时状态存在数秒延迟，请以现场指示灯为准。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = iris.grey,
+                                    lineHeight = 18.sp,
+                                )
+                            }
                         }
                     }
                 }
@@ -451,7 +485,10 @@ internal fun ChargerSiteDetailScreen(
                 LiquidButton(
                     text = "去扫码充电",
                     leadingIcon = Icons.Outlined.QrCodeScanner,
-                    onClick = { openChargerMiniProgram(context, jumpAppId) },
+                    onClick = {
+                        onJumpMiniProgram?.invoke()
+                        openChargerMiniProgram(context, jumpAppId)
+                    },
                     primary = true,
                     height = 46.dp,
                     modifier = Modifier.fillMaxWidth(),

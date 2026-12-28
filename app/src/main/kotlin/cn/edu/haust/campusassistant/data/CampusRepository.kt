@@ -41,6 +41,10 @@ import cn.edu.haust.campusassistant.core.push.objects
 import cn.edu.haust.campusassistant.core.push.pushPreferences
 import cn.edu.haust.campusassistant.feature.academics.ExamDismissStore
 import cn.edu.haust.campusassistant.feature.academics.examOccurrences
+import cn.edu.haust.campusassistant.feature.electives.EamsElectivesClient
+import cn.edu.haust.campusassistant.feature.electives.ElectiveSessionStore
+import cn.edu.haust.campusassistant.feature.evaluation.EamsEvaluationClient
+import cn.edu.haust.campusassistant.feature.evaluation.resetEvaluationMemoryState
 import cn.edu.haust.campusassistant.feature.parcels.ParcelLocalStore
 import cn.edu.haust.campusassistant.widget.CampusWidgetStore
 import cn.edu.haust.scraper.eams.CourseItem
@@ -125,6 +129,12 @@ class CampusRepository @Inject constructor(
     private val snapshot = MutableStateFlow(CampusSnapshot())
     val data = snapshot.asStateFlow()
     val settings = preferences.settings
+
+    init {
+        val recover: suspend () -> Boolean = { auth.trySilentAutoLogin() is SchoolLoginOutcome.Success }
+        EamsElectivesClient.recoverSession = recover
+        EamsEvaluationClient.recoverSession = recover
+    }
 
     fun hasPendingSilentInteractive(): Boolean {
         val cached = pendingSilentInteractive ?: return false
@@ -417,6 +427,9 @@ class CampusRepository @Inject constructor(
     private suspend fun clearIdentity(clearRememberedCredentials: Boolean) = withContext(NonCancellable) {
         // Cancel timetable alarms even if a later disk operation fails.
         snapshot.value = CampusSnapshot()
+        ElectiveSessionStore.clear()
+        EamsElectivesClient.resetElectiveMemoryState()
+        resetEvaluationMemoryState()
         interactiveRoute = null
         pendingSilentInteractive = null
         preferences.clearElectricityBalanceCache()
