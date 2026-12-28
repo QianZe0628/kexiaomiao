@@ -1,0 +1,208 @@
+package cn.edu.haust.campusassistant.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
+import cn.edu.haust.campusassistant.core.designsystem.KeXiaoMiaoTheme
+import cn.edu.haust.campusassistant.data.ChaoxingSettingsState
+import cn.edu.haust.campusassistant.feature.chaoxing.ChaoxingContent
+import cn.edu.haust.campusassistant.feature.chaoxing.ChaoxingSection
+import cn.edu.haust.campusassistant.feature.chaoxing.ChaoxingUiState
+import cn.edu.haust.campusassistant.feature.chaoxing.ChaoxingUndoToast
+import cn.edu.haust.scraper.chaoxing.ChaoxingActivity
+import cn.edu.haust.scraper.chaoxing.ChaoxingCourse
+import cn.edu.haust.scraper.chaoxing.ChaoxingCourseProgress
+import cn.edu.haust.scraper.chaoxing.ChaoxingDashboard
+import cn.edu.haust.scraper.chaoxing.ChaoxingExam
+import cn.edu.haust.scraper.chaoxing.ChaoxingWork
+import com.github.takahirom.roborazzi.captureRoboImage
+import java.time.LocalDateTime
+import java.time.ZoneId
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w412dp-h915dp-xxhdpi")
+class ChaoxingVisualParityTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private val fixedNow = LocalDateTime.of(2026, 12, 16, 12, 0)
+        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+    @Test
+    fun expiredSessionWithoutCacheShowsOneConnectCard() {
+        var launchRequested = false
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = true) {
+                ChaoxingContent(
+                    state = ChaoxingUiState(authExpired = true),
+                    onLaunchApp = { launchRequested = true },
+                )
+            }
+        }
+        composeRule.onNodeWithText("登录超星学习通").assertIsDisplayed()
+        composeRule.onNodeWithText("重新登录").assertDoesNotExist()
+        composeRule.onNodeWithText("打开学习通 App").performClick()
+        composeRule.runOnIdle { assertTrue(launchRequested) }
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chaoxing_connect_dark.png")
+    }
+
+    private fun sampleState(examSafe: Boolean = false, undo: ChaoxingUndoToast? = null): ChaoxingUiState {
+        val works = listOf(
+            ChaoxingWork(
+                workId = "w1", courseId = "c1", clazzId = "cl1",
+                title = "第六章 尺寸链计算作业", course = "机械精度设计与检测",
+                leftTime = "剩余3小时20分钟", status = "待提交", uncommitted = true,
+                url = "https://mooc1-api.chaoxing.com/work/w1",
+            ),
+            ChaoxingWork(
+                workId = "w2", courseId = "c2", clazzId = "cl2",
+                title = "实验报告四：PWM 电机调速", course = "单片机原理及应用",
+                leftTime = "剩余2天4小时", status = "待提交", uncommitted = true,
+                url = "https://mooc1-api.chaoxing.com/work/w2",
+            ),
+            ChaoxingWork(
+                workId = "w3", courseId = "c3", clazzId = "cl3",
+                title = "课后习题（已截止）", course = "大学物理",
+                leftTime = "已截止", status = "已过期", uncommitted = true, expired = true,
+                url = "https://mooc1-api.chaoxing.com/work/w3",
+            ),
+        )
+        val exams = listOf(
+            ChaoxingExam(
+                examId = "e1", courseId = "c1", classId = "cl1",
+                title = "公差配合阶段测验", course = "机械精度设计与检测",
+                timeLeft = "2026-12-18 09:00 至 2026-12-18 11:00", status = "未开始",
+                finished = false, expired = false, url = "https://mooc1.chaoxing.com/exam/e1",
+            ),
+        )
+        val courses = listOf(
+            ChaoxingCourse("c1", "cl1", "2026-2027-1 机械精度设计与检测", teacher = "张教授"),
+            ChaoxingCourse("c2", "cl2", "单片机原理及应用", teacher = "李老师"),
+            ChaoxingCourse("c3", "cl3", "高等数学（上）", teacher = "王老师"),
+        )
+        val activities = listOf(
+            ChaoxingActivity(
+                activeId = "a1", activeType = "2", title = "第15周课堂签到",
+                courseId = "c1", clazzId = "cl1", courseName = "机械精度设计与检测",
+                ongoing = true, finished = false, type = "签到", status = "进行中",
+                url = "https://mobilelearn.chaoxing.com/widget/pcpick/stu/index",
+            ),
+            ChaoxingActivity(
+                activeId = "a2", activeType = "42", title = "随堂小测：形位公差",
+                courseId = "c1", clazzId = "cl1", courseName = "机械精度设计与检测",
+                ongoing = true, finished = false, type = "随堂测验", status = "进行中",
+                url = "https://mobilelearn.chaoxing.com/widget/pcpick/stu/index",
+            ),
+        )
+        val progress = listOf(
+            ChaoxingCourseProgress("c1", "cl1", "机械精度设计与检测", "张教授", 14, 20, 70, "https://stat2-ans.chaoxing.com/1"),
+            ChaoxingCourseProgress("c2", "cl2", "单片机原理及应用", "李老师", 18, 24, 75, "https://stat2-ans.chaoxing.com/2"),
+            ChaoxingCourseProgress("c3", "cl3", "高等数学（上）", "王老师", 30, 30, 100, "https://stat2-ans.chaoxing.com/3"),
+        )
+        return ChaoxingUiState(
+            dashboard = ChaoxingDashboard(works, exams, courses, activities, progress, fetchedAtEpochMs = fixedNow),
+            activities = activities,
+            progress = progress,
+            settings = ChaoxingSettingsState(examSafeMode = examSafe),
+            undoToast = undo,
+        )
+    }
+
+    @Test
+    fun chaoxingTodos_lightThemeAndTabSwitching() {
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = false) {
+                var state by remember { mutableStateOf(sampleState()) }
+                Box(Modifier.fillMaxSize().background(IrisKeepsake.palette.ground)) {
+                    ChaoxingContent(
+                        state = state,
+                        timetableCourseNames = listOf("机械精度设计与检测", "单片机原理及应用"),
+                        nowMs = fixedNow,
+                        onToggleManualDone = { key, title ->
+                            state = state.copy(
+                                manualDone = state.manualDone + (key to fixedNow),
+                                undoToast = ChaoxingUndoToast(key, title),
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("学习通").assertIsDisplayed()
+        composeRule.onNodeWithText("打开 App").assertIsDisplayed()
+        composeRule.onNodeWithText("24 小时内截止").assertIsDisplayed()
+        composeRule.onNodeWithText("剩 3h 20m").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chaoxing_todos_light.png")
+
+        composeRule.onNodeWithText("资料").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("本学期课程").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chaoxing_materials_light.png")
+
+        composeRule.onNodeWithText("进度").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("左滑课程卡片可快速忽略").assertIsDisplayed()
+        composeRule.onNodeWithText("70%").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chaoxing_progress_light.png")
+    }
+
+    @Test
+    fun chaoxingTodos_darkThemeWithExamSafeBanner() {
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = true) {
+                Box(Modifier.fillMaxSize().background(IrisKeepsake.palette.ground)) {
+                    ChaoxingContent(
+                        state = sampleState(
+                            examSafe = true,
+                            undo = ChaoxingUndoToast("work:c1:w1", "第六章 尺寸链计算作业"),
+                        ),
+                        nowMs = fixedNow,
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("关闭").assertIsDisplayed()
+        composeRule.onNodeWithText("撤销").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chaoxing_todos_dark_safe.png")
+    }
+
+    @Test
+    fun chaoxingSettingsModal_lightTheme() {
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = false) {
+                Box(Modifier.fillMaxSize().background(IrisKeepsake.palette.ground)) {
+                    ChaoxingContent(
+                        state = sampleState(),
+                        initialSection = ChaoxingSection.TODO,
+                        initialSettingsOpen = true,
+                        nowMs = fixedNow,
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("学习设置").assertIsDisplayed()
+        composeRule.onNodeWithText("按课程忽略（忽略后各标签均隐藏）").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chaoxing_settings_light.png")
+    }
+}

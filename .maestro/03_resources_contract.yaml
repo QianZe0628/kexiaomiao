@@ -1,0 +1,13 @@
+# 1:1 河科汇资料库交互契约（第 3 屏迁移验收基准）
+appId: ${APP_ID}
+---
+- launchApp
+- tapOn: "资料"
+- assertVisible: "河科汇资料库"
+- assertVisible: "全部"
+- assertVisible: "收藏"
+- assertVisible: "GPA"
+- tapOn: "GPA"
+- assertVisible: "河科大 5.0 绩点"
+- tapOn: "AI"
+- tapOn: "资料"

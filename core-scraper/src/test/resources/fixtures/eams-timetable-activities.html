@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><title>学生课表</title></head>
+<body>
+<div class="semesterCalendar">2026-2027学年 1学期</div>
+<input value="901" type="hidden" id="semesterCalendar_target">
+<form id="courseTableForm" action="/eams/courseTableForStd!courseTable.action"></form>
+<table id="TaskTable0" class="gridtable">
+  <tr><th>节次</th><th>星期一</th><th>星期二</th><th>星期三</th><th>星期四</th><th>星期五</th><th>星期六</th><th>星期日</th></tr>
+</table>
+<script type="text/javascript">
+  addInput(form, "ids", "900001");
+  var unitCount = 12;
+  var table0 = new TaskTable(0, 7, unitCount);
+  var activity;
+  // A page comment mentioning new TaskActivity(...) is not an activity.
+  activity = new TaskActivity("T001", "教师甲", "MA101.01", "高等数学（上）", "R01", "公教1-201", "01111111111111111000000000000000000000000000000000000", null, null);
+  index = 0*unitCount+1;
+  table0.activities[index][table0.activities[index].length] = activity;
+  index = 0*unitCount+0;
+  table0.activities[index][table0.activities[index].length] = activity;
+  table0.activities[index].push(activity);
+  activity = new TaskActivity("T001", "教师甲", "MA101.01", "高等数学（上）", "R02", "公教1-202", "01111111111111111000000000000000000000000000000000000", null, null);
+  index = 0*unitCount+2;
+  table0.activities[index].push(activity);
+  var teachers = [{id:901,name:"教师乙",lab:false}, {id:902,name:"教师丙",lab:false}];
+  var actTeachers = teachers;
+  activity = new TaskActivity(actTeachers, "EL205.01", "机械制图 \u0041（周末）", "R03", "工科2-307", "01010101010101010000000000000000000000000000000000000", null, null);
+  index = 5 * unitCount + 2;
+  table0.activities[index].push(activity);
+  index = 63;
+  table0.activities[index].push(activity);
+  activity = new TaskActivity([{id:903,name:'教师丁'}], 'EL205.01', '机械制图 A（周末）', 'R03', '工科2-307', '00100010000010000000000000000000000000000000000000001', null, null);
+  index = 6 * unitCount + 10;
+  table0.activities[index][table0.activities[index].length] = activity;
+</script>
+</body></html>

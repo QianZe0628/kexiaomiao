@@ -1,0 +1,52 @@
+# 1:1 首页交互契约（同时适用于老版 Capacitor 与新版 Compose）
+# 用法（现网老版）：maestro test -e APP_ID=cn.edu.haust.campusassistant .maestro/01_home_interactions.yaml
+# 用法（原生预览）：maestro test -e APP_ID=cn.edu.haust.campusassistant.preview .maestro/01_home_interactions.yaml
+appId: ${APP_ID}
+---
+- launchApp
+
+# 1. 校验 5 Tab 底栏与核心浮层齐全
+- assertVisible: "首页"
+- assertVisible: "学习通"
+- assertVisible: "资料"
+- assertVisible: "充电桩"
+- assertVisible: "我的"
+- assertVisible: "取件"
+- assertVisible: "快递"
+- assertVisible: "澡堂"
+- assertVisible: "空教室"
+- assertVisible: "上滑查看卡片"
+
+# 2. 校验「取件快码」弹窗交互
+- tapOn: "取件"
+- assertVisible: "取件快码"
+- assertVisible: "淘宝 / 菜鸟身份码"
+- assertVisible: "拼多多身份码"
+- assertVisible: "京东订单"
+- back
+- assertNotVisible: "取件快码"
+
+# 3. 校验「快递」单枚胶囊原位展开与返回
+- tapOn: "快递"
+- assertNotVisible: "取件"
+- back
+- assertVisible: "取件"
+
+# 4. 校验「开元 / 西苑」校区切换与视角切换
+- tapOn:
+    text: "开元|西苑"
+- tapOn:
+    text: "2\\.5D|3D|2D"
+
+# 5. 校验「上滑查看卡片」抽屉展开与返回
+- tapOn: "上滑查看卡片"
+- back
+- assertVisible: "上滑查看卡片"
+
+# 6. 校验 5 个主 Tab 可正常切换并返回首页
+- tapOn: "学习通"
+- tapOn: "资料"
+- tapOn: "充电桩"
+- tapOn: "我的"
+- tapOn: "首页"
+- assertVisible: "上滑查看卡片"

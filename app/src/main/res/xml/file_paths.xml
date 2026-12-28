@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="updates" path="updates/" />
+    <cache-path name="hekehui_docs" path="hekehui_docs/" />
+    <cache-path name="schedule_export" path="schedule_export/" />
+    <external-files-path name="chaoxing_downloads" path="Download/" />
+</paths>

@@ -1,0 +1,180 @@
+package cn.edu.haust.campusassistant.feature.chargers
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import cn.edu.haust.campusassistant.core.push.NativePushManager
+import cn.edu.haust.campusassistant.core.push.PushContract
+import cn.edu.haust.campusassistant.core.push.PushReminder
+import cn.edu.haust.campusassistant.data.ChargerAnnouncement
+import cn.edu.haust.campusassistant.data.ChargerRepository
+import cn.edu.haust.campusassistant.data.ChargerSnapshot
+import cn.edu.haust.scraper.chargers.ChargerSiteDetailResponse
+import cn.edu.haust.scraper.chargers.ChargerSiteRow
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+data class ChargersUiState(
+    val snapshot: ChargerSnapshot = ChargerSnapshot(),
+    val announcements: List<ChargerAnnouncement> = emptyList(),
+    val refreshing: Boolean = false,
+    val favorites: Set<String> = emptySet(),
+    val selectedSite: ChargerSiteRow? = null,
+    val siteDetail: ChargerSiteDetailResponse? = null,
+    val siteDetailLoading: Boolean = false,
+    val siteDetailError: String? = null,
+    val watched: Set<String> = emptySet(),
+    val watchBusyKey: String? = null,
+    val message: String? = null,
+)
+
+@HiltViewModel
+class ChargersViewModel @Inject constructor(
+    private val repository: ChargerRepository,
+    private val push: NativePushManager,
+) : ViewModel() {
+    private val _uiState = MutableStateFlow(
+        ChargersUiState(
+            snapshot = repository.snapshot.value,
+            announcements = repository.announcements.value,
+            favorites = repository.favorites.value,
+        ),
+    )
+    val uiState = _uiState.asStateFlow()
+    private val watchLock = Mutex()
+    private var detailJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            repository.snapshot.collect { snap ->
+                _uiState.update { it.copy(snapshot = snap) }
+            }
+        }
+        viewModelScope.launch {
+            repository.favorites.collect { favs ->
+                _uiState.update { it.copy(favorites = favs) }
+            }
+        }
+        viewModelScope.launch {
+            repository.announcements.collect { items ->
+                _uiState.update { it.copy(announcements = items) }
+            }
+        }
+        refresh(poll = false)
+        viewModelScope.launch { repository.fetchAnnouncements() }
+    }
+
+    fun refresh(poll: Boolean = false) {
+        if (_uiState.value.refreshing) return
+        _uiState.update { it.copy(refreshing = true) }
+        viewModelScope.launch {
+            val snap = repository.fetchStations(poll = poll)
+            _uiState.update { it.copy(refreshing = false, snapshot = snap) }
+            if (!poll) repository.fetchAnnouncements()
+        }
+    }
+
+    fun toggleFavorite(key: String) = repository.toggleFavorite(key)
+
+    fun toggleWatch(row: ChargerSiteRow) {
+        if (_uiState.value.watchBusyKey != null) return
+        _uiState.update { it.copy(watchBusyKey = row.key, message = null) }
+        viewModelScope.launch {
+            try {
+                watchLock.withLock {
+                    repository.watchedStationKeys().mapCatching { current ->
+                        val enable = row.key !in current
+                        val saved = repository.setStationWatch(row, enable).getOrThrow()
+                        _uiState.update { it.copy(watched = saved) }
+                        if ((row.key in saved) != enable) {
+                            "提醒状态未同步，请稍后重试"
+                        } else if (enable) {
+                            if (push.status().notificationPermissionGranted && push.status().notificationsEnabled) {
+                                "已订阅。科小喵打开时每分钟检查一次。"
+                            } else {
+                                "已订阅。请开启系统通知权限以接收提醒。"
+                            }
+                        } else {
+                            "已关闭该站点提醒"
+                        }
+                    }.onSuccess { message ->
+                        _uiState.update { it.copy(message = message) }
+                    }.onFailure { failure ->
+                        if (failure is CancellationException) throw failure
+                        _uiState.update { it.copy(message = failure.message ?: "提醒订阅失败") }
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(watchBusyKey = null) }
+            }
+        }
+    }
+
+    suspend fun pollWatches() = watchLock.withLock {
+        repository.watchedStationKeys().onSuccess { keys ->
+            _uiState.update { it.copy(watched = keys) }
+        }
+        try {
+            val events = repository.pendingWatchEvents().take(100)
+            val delivered = events.filter { event ->
+                push.notifyNow(
+                    PushReminder(
+                        id = ("charger-watch:" + event.id).hashCode(),
+                        triggerAt = System.currentTimeMillis(),
+                        channel = PushContract.CHANNEL_CHARGERS,
+                        title = event.title,
+                        body = event.body,
+                        route = "chargers",
+                    ),
+                )
+            }
+            repository.acknowledgeWatchEvents(delivered.map { it.id })
+        } catch (_: java.io.IOException) {
+            // Pending reminders will be retried at the next foreground poll.
+        } catch (_: kotlinx.serialization.SerializationException) {
+            // Keep the last confirmed subscription state if the response is unreadable.
+        }
+    }
+
+    fun clearMessage() {
+        _uiState.update { it.copy(message = null) }
+    }
+
+    fun openSiteDetail(row: ChargerSiteRow) {
+        detailJob?.cancel()
+        _uiState.update {
+            it.copy(
+                selectedSite = row,
+                siteDetail = null,
+                siteDetailLoading = true,
+                siteDetailError = null,
+            )
+        }
+        detailJob = viewModelScope.launch {
+            repository.fetchSiteDetail(row.rawName, row.provider)
+                .onSuccess { detail ->
+                    _uiState.update { it.copy(siteDetail = detail, siteDetailLoading = false) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            siteDetailLoading = false,
+                            siteDetailError = err.message ?: "无法读取站点插口明细",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun closeSiteDetail() {
+        detailJob?.cancel()
+        _uiState.update { it.copy(selectedSite = null, siteDetail = null, siteDetailLoading = false, siteDetailError = null) }
+    }
+}

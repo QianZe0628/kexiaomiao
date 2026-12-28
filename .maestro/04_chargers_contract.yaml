@@ -1,0 +1,12 @@
+# 1:1 充电桩交互契约（第 4 屏迁移验收基准）
+appId: ${APP_ID}
+---
+- launchApp
+- tapOn: "充电桩"
+- assertVisible: "充电桩"
+- assertVisible: "全部"
+- assertVisible: "仅空闲"
+- assertVisible: "双新电器"
+- tapOn: "仅空闲"
+- tapOn: "按空闲数"
+- tapOn: "全部"

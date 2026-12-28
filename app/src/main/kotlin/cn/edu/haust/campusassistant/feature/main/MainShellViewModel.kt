@@ -1,0 +1,559 @@
+package cn.edu.haust.campusassistant.feature.main
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import cn.edu.haust.campusassistant.BuildConfig
+import cn.edu.haust.campusassistant.core.database.AppPreferencesDataStore
+import cn.edu.haust.campusassistant.core.database.AppSettings
+import cn.edu.haust.campusassistant.core.network.CampusService
+import cn.edu.haust.campusassistant.core.network.RouteMode
+import cn.edu.haust.campusassistant.core.network.SavedCredentials
+import cn.edu.haust.campusassistant.core.network.SchoolAuthResult
+import cn.edu.haust.campusassistant.core.network.SchoolAuthWebViewController
+import cn.edu.haust.campusassistant.core.network.SchoolLoginOutcome
+import cn.edu.haust.campusassistant.core.network.SyncedCookieJar
+import cn.edu.haust.campusassistant.core.network.WebVpnRouter
+import cn.edu.haust.campusassistant.core.push.AlarmDelivery
+import cn.edu.haust.campusassistant.core.push.LivePreviewResult
+import cn.edu.haust.campusassistant.core.push.NativePushManager
+import cn.edu.haust.campusassistant.data.AppUpdaterRepository
+import cn.edu.haust.campusassistant.data.CampusRepository
+import cn.edu.haust.campusassistant.data.ChaoxingRepository
+import cn.edu.haust.campusassistant.data.ChargerRepository
+import cn.edu.haust.campusassistant.data.ClassroomRepository
+import cn.edu.haust.campusassistant.data.UpdateCheckResult
+import cn.edu.haust.campusassistant.feature.map.CampusMapRepository
+import cn.edu.haust.campusassistant.feature.profile.ProfileDiagnosticLog
+import cn.edu.haust.campusassistant.feature.profile.ProfileUpdateState
+import cn.edu.haust.scraper.model.DataTrustLevel
+import cn.edu.haust.scraper.updater.UpdateManifest
+import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.IOException
+import java.security.GeneralSecurityException
+import javax.inject.Inject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+data class CampusActivityState(
+    val starting: Boolean = true,
+    val refreshing: Boolean = false,
+    val changingAccount: Boolean = false,
+    val message: String? = null,
+)
+
+data class CampusLoginState(
+    val visible: Boolean = false,
+    val username: String = "",
+    val submitting: Boolean = false,
+    val statusText: String? = null,
+    val error: String? = null,
+)
+
+class AutomatedWebAuth(
+    val startUrl: String,
+    val credentials: SavedCredentials?,
+    val idToken: String?,
+    val silentOnly: Boolean,
+    val manual: Boolean = false,
+) {
+    override fun toString(): String = "AutomatedWebAuth(silentOnly=$silentOnly)"
+}
+
+@HiltViewModel
+class MainShellViewModel @Inject constructor(
+    private val repository: CampusRepository,
+    private val push: NativePushManager,
+    private val updater: AppUpdaterRepository,
+    private val preferences: AppPreferencesDataStore,
+    private val chaoxingRepository: ChaoxingRepository,
+    private val chargerRepository: ChargerRepository,
+    private val classroomRepository: ClassroomRepository,
+    val campusMapRepository: CampusMapRepository,
+    private val router: WebVpnRouter,
+    cookies: SyncedCookieJar,
+) : ViewModel() {
+    private class InteractiveLogin(
+        val username: String,
+        val password: String,
+        val remember: Boolean,
+        val silent: Boolean,
+        val manual: Boolean = false,
+        val showResultOnComplete: Boolean = false,
+    )
+
+    val data = repository.data
+    val chaoxingSummary = chaoxingRepository.summary
+    val chargerSnapshot = chargerRepository.snapshot
+    val settings = repository.settings.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+    val pendingRoute = push.pendingRoute
+    val hideFromRecents = push.changes.map { push.hideFromRecents }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, push.hideFromRecents)
+    val authController = SchoolAuthWebViewController(router, cookies)
+
+    private val activityState = MutableStateFlow(CampusActivityState())
+    val activity = activityState.asStateFlow()
+    private val loginState = MutableStateFlow(CampusLoginState())
+    val login = loginState.asStateFlow()
+    private val webAuthState = MutableStateFlow<AutomatedWebAuth?>(null)
+    val webAuth = webAuthState.asStateFlow()
+    private val updateState = MutableStateFlow(ProfileUpdateState())
+    internal val update = updateState.asStateFlow()
+    internal val profileDiagnosticLog = ProfileDiagnosticLog()
+
+    private var work: Job? = null
+    private var interactive: InteractiveLogin? = null
+
+    init {
+        runWork {
+            try {
+                repository.loadCache()
+                if (repository.settings.first().activeUsername.isBlank()) {
+                    handleSilentAttempt(repository.trySilentAutoLogin(), showResultOnComplete = false)
+                } else {
+                    repository.refresh()
+                    if (repository.hasPendingSilentInteractive()) {
+                        profileDiagnosticLog.recordNote("auth", "startup silent relogin switching to webview")
+                        handleSilentAttempt(repository.trySilentAutoLogin(), showResultOnComplete = false)
+                    } else if (data.value.authExpired) {
+                        profileDiagnosticLog.recordNote("auth", "startup refresh authExpired (no pending webview)")
+                    }
+                }
+            } finally {
+                activityState.update { it.copy(starting = false) }
+            }
+        }
+    }
+
+    private suspend fun handleSilentAttempt(
+        outcome: SchoolLoginOutcome?,
+        showResultOnComplete: Boolean = false,
+    ) {
+        when (outcome) {
+            is SchoolLoginOutcome.Success -> {
+                profileDiagnosticLog.recordNote("auth", "silent relogin ok (okHttp)")
+                refreshData(showResult = showResultOnComplete)
+            }
+            is SchoolLoginOutcome.NeedsInteractiveAuth -> {
+                val creds = outcome.savedCredentials
+                if (creds == null) {
+                    profileDiagnosticLog.recordNote("auth", "silent webview skipped: no saved creds")
+                    repository.markAuthExpired()
+                    if (showResultOnComplete) {
+                        profileDiagnosticLog.record(ProfileDiagnosticLog.Event.AUTH_EXPIRED)
+                        report("教务登录已过期，请重新登录")
+                    }
+                    return
+                }
+                interactive = InteractiveLogin(
+                    username = creds.username,
+                    password = creds.password,
+                    remember = true,
+                    silent = true,
+                    showResultOnComplete = showResultOnComplete,
+                )
+                webAuthState.value = AutomatedWebAuth(
+                    startUrl = outcome.startUrl,
+                    credentials = creds,
+                    idToken = outcome.idToken,
+                    silentOnly = true,
+                )
+            }
+            is SchoolLoginOutcome.InvalidCredentials -> {
+                profileDiagnosticLog.recordNote("auth", "silent relogin invalid credentials")
+                repository.markAuthExpired(outcome.message)
+                if (showResultOnComplete) {
+                    profileDiagnosticLog.record(ProfileDiagnosticLog.Event.AUTH_EXPIRED)
+                    report(outcome.message)
+                }
+            }
+            is SchoolLoginOutcome.AccountLocked -> {
+                profileDiagnosticLog.recordNote("auth", "silent relogin blocked by lockout fuse")
+                repository.markAuthExpired(outcome.message)
+                if (showResultOnComplete) {
+                    profileDiagnosticLog.record(ProfileDiagnosticLog.Event.AUTH_EXPIRED)
+                    report(outcome.message)
+                }
+            }
+            is SchoolLoginOutcome.NetworkError -> {
+                profileDiagnosticLog.recordNote("auth", "silent relogin transient network error")
+                if (showResultOnComplete) report(outcome.message)
+            }
+            null -> {
+                profileDiagnosticLog.recordNote("auth", "silent relogin skipped (no creds or cooldown)")
+                if (showResultOnComplete && data.value.authExpired) {
+                    profileDiagnosticLog.record(ProfileDiagnosticLog.Event.AUTH_EXPIRED)
+                    report("教务登录已过期，请重新登录")
+                }
+            }
+        }
+    }
+
+    fun refresh() {
+        if (login.value.visible || activity.value.starting || activity.value.changingAccount) return
+        runWork { refreshData(showResult = true) }
+    }
+
+    fun openLogin() {
+        if (activity.value.starting || activity.value.changingAccount) return
+        loginState.value = CampusLoginState(visible = true, username = data.value.username)
+    }
+
+    fun closeLogin() {
+        if (login.value.submitting || webAuth.value != null) return
+        interactive = null
+        loginState.value = CampusLoginState()
+    }
+
+    fun onWebAuthStatus(text: String) {
+        if (login.value.visible) {
+            loginState.update { it.copy(statusText = text) }
+        }
+    }
+
+    fun loginWithPassword(username: String, password: String, remember: Boolean) {
+        if (!login.value.visible || login.value.submitting || webAuth.value != null) return
+        val trimmed = username.trim()
+        if (trimmed.isBlank() || password.isEmpty()) {
+            loginState.update { it.copy(error = "请输入学号和密码") }
+            return
+        }
+        replaceWork {
+            loginState.update { it.copy(username = trimmed, submitting = true, statusText = "正在连接统一身份认证…", error = null) }
+            var keepSubmitting = false
+            try {
+                val result = repository.login(trimmed, password, remember)
+                if (result is SchoolLoginOutcome.NeedsInteractiveAuth) {
+                    keepSubmitting = true
+                    interactive = InteractiveLogin(trimmed, if (remember) password else "", remember, silent = false)
+                    loginState.update { it.copy(statusText = result.reason.ifBlank { "正在自动通过校园网关认证…" }) }
+                    webAuthState.value = AutomatedWebAuth(
+                        startUrl = result.startUrl,
+                        credentials = SavedCredentials(trimmed, password),
+                        idToken = result.idToken,
+                        silentOnly = false,
+                    )
+                } else {
+                    handleLogin(result)
+                }
+            } catch (_: IOException) {
+                loginState.update { it.copy(error = "无法连接教务服务，请重试") }
+            } catch (_: GeneralSecurityException) {
+                loginState.update { it.copy(error = "无法保存教务凭据，请重试") }
+            } finally {
+                if (!keepSubmitting) {
+                    loginState.update { it.copy(submitting = false, statusText = null) }
+                }
+            }
+        }
+    }
+
+    fun isAuthLanding(url: String): Boolean {
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        return parsed.isHttps && parsed.port == 443 && parsed.username.isEmpty() && parsed.password.isEmpty() &&
+            parsed.host in setOf(CampusService.EAMS.directHost, CampusService.EAMS.webVpnHost) &&
+            parsed.encodedPath in setOf(CampusRepository.HOME, CampusRepository.TIMETABLE_INDEX) &&
+            parsed.queryParameter("ticket") == null
+    }
+
+    fun openManualLogin(username: String) {
+        if (!login.value.visible || login.value.submitting || webAuth.value != null) return
+        val expected = username.trim().ifBlank { data.value.username }
+        loginState.update { it.copy(username = expected, submitting = true, statusText = "正在打开统一身份认证…", error = null) }
+        replaceWork {
+            var opened = false
+            try {
+                repository.prepareManualLogin(expected)
+                val config = repository.settings.first()
+                val route = if (config.routeMode == RouteMode.DIRECT.name) RouteMode.DIRECT else RouteMode.WEBVPN
+                interactive = InteractiveLogin(
+                    expected, "", config.activeUsername.isNotBlank() && config.rememberPassword, silent = false, manual = true,
+                )
+                webAuthState.value = AutomatedWebAuth(
+                    router.resolveUrl(CampusService.EAMS, CampusRepository.HOME, route),
+                    credentials = null, idToken = null, silentOnly = false, manual = true,
+                )
+                opened = true
+            } finally {
+                if (!opened) loginState.update { it.copy(submitting = false, statusText = null, error = "无法打开统一身份认证") }
+            }
+        }
+    }
+
+    fun onWebAuthResult(result: SchoolAuthResult) {
+        val pending = interactive ?: return
+        interactive = null
+        webAuthState.value = null
+        replaceWork {
+            if (!pending.silent) {
+                loginState.update { it.copy(submitting = true, statusText = "正在同步教务会话…") }
+            }
+            try {
+                when (result) {
+                    is SchoolAuthResult.Completed -> {
+                        val outcome = repository.finishInteractiveLogin(
+                            pending.username, pending.password, pending.remember, result.url, manual = pending.manual,
+                        )
+                        if (pending.silent) {
+                            if (outcome is SchoolLoginOutcome.Success) {
+                                profileDiagnosticLog.recordNote("auth", "silent webview relogin ok")
+                                refreshData(showResult = pending.showResultOnComplete)
+                            } else {
+                                profileDiagnosticLog.recordNote("auth", "silent webview finish failed: ${outcome.javaClass.simpleName}")
+                                repository.markAuthExpired()
+                                if (pending.showResultOnComplete) {
+                                    profileDiagnosticLog.record(ProfileDiagnosticLog.Event.AUTH_EXPIRED)
+                                    report("教务登录已过期，请重新登录")
+                                }
+                            }
+                        } else {
+                            handleLogin(outcome)
+                        }
+                    }
+                    SchoolAuthResult.Cancelled, is SchoolAuthResult.Failed -> {
+                        repository.cancelInteractiveLogin()
+                        if (pending.silent) {
+                            val reason = (result as? SchoolAuthResult.Failed)?.message ?: "cancelled/risk"
+                            profileDiagnosticLog.recordNote("auth", "silent webview failed: $reason")
+                            repository.markAuthExpired()
+                            if (pending.showResultOnComplete) {
+                                profileDiagnosticLog.record(ProfileDiagnosticLog.Event.AUTH_EXPIRED)
+                                report("教务登录已过期，请重新登录")
+                            }
+                        } else {
+                            val msg = when (result) {
+                                SchoolAuthResult.Cancelled -> "已取消认证"
+                                is SchoolAuthResult.Failed -> result.message.ifBlank { "自动认证失败，请重试" }
+                                else -> "认证失败，请重试"
+                            }
+                            loginState.update { it.copy(error = msg) }
+                        }
+                    }
+                }
+            } catch (_: IOException) {
+                repository.cancelInteractiveLogin()
+                if (!pending.silent) loginState.update { it.copy(error = "无法连接教务服务，请重试") }
+            } catch (_: GeneralSecurityException) {
+                repository.cancelInteractiveLogin()
+                if (!pending.silent) loginState.update { it.copy(error = "无法保存教务凭据，请重试") }
+            } finally {
+                if (!pending.silent) {
+                    loginState.update { it.copy(submitting = false, statusText = null) }
+                }
+            }
+        }
+    }
+
+    private suspend fun handleLogin(result: SchoolLoginOutcome) {
+        when (result) {
+            is SchoolLoginOutcome.Success -> {
+                loginState.value = CampusLoginState()
+                refreshData()
+            }
+            is SchoolLoginOutcome.InvalidCredentials -> loginState.update { it.copy(error = result.message) }
+            is SchoolLoginOutcome.AccountLocked -> loginState.update { it.copy(error = result.message) }
+            is SchoolLoginOutcome.NetworkError -> loginState.update { it.copy(error = result.message) }
+            is SchoolLoginOutcome.NeedsInteractiveAuth -> loginState.update { it.copy(error = result.reason) }
+        }
+    }
+
+    fun logout(switchIdentity: Boolean = false) {
+        if (login.value.visible || activity.value.changingAccount || activity.value.starting) return
+        replaceWork {
+            activityState.update { it.copy(changingAccount = true, message = null) }
+            try {
+                repository.logout()
+                if (switchIdentity) loginState.value = CampusLoginState(visible = true)
+            } finally {
+                activityState.update { it.copy(changingAccount = false) }
+            }
+        }
+    }
+
+    fun setLiveCourseEnabled(enabled: Boolean) = updateSettings { repository.setLiveCourseEnabled(enabled) }
+    fun setRemindLeadMinutes(minutes: Int) = updateSettings { repository.setRemindLeadMinutes(minutes) }
+    fun setRouteMode(mode: RouteMode) = updateSettings { repository.setRouteMode(mode) }
+    fun setThemeMode(mode: String) = updateSettings(requiresStableAccount = false) { preferences.setThemeMode(mode) }
+
+    fun setHideFromRecents(enabled: Boolean) = push.setHideFromRecents(enabled)
+
+    internal fun clearBusinessCache(clearStudy: suspend () -> Unit) =
+        maintainLocalData("已清除本地业务缓存") {
+            repository.clearBusinessCache()
+            classroomRepository.clearCache()
+            clearStudy()
+        }
+
+    internal fun logoutChaoxing(logoutStudy: suspend () -> Unit) =
+        maintainLocalData("已退出学习通会话", logoutStudy)
+
+    internal fun clearAllCredentials(clearStudy: suspend () -> Unit) =
+        maintainLocalData("已清除教务与学习通登录凭据及会话") {
+            try {
+                repository.logout()
+            } finally {
+                clearStudy()
+            }
+        }
+
+    private fun maintainLocalData(success: String, operation: suspend () -> Unit) {
+        if (login.value.visible || activity.value.starting || activity.value.changingAccount || webAuth.value != null) return
+        activityState.update { it.copy(changingAccount = true, message = null) }
+        replaceWork {
+            try {
+                operation()
+                report(success)
+            } finally {
+                activityState.update { it.copy(changingAccount = false) }
+            }
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) =
+        updateSettings(requiresStableAccount = false) { preferences.setAutoCheckUpdates(enabled) }
+
+    fun setIncludeBetaUpdates(enabled: Boolean) =
+        updateSettings(requiresStableAccount = false) { preferences.setIncludeBetaUpdates(enabled) }
+
+    fun checkAppUpdate() = checkAppUpdate(automatic = false)
+
+    internal fun checkStartupUpdate() = checkAppUpdate(automatic = true)
+
+    private var startupUpdateChecked = false
+
+    private fun checkAppUpdate(automatic: Boolean) {
+        if (updateState.value.checking || updateState.value.installing) return
+        if (automatic && startupUpdateChecked) return
+        if (automatic) startupUpdateChecked = true
+        updateState.update { it.copy(checking = true, message = null) }
+        viewModelScope.launch {
+            val config = preferences.settings.first()
+            if (automatic && !config.autoCheckUpdates) {
+                updateState.update { it.copy(checking = false) }
+                return@launch
+            }
+            when (val res = updater.checkUpdate(config.includeBetaUpdates)) {
+                is UpdateCheckResult.Available -> {
+                    updateState.value = ProfileUpdateState(stable = res.stable, available = res.manifest, beta = res.isBeta)
+                    if (automatic) {
+                        report("发现新版本 v${res.manifest.versionName}，可在「我的 → 软件更新」查看")
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> updateState.value = ProfileUpdateState(
+                    stable = res.stable,
+                    message = res.stable?.let { "当前本地 v${BuildConfig.VERSION_NAME}（远端正式版 v${it.versionName}），已是最新" }
+                        ?: "当前本地 v${BuildConfig.VERSION_NAME}，已是最新。发布清单暂无正式版。",
+                )
+                is UpdateCheckResult.Failure -> updateState.update { it.copy(checking = false, message = res.detail) }
+            }
+        }
+    }
+
+    internal fun installUpdate(manifest: UpdateManifest) {
+        val current = updateState.value
+        if (current.checking || current.installing || current.available != manifest) return
+        updateState.update { it.copy(installing = true, message = "正在下载并校验安装包…") }
+        viewModelScope.launch {
+            val result = updater.downloadAndVerifyApk(manifest) { }
+            val message = result.fold(
+                onSuccess = { if (updater.installApk(it)) "已打开系统安装器" else "无法打开安装器，请检查安装未知应用权限" },
+                onFailure = { "下载更新失败：${it.message ?: "请稍后重试"}" },
+            )
+            updateState.update { it.copy(installing = false, message = message) }
+        }
+    }
+
+    fun testAlarm() = report(when (push.scheduleDelayedTest().delivery) {
+        AlarmDelivery.EXACT -> "已安排 10 秒精确闹钟"
+        AlarmDelivery.INEXACT -> "已安排测试闹钟，系统可能延后送达"
+        AlarmDelivery.UNAVAILABLE -> "无法安排闹钟，请检查通知权限"
+    })
+
+    fun previewLiveCourse() = report(when (push.startLivePreview()) {
+        LivePreviewResult.FOREGROUND_REQUESTED -> "已启动课程实况预览"
+        LivePreviewResult.NOTIFICATION_FALLBACK -> "已通过普通通知显示实况预览"
+        LivePreviewResult.UNAVAILABLE -> "无法启动实况预览，请检查通知权限"
+    })
+
+    fun consumeRoute() = push.consumePendingRoute()
+    fun clearMessage() = activityState.update { it.copy(message = null) }
+
+    fun setVisualEffectMode(mode: cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode) =
+        updateSettings(requiresStableAccount = false) { preferences.setVisualEffectMode(mode.key) }
+
+    fun setOnboardingCompleted(completed: Boolean) =
+        updateSettings(requiresStableAccount = false) { preferences.setOnboardingCompleted(completed) }
+
+    private suspend fun refreshData(showResult: Boolean = false) {
+        activityState.update { it.copy(refreshing = true, message = null) }
+        try {
+            repository.refresh()
+            if (repository.hasPendingSilentInteractive()) {
+                profileDiagnosticLog.recordNote("auth", "refresh silent relogin switching to webview")
+                handleSilentAttempt(repository.trySilentAutoLogin(), showResultOnComplete = showResult)
+                return
+            }
+            if (showResult) {
+                val snapshot = data.value
+                val trusted = setOf(DataTrustLevel.TRUSTED_EMPTY, DataTrustLevel.TRUSTED_LIVE)
+                val (message, event) = when {
+                    snapshot.authExpired -> "教务登录已过期，请重新登录" to ProfileDiagnosticLog.Event.AUTH_EXPIRED
+                    snapshot.courses.trust in trusted && snapshot.exams.trust in trusted ->
+                        "课表与考试已同步" to ProfileDiagnosticLog.Event.SYNC_COMPLETE
+                    else -> "课表或考试同步未完成，请稍后重试" to ProfileDiagnosticLog.Event.SYNC_INCOMPLETE
+                }
+                profileDiagnosticLog.record(event)
+                report(message)
+            }
+        } finally {
+            activityState.update { it.copy(refreshing = false) }
+        }
+    }
+
+    private fun updateSettings(requiresStableAccount: Boolean = true, action: suspend () -> Unit) {
+        if (requiresStableAccount && (activity.value.changingAccount || activity.value.starting)) return
+        viewModelScope.launch {
+            try {
+                action()
+            } catch (_: IOException) {
+                report("无法保存设置，请重试")
+            }
+        }
+    }
+
+    private fun runWork(action: suspend () -> Unit) {
+        if (work?.isActive == true) return
+        replaceWork(action)
+    }
+
+    private fun replaceWork(action: suspend () -> Unit) {
+        val previous = work
+        work = viewModelScope.launch {
+            previous?.cancelAndJoin()
+            try {
+                action()
+            } catch (_: IOException) {
+                report("无法读取或保存教务数据，请重试")
+            } catch (_: GeneralSecurityException) {
+                report("无法读取或清除教务凭据，请重试")
+            } catch (_: android.database.sqlite.SQLiteException) {
+                report("无法读取或保存本地教务数据，请重试")
+            }
+        }
+    }
+
+    private fun report(message: String) = activityState.update { it.copy(message = message) }
+
+    override fun onCleared() {
+        interactive = null
+        super.onCleared()
+    }
+}

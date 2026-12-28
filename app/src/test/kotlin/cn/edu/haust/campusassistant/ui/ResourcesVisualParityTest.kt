@@ -1,0 +1,153 @@
+package cn.edu.haust.campusassistant.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
+import cn.edu.haust.campusassistant.core.designsystem.KeXiaoMiaoTheme
+import cn.edu.haust.campusassistant.feature.resources.ResourcesContent
+import cn.edu.haust.campusassistant.feature.resources.ResourcesHubTab
+import cn.edu.haust.campusassistant.feature.resources.ResourcesUiState
+import cn.edu.haust.scraper.resources.AiNewsItem
+import cn.edu.haust.scraper.resources.CampusCatalog
+import cn.edu.haust.scraper.resources.ResourceItem
+import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w412dp-h915dp-xxhdpi")
+class ResourcesVisualParityTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private fun sampleState(): ResourcesUiState {
+        val resources = listOf(
+            ResourceItem(
+                id = "r1",
+                title = "高等数学 A（上）近五年期末真题与详析",
+                discipline = "高等数学与理化",
+                course = "高等数学 A",
+                materialType = "历年真题",
+                fileType = "pdf",
+                fileSizeBytes = 3_420_000L,
+                year = "2025",
+                summary = "整理河科大近五年统考真题，附考点分布与压轴题详解。",
+                r2Url = "https://files.luoyangcampus.cn/docs/math-2025.pdf",
+            ),
+            ResourceItem(
+                id = "r2",
+                title = "机械精度设计与检测复习大纲（含公差表）",
+                discipline = "机械与车辆",
+                course = "机械精度设计与检测",
+                materialType = "复习大纲",
+                fileType = "docx",
+                fileSizeBytes = 1_280_000L,
+                year = "2026",
+                summary = "覆盖形位公差、尺寸链计算、表面粗糙度高频考点。",
+                r2Url = "https://files.luoyangcampus.cn/docs/mech-2026.docx",
+            ),
+        )
+        val aiNews = listOf(
+            AiNewsItem(
+                id = "ai1",
+                title = "大学生高效使用 AI 辅助文献阅读与公式推导指南",
+                category = "科研效率",
+                summary = "结合 PDF 论文精读与提示词模板，快速梳理研究脉络。",
+                keyPoints = listOf("结构化提炼摘要与实验结论", "公式推导逐步核验防幻觉"),
+                content = "完整教程正文...",
+                sourceName = "河科汇编辑部",
+                publishedAt = "2026-12-14",
+            ),
+        )
+        return ResourcesUiState(
+            catalog = CampusCatalog(
+                schemaVersion = 1,
+                updatedAt = "2026-12-15T10:00:00Z",
+                resources = resources,
+                aiNews = aiNews,
+            ),
+            syncNote = "已同步最新",
+            favorites = setOf("r1"),
+        )
+    }
+
+    @Test
+    fun resourcesListAndGpaTab_lightTheme() {
+        var loginOpened = false
+        var assistantOpened = false
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = false) {
+                var state by remember { mutableStateOf(sampleState()) }
+                Box(Modifier.fillMaxSize().background(IrisKeepsake.palette.ground)) {
+                    ResourcesContent(
+                        state = state,
+                        onToggleFavorite = { id ->
+                            val next = if (id in state.favorites) state.favorites - id else state.favorites + id
+                            state = state.copy(favorites = next)
+                        },
+                        onLogin = { loginOpened = true },
+                        onOpenAssistant = { assistantOpened = true },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("河科汇资料库").assertIsDisplayed()
+        composeRule.onNodeWithText("高等数学 A（上）近五年期末真题与详析").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/resources_list_light.png")
+
+        composeRule.onNodeWithText("成绩绩点").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("登录教务同步真实成绩").assertIsDisplayed()
+        composeRule.onNodeWithText("本地手动试算（非官方成绩）").assertIsDisplayed()
+        composeRule.onNodeWithText("目标 GPA 反推").assertIsDisplayed()
+        composeRule.onNodeWithText("5.0 试算绩点").assertDoesNotExist()
+        composeRule.onNodeWithText("3.667").assertDoesNotExist()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/resources_gpa_light.png")
+        composeRule.onNodeWithText("登录教务").performClick()
+        composeRule.runOnIdle { assertTrue(loginOpened) }
+
+        composeRule.onNodeWithText("AI资讯").performClick()
+        composeRule.onNodeWithText("AI 助手对话").performClick()
+        composeRule.runOnIdle { assertTrue(assistantOpened) }
+        composeRule.onNodeWithText("校园").performClick()
+        composeRule.onNodeWithText("目录暂无校园公告或招聘信息").assertIsDisplayed()
+    }
+
+    @Test
+    fun resourcesList_darkThemeAndDocxPreview() {
+        val state = sampleState()
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = true) {
+                Box(Modifier.fillMaxSize().background(IrisKeepsake.palette.ground)) {
+                    ResourcesContent(
+                        state = state,
+                        initialTab = ResourcesHubTab.RESOURCES,
+                        initialPreviewResource = state.catalog.resources[1],
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("DOCX 原生文档").assertIsDisplayed()
+        composeRule.onNodeWithText("系统应用打开").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/resources_preview_dark.png")
+    }
+}
