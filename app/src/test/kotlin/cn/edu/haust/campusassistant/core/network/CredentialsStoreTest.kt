@@ -42,4 +42,21 @@ class CredentialsStoreTest {
         assertEquals("2••••3", status.school.maskedUsername)
         assertEquals("SavedCredentials(redacted)", SavedCredentials("221401010123", "my-password").toString())
     }
+
+    @Test
+    fun casIdTokenRoundTripsRedactsAndClearsWithSchool() {
+        val storage = FakeStorage()
+        val store = CredentialsStore(storage)
+        val savedAt = 1_700_000_000_000L
+
+        store.writeCasIdToken("221401010123", "tok-secret-value", savedAt)
+        val token = store.readCasIdToken()
+        assertEquals("221401010123", token?.username)
+        assertEquals("tok-secret-value", token?.token)
+        assertEquals(savedAt, token?.savedAtMs)
+        assertEquals("SavedCasToken(redacted)", token.toString())
+
+        store.clearSchool()
+        assertNull(store.readCasIdToken())
+    }
 }

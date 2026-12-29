@@ -125,8 +125,12 @@ class ChaoxingViewModel @Inject constructor(
                 is ScrapeResult.TrustedEmpty -> _uiState.update {
                     it.copy(activitiesLoading = false, activities = emptyList(), activitiesError = null)
                 }
-                is ScrapeResult.AuthExpired -> _uiState.update {
-                    it.copy(activitiesLoading = false, authExpired = true, activitiesError = "学习通登录已过期")
+                is ScrapeResult.AuthExpired -> _uiState.update { cur ->
+                    if (cur.dashboard != null) {
+                        cur.copy(activitiesLoading = false, activitiesError = "课堂活动会话需刷新，请点击重试")
+                    } else {
+                        cur.copy(activitiesLoading = false, authExpired = true, activitiesError = "学习通登录已过期")
+                    }
                 }
                 is ScrapeResult.NetworkOrParseError -> _uiState.update {
                     it.copy(activitiesLoading = false, activitiesError = res.detail)
@@ -154,8 +158,12 @@ class ChaoxingViewModel @Inject constructor(
                 is ScrapeResult.TrustedEmpty -> _uiState.update {
                     it.copy(progressLoading = false, progress = emptyList(), progressError = null)
                 }
-                is ScrapeResult.AuthExpired -> _uiState.update {
-                    it.copy(progressLoading = false, authExpired = true, progressError = "学习通登录已过期")
+                is ScrapeResult.AuthExpired -> _uiState.update { cur ->
+                    if (cur.dashboard != null) {
+                        cur.copy(progressLoading = false, progressError = "课程进度会话需刷新，请点击重试")
+                    } else {
+                        cur.copy(progressLoading = false, authExpired = true, progressError = "学习通登录已过期")
+                    }
                 }
                 is ScrapeResult.NetworkOrParseError -> _uiState.update {
                     it.copy(progressLoading = false, progressError = res.detail)

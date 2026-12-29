@@ -122,6 +122,11 @@ class CampusRepository @Inject constructor(
     private val parcelStore = ParcelLocalStore(context)
     private val cache = database.diagnosticCacheDao()
     private val operations = Mutex()
+    private val submoduleRecoverMutex = Mutex()
+    @Volatile
+    private var lastSubmoduleRecoverOkMs: Long = 0L
+    @Volatile
+    var silentWebViewRecover: (suspend (SchoolLoginOutcome.NeedsInteractiveAuth) -> Boolean)? = null
     @Volatile
     private var interactiveRoute: RouteMode? = null
     @Volatile
@@ -131,9 +136,32 @@ class CampusRepository @Inject constructor(
     val settings = preferences.settings
 
     init {
-        val recover: suspend () -> Boolean = { auth.trySilentAutoLogin() is SchoolLoginOutcome.Success }
+        val recover: suspend () -> Boolean = { recoverEamsSessionForSubmodule() }
         EamsElectivesClient.recoverSession = recover
         EamsEvaluationClient.recoverSession = recover
+    }
+
+    private suspend fun recoverEamsSessionForSubmodule(): Boolean = submoduleRecoverMutex.withLock {
+        val now = SystemClock.elapsedRealtime()
+        if (lastSubmoduleRecoverOkMs > 0L && now - lastSubmoduleRecoverOkMs < 5_000L) {
+            return@withLock true
+        }
+        when (val outcome = auth.trySilentAutoLogin(force = true, preferWebVpn = true)) {
+            is SchoolLoginOutcome.Success -> {
+                cookies.flush()
+                lastSubmoduleRecoverOkMs = SystemClock.elapsedRealtime()
+                true
+            }
+            is SchoolLoginOutcome.NeedsInteractiveAuth -> {
+                val ok = silentWebViewRecover?.invoke(outcome) == true
+                if (ok) {
+                    cookies.flush()
+                    lastSubmoduleRecoverOkMs = SystemClock.elapsedRealtime()
+                }
+                ok
+            }
+            else -> false
+        }
     }
 
     fun hasPendingSilentInteractive(): Boolean {
@@ -249,9 +277,13 @@ class CampusRepository @Inject constructor(
                 if (differentAccount) discardInteractiveSession()
                 // Keep cached login state while silent WebView fallback is pending or on transient network error
                 // (mirrors legacy haust-app finalizeLoggedOut policy to avoid false "session expired" banners).
+                val hasSavedCreds = runCatching {
+                    withContext(Dispatchers.IO) { credentials.readSchool() != null }
+                }.getOrDefault(false)
                 val deferredOrTransient = !differentAccount && (
                     lastSilentOutcome is SchoolLoginOutcome.NeedsInteractiveAuth ||
-                        lastSilentOutcome is SchoolLoginOutcome.NetworkError
+                        lastSilentOutcome is SchoolLoginOutcome.NetworkError ||
+                        (lastSilentOutcome == null && hasSavedCreds)
                 )
                 if (deferredOrTransient) {
                     return@run previous
@@ -360,13 +392,15 @@ class CampusRepository @Inject constructor(
         remember: Boolean,
         landingUrl: String,
         manual: Boolean = false,
+        silent: Boolean = false,
     ): SchoolLoginOutcome = operations.withLock {
         val mode = if (landingUrl.toHttpUrlOrNull()?.host == CampusService.EAMS.webVpnHost) {
             RouteMode.WEBVPN
         } else RouteMode.DIRECT
         val home = http.fetchWithAutoRoute(CampusService.EAMS, HOME, mode = mode)
         if (home !is HttpOutcome.Success || !isEamsUrl(home.finalUrl)) {
-            discardInteractiveSession()
+            if (!silent) discardInteractiveSession()
+            else pendingSilentInteractive = null
             return@withLock SchoolLoginOutcome.NetworkError("无法确认教务登录，请重新认证")
         }
 
@@ -375,7 +409,8 @@ class CampusRepository @Inject constructor(
             withContext(Dispatchers.Default) { CourseTableParser.extractMeta(home.body).studentId }
         }
         if (timetable is ScrapeResult.AuthExpired) {
-            discardInteractiveSession()
+            if (!silent) discardInteractiveSession()
+            else pendingSilentInteractive = null
             return@withLock SchoolLoginOutcome.NetworkError("网页认证尚未建立教务会话，请重试")
         }
         if (manual && studentId.isBlank()) {
@@ -388,14 +423,20 @@ class CampusRepository @Inject constructor(
         }
         val verifiedUsername = studentId.ifBlank { username }
         withContext(Dispatchers.IO) {
+            cookies.flush()
             if (remember && password.isNotEmpty()) credentials.writeSchool(verifiedUsername, password)
             else if (!remember) credentials.clearSchool()
             preferences.setSchoolLogin(verifiedUsername, remember)
         }
+        auth.markInteractiveAuthSucceeded()
         pendingSilentInteractive = null
         interactiveRoute = mode
         showAccount(verifiedUsername)
-        SchoolLoginOutcome.Success(verifiedUsername, viaSilentAutoLogin = false)
+        SchoolLoginOutcome.Success(verifiedUsername, viaSilentAutoLogin = silent)
+    }
+
+    suspend fun clearPendingSilentInteractive() = operations.withLock {
+        pendingSilentInteractive = null
     }
 
     suspend fun cancelInteractiveLogin() = operations.withLock { discardInteractiveSession() }
