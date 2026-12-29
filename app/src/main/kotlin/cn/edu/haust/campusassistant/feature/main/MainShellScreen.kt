@@ -84,6 +84,7 @@ import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.campusassistant.data.termMonday
 import androidx.compose.ui.platform.LocalContext
 import cn.edu.haust.campusassistant.core.shortcuts.AlipayShortcuts
+import cn.edu.haust.campusassistant.core.shortcuts.AppShortcutsManager
 import cn.edu.haust.campusassistant.feature.academics.AcademicsScreen
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveBucketId
 import cn.edu.haust.campusassistant.feature.assistant.LocalAssistantScreen
@@ -186,6 +187,9 @@ fun MainShellScreen(
             null -> null
         }
         if (event != null) AnonymousDauTracker.trackEvent(dauContext, event)
+        if (tabs.getOrNull(pager.currentPage) == AppTab.CHARGERS) {
+            AppShortcutsManager.reportUsed(dauContext, AppShortcutsManager.ROUTE_CHARGERS)
+        }
     }
     var profileDetailOpen by remember { mutableStateOf(false) }
     val profileDetailVisible = profileDetailOpen && pager.currentPage == AppTab.PROFILE.ordinal
@@ -265,7 +269,10 @@ fun MainShellScreen(
         closeAllSubpages()
         when (target) {
             ShellRouteTarget.NOTICES -> showNotices = true
-            ShellRouteTarget.SCHEDULE -> showSchedule = true
+            ShellRouteTarget.SCHEDULE -> {
+                showSchedule = true
+                AppShortcutsManager.reportUsed(appContext, AppShortcutsManager.ROUTE_SCHEDULE)
+            }
             ShellRouteTarget.MENTORS -> showMentors = true
             ShellRouteTarget.EXAMS -> {
                 showExams = true
@@ -274,12 +281,19 @@ fun MainShellScreen(
             ShellRouteTarget.GRADES -> {
                 showExams = false
                 showAcademics = true
+                AppShortcutsManager.reportUsed(appContext, AppShortcutsManager.ROUTE_GRADES)
             }
-            ShellRouteTarget.ELECTIVES -> showElectives = true
+            ShellRouteTarget.ELECTIVES -> {
+                showElectives = true
+                AppShortcutsManager.reportUsed(appContext, AppShortcutsManager.ROUTE_ELECTIVES)
+            }
             ShellRouteTarget.EVALUATION -> showEvaluation = true
             ShellRouteTarget.STUDY -> pager.scrollToPage(AppTab.STUDY.ordinal)
             ShellRouteTarget.RESOURCES -> pager.scrollToPage(AppTab.RESOURCES.ordinal)
-            ShellRouteTarget.CHARGERS -> pager.scrollToPage(AppTab.CHARGERS.ordinal)
+            ShellRouteTarget.CHARGERS -> {
+                pager.scrollToPage(AppTab.CHARGERS.ordinal)
+                AppShortcutsManager.reportUsed(appContext, AppShortcutsManager.ROUTE_CHARGERS)
+            }
             ShellRouteTarget.PROFILE -> pager.scrollToPage(AppTab.PROFILE.ordinal)
             ShellRouteTarget.HOME -> pager.scrollToPage(AppTab.HOME.ordinal)
         }
