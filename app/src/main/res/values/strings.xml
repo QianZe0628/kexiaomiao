@@ -6,4 +6,9 @@
     <string name="widget_week_desc">完整周一至周日课程网格，自动高亮今日列</string>
     <string name="widget_status_label">校园状态</string>
     <string name="widget_status_desc">聚合最近考试倒计时、学习通未完成待办与宿舍电费</string>
+    <string name="shortcut_chargers_label">充电桩</string>
+    <string name="shortcut_electives_label">选课中心</string>
+    <string name="shortcut_grades_label">成绩绩点</string>
+    <string name="tile_charger_label">充电桩空口</string>
+    <string name="tile_course_label">下节课</string>
 </resources>

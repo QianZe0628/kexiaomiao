@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shortcut_schedule"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_schedule"
+        android:shortcutShortLabel="@string/widget_today_label">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.edu.haust.campusassistant"
+            android:targetClass="cn.edu.haust.campusassistant.MainActivity">
+            <extra android:name="haust_push_route" android:value="schedule" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="shortcut_chargers"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_chargers"
+        android:shortcutShortLabel="@string/shortcut_chargers_label">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.edu.haust.campusassistant"
+            android:targetClass="cn.edu.haust.campusassistant.MainActivity">
+            <extra android:name="haust_push_route" android:value="chargers" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="shortcut_electives"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_electives"
+        android:shortcutShortLabel="@string/shortcut_electives_label">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.edu.haust.campusassistant"
+            android:targetClass="cn.edu.haust.campusassistant.MainActivity">
+            <extra android:name="haust_push_route" android:value="electives" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="shortcut_grades"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_grades"
+        android:shortcutShortLabel="@string/shortcut_grades_label">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.edu.haust.campusassistant"
+            android:targetClass="cn.edu.haust.campusassistant.MainActivity">
+            <extra android:name="haust_push_route" android:value="grades" />
+        </intent>
+    </shortcut>
+</shortcuts>
