@@ -114,7 +114,7 @@ class ChaoxingViewModel @Inject constructor(
 
     fun loadActivities(force: Boolean = false) {
         val state = _uiState.value
-        if (state.settings.examSafeMode || state.activitiesLoading || state.dashboard == null) return
+        if (!state.canReadCourses || state.activitiesLoading) return
         activitiesJob?.cancel()
         _uiState.update { it.copy(activitiesLoading = true, activitiesError = null) }
         activitiesJob = viewModelScope.launch {
@@ -143,7 +143,7 @@ class ChaoxingViewModel @Inject constructor(
 
     fun loadProgress(force: Boolean = false) {
         val state = _uiState.value
-        if (state.settings.examSafeMode || state.progressLoading || state.dashboard == null) return
+        if (!state.canReadCourses || state.progressLoading) return
         progressJob?.cancel()
         _uiState.update { it.copy(progressLoading = true, progressError = null) }
         progressJob = viewModelScope.launch {
@@ -170,11 +170,25 @@ class ChaoxingViewModel @Inject constructor(
         }
     }
 
+    private val ChaoxingUiState.canReadCourses: Boolean
+        get() = dashboard != null && !authExpired && !loggingOut && !showLogin && !settings.examSafeMode
+
+    private fun stopSync() {
+        refreshJob?.cancel()
+        activitiesJob?.cancel()
+        progressJob?.cancel()
+        _uiState.update { it.copy(loading = false, activitiesLoading = false, progressLoading = false) }
+    }
+
     fun toggleExamSafeMode(enabled: Boolean) {
-        repository.updateSettings { it.copy(examSafeMode = enabled) }
-        if (!enabled) {
-            refresh(force = true)
+        if (enabled) {
+            stopSync()
+            _uiState.update { it.copy(showLogin = false) }
+            authController.cancel()
         }
+        repository.updateSettings { it.copy(examSafeMode = enabled) }
+        _uiState.update { it.copy(settings = repository.settings.value) }
+        if (!enabled) refresh(force = true)
     }
 
     fun updateSettings(transform: (ChaoxingSettingsState) -> ChaoxingSettingsState) {
@@ -195,9 +209,10 @@ class ChaoxingViewModel @Inject constructor(
     }
 
     fun toggleManualDone(key: String, title: String) {
+        if (_uiState.value.loggingOut || _uiState.value.dashboard == null) return
         val markedDone = repository.toggleManualDone(key)
-        undoJob?.cancel()
         if (markedDone) {
+            undoJob?.cancel()
             _uiState.update { it.copy(undoToast = ChaoxingUndoToast(key, title)) }
             undoJob = viewModelScope.launch {
                 delay(4200L)
@@ -215,8 +230,10 @@ class ChaoxingViewModel @Inject constructor(
         repository.unmarkManualDone(toast.key)
     }
 
-    fun recordDownload(record: cn.edu.haust.scraper.chaoxing.ChaoxingDownloadRecord) =
-        repository.recordDownload(record)
+    fun recordDownload(record: ChaoxingDownloadRecord) {
+        val state = _uiState.value
+        if (!state.loggingOut && state.dashboard != null) repository.recordDownload(record)
+    }
 
     fun clearDownloadHistory() = repository.clearDownloadHistory()
 
@@ -224,7 +241,8 @@ class ChaoxingViewModel @Inject constructor(
 
     fun openLogin() {
         val state = _uiState.value
-        if (state.loading || state.loggingOut || state.showLogin) return
+        if (state.loading || state.loggingOut || state.showLogin || state.settings.examSafeMode) return
+        stopSync()
         _uiState.update { it.copy(showLogin = true, error = null) }
     }
 
@@ -232,8 +250,8 @@ class ChaoxingViewModel @Inject constructor(
         if (!_uiState.value.showLogin) return
         _uiState.update { it.copy(showLogin = false) }
         when (result) {
-            is SchoolAuthResult.Completed -> refresh(force = true)
-            is SchoolAuthResult.Failed -> loadDashboard(force = true, loginFailure = result.message)
+            is SchoolAuthResult.Completed -> loadDashboard(force = true, freshSession = true)
+            is SchoolAuthResult.Failed -> loadDashboard(force = true, loginFailure = "学习通登录未完成")
             SchoolAuthResult.Cancelled -> Unit
         }
     }
@@ -244,14 +262,13 @@ class ChaoxingViewModel @Inject constructor(
             ChaoxingUiState(
                 loggingOut = true,
                 settings = it.settings,
-                downloadHistory = it.downloadHistory,
             )
         }
         authController.cancel()
-        refreshJob?.cancel()
-        activitiesJob?.cancel()
-        progressJob?.cancel()
+        val pending = listOfNotNull(refreshJob, activitiesJob, progressJob, undoJob)
+        pending.forEach { it.cancel() }
         viewModelScope.launch {
+            pending.forEach { it.join() }
             val error = try {
                 repository.logout()
                 null
@@ -264,8 +281,7 @@ class ChaoxingViewModel @Inject constructor(
                 ChaoxingUiState(
                     authExpired = true,
                     error = error,
-                    settings = it.settings,
-                    downloadHistory = it.downloadHistory,
+                    settings = repository.settings.value,
                 )
             }
         }
@@ -291,23 +307,39 @@ class ChaoxingViewModel @Inject constructor(
         }
     }
 
-    private fun loadDashboard(force: Boolean, loginFailure: String? = null) {
+    private fun loadDashboard(force: Boolean, loginFailure: String? = null, freshSession: Boolean = false) {
         val state = _uiState.value
-        if (state.showLogin || state.loggingOut || state.loading) return
-        _uiState.update { it.copy(loading = true, error = null) }
+        if (state.showLogin || state.loggingOut || state.loading || state.settings.examSafeMode) return
+        if (freshSession) undoJob?.cancel()
+        _uiState.update {
+            if (freshSession) {
+                ChaoxingUiState(
+                    loading = true,
+                    settings = it.settings,
+                    manualDone = it.manualDone,
+                    downloadHistory = it.downloadHistory,
+                )
+            } else it.copy(loading = true, error = null)
+        }
         refreshJob = viewModelScope.launch {
+            if (freshSession) {
+                listOfNotNull(activitiesJob, progressJob).forEach { it.join() }
+                repository.clearBusinessCache()
+            }
             val result = repository.fetchDashboard(force = force)
             _uiState.update { current ->
                 val idle = current.copy(loading = false)
                 when (result) {
                     is ScrapeResult.TrustedData -> idle.copy(
                         dashboard = result.data,
-                        activities = result.data.activities.ifEmpty { current.activities },
-                        progress = result.data.progress.ifEmpty { current.progress },
+                        activities = result.data.activities,
+                        progress = result.data.progress,
                         authExpired = false,
                     )
                     is ScrapeResult.TrustedEmpty -> idle.copy(
                         dashboard = ChaoxingDashboard(emptyList(), emptyList(), fetchedAtEpochMs = result.fetchedAtEpochMs),
+                        activities = emptyList(), progress = emptyList(),
+                        activitiesError = null, progressError = null,
                         authExpired = false,
                     )
                     is ScrapeResult.AuthExpired -> idle.copy(authExpired = true, error = loginFailure)
@@ -317,7 +349,7 @@ class ChaoxingViewModel @Inject constructor(
                 }
             }
             val after = _uiState.value
-            if (after.dashboard != null && !after.authExpired && !after.settings.examSafeMode) {
+            if (result is ScrapeResult.TrustedData && after.canReadCourses) {
                 if (after.settings.autoLoadActivities) loadActivities(force = force)
                 if (after.settings.autoLoadProgress) loadProgress(force = force)
             }

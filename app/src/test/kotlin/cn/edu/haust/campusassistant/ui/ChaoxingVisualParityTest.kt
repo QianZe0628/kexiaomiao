@@ -9,11 +9,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.KeXiaoMiaoTheme
@@ -31,6 +37,8 @@ import cn.edu.haust.scraper.chaoxing.ChaoxingWork
 import com.github.takahirom.roborazzi.captureRoboImage
 import java.time.LocalDateTime
 import java.time.ZoneId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -206,6 +214,103 @@ class ChaoxingVisualParityTest {
         }
         composeRule.onNodeWithText("学习设置").assertIsDisplayed()
         composeRule.onNodeWithText("按课程忽略（忽略后各标签均隐藏）").assertIsDisplayed()
-        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chaoxing_settings_light.png")
+        composeRule.onNode(isDialog()).captureRoboImage("src/test/snapshots/images/chaoxing_settings_light.png")
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp-xhdpi")
+    fun checkingPersistsImmediatelyCanReverseAndDoesNotOpenCourse() {
+        var state by mutableStateOf(sampleState())
+        val title = "第六章 尺寸链计算作业"
+        val key = "work:c1:w1"
+        var opened = 0
+        composeRule.setContent {
+            TestPage(dark = true) {
+                ChaoxingContent(
+                    state, nowMs = fixedNow + 30 * 60_000, bottomPadding = 12.dp,
+                    onOpenUrl = { _, _ -> opened++ },
+                    onToggleManualDone = { id, text ->
+                        val add = id !in state.manualDone
+                        state = state.copy(
+                            manualDone = if (add) mapOf(id to fixedNow) else emptyMap(),
+                            undoToast = if (add) ChaoxingUndoToast(id, text) else null,
+                        )
+                    },
+                    onUndoManualDone = { state = state.copy(manualDone = emptyMap(), undoToast = null) },
+                )
+            }
+        }
+        composeRule.onNodeWithText("距截止 · 作业").assertIsDisplayed()
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.onNodeWithContentDescription("标记完成：$title").performClick()
+            assertTrue(key in state.manualDone)
+            composeRule.mainClock.advanceTimeBy(345L)
+            composeRule.onNodeWithContentDescription("撤销完成：$title").assertIsOn()
+            composeRule.capturePage("chaoxing_check_dark")
+            composeRule.onNodeWithText("撤销").performClick()
+            composeRule.mainClock.advanceTimeBy(900L)
+            composeRule.onNodeWithContentDescription("标记完成：$title").assertIsOff().performClick()
+            composeRule.mainClock.advanceTimeBy(1300L)
+            composeRule.onNodeWithContentDescription("标记完成：$title").assertDoesNotExist()
+            composeRule.onNodeWithText("撤销").performClick()
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+        composeRule.onNodeWithContentDescription("标记完成：$title").assertIsDisplayed()
+        composeRule.runOnIdle { assertTrue(state.manualDone.isEmpty() && opened == 0) }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp-xhdpi")
+    fun errorsDoNotImplyNothingDue() {
+        val empty = ChaoxingUiState(dashboard = ChaoxingDashboard(emptyList(), emptyList(), fetchedAtEpochMs = fixedNow))
+        var state by mutableStateOf(ChaoxingUiState(loading = true))
+        var retryCount = 0
+        composeRule.setContent {
+            TestPage(dark = false) {
+                ChaoxingContent(state, nowMs = fixedNow, onRefresh = { _, _ -> retryCount++ })
+            }
+        }
+        composeRule.onNodeWithText("正在同步学习通…").assertIsDisplayed()
+        composeRule.capturePage("chaoxing_sync_light")
+        composeRule.runOnIdle { state = ChaoxingUiState(error = "untrusted response") }
+        composeRule.onNodeWithText("重试").performClick()
+        composeRule.runOnIdle { assertEquals(1, retryCount); state = empty.copy(authExpired = true) }
+        composeRule.onNodeWithText("重新登录").assertIsDisplayed()
+        composeRule.onNodeWithText("当前没有未完成待办").assertDoesNotExist()
+        composeRule.runOnIdle { state = empty.copy(activitiesError = "offline") }
+        composeRule.onNodeWithText("课堂活动未同步").assertIsDisplayed()
+        composeRule.onNodeWithText("当前没有未完成待办").assertDoesNotExist()
+        composeRule.runOnIdle { state = empty }
+        composeRule.onNodeWithText("当前没有未完成待办").assertIsDisplayed()
+        composeRule.capturePage("chaoxing_empty_light")
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp-xhdpi")
+    fun searchByTeacherAndRequireTwoTapsToIgnore() {
+        var ignored: String? = null
+        composeRule.setContent {
+            TestPage(dark = true) {
+                ChaoxingContent(
+                    sampleState(), initialSection = ChaoxingSection.MATERIALS, nowMs = fixedNow,
+                    onToggleIgnoreCourse = { ignored = it },
+                )
+            }
+        }
+        composeRule.onNode(hasSetTextAction()).performTextInput("王老师")
+        composeRule.onNodeWithText("高等数学（上）").assertIsDisplayed()
+        composeRule.onNodeWithText("单片机原理及应用").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("清空搜索").performClick()
+        composeRule.onNodeWithText("单片机原理及应用").assertIsDisplayed()
+        composeRule.onNodeWithText("进度").performClick()
+        composeRule.onNodeWithContentDescription("忽略课程：机械精度设计与检测").performClick()
+        composeRule.onNodeWithText("忽略").performClick()
+        composeRule.runOnIdle { assertNull(ignored) }
+        composeRule.onNodeWithText("确认忽略").assertIsDisplayed()
+        composeRule.capturePage("chaoxing_progress_actions_dark")
+        composeRule.onNodeWithText("确认忽略").performClick()
+        composeRule.runOnIdle { assertEquals("机械精度设计与检测", ignored) }
     }
 }

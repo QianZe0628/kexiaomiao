@@ -201,7 +201,7 @@ class ChaoxingRepository @Inject constructor(
                     )
                     val (namedWorks, namedExams) = ChaoxingParser.enrichCourseNames(works, exams, courses)
                     val fetchedAt = System.currentTimeMillis()
-                    val previous = cachedDashboard
+                    val previous = cachedDashboard?.takeIf { courses.isNotEmpty() }
                     val dashboard = ChaoxingDashboard(
                         works = namedWorks,
                         exams = namedExams,
@@ -385,6 +385,12 @@ class ChaoxingRepository @Inject constructor(
                 if (clearCredentials) credentialsStore.clearChaoxing()
                 _manualDone.value = emptyMap()
                 prefs.edit().remove(KEY_MANUAL_DONE).apply()
+                // Only account metadata. The user's saved documents stay on disk.
+                clearDownloadHistory()
+                if (_settings.value.ignoredCourses.isNotEmpty()) {
+                    _settings.value = _settings.value.copy(ignoredCourses = emptyList())
+                    prefs.edit().remove(KEY_IGNORED_COURSES).apply()
+                }
                 clearDashboardCache()
             }
         }

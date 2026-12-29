@@ -1,18 +1,14 @@
-# 1:1 学习通交互契约（第 2 屏迁移验收基准）
 appId: ${APP_ID}
 ---
+# Offline guest. Connected accounts are covered by isolated Compose fixtures.
 - launchApp
 - tapOn: "学习通"
-- assertVisible: "学习通"
-- assertVisible: "设置"
-- assertVisible: "打开 App"
-- assertVisible: "待办"
-- assertVisible: "资料"
-- assertVisible: "进度"
-- tapOn: "资料"
-- tapOn: "进度"
-- tapOn: "待办"
-- tapOn: "设置"
+- tapOn: "更多操作"
+- assertVisible: "打开学习通 App"
+- tapOn: "课程过滤与设置"
 - assertVisible: "学习设置"
-- assertVisible: "按课程忽略（忽略后各标签均隐藏）"
+- assertVisible: "自动加载课程进度"
+- assertVisible: "待办中隐藏签到和通知"
 - tapOn: "关闭"
+- tapOn: "首页"
+- assertVisible: "上滑查看卡片"
