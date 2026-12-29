@@ -39,6 +39,11 @@ data class ElectiveCourse(
     val limitCount: Int?,
     val stdCount: Int?,
     val elected: Boolean,
+    val scheduled: Boolean? = null,
+    val preElected: Boolean = false,
+    val fromOtherRound: Boolean = false,
+    val teachClass: String = "",
+    val weeks: String = "",
 )
 
 /**
@@ -193,7 +198,7 @@ object HaustOnlineElectives {
         .replace(Regex("""[\s:：—–\-《》“”"'()（）,，。.、；;]"""), "")
 
     fun lookup(code: String, name: String): HaustOnlineElectiveEntry? =
-        byCode[normalizeCode(code)] ?: byName[normalizeName(name)]
+        if (code.isBlank()) byName[normalizeName(name)] else byCode[normalizeCode(code)]
 
     private fun isPhysicalRoom(room: String): Boolean {
         val t = room.trim()
@@ -208,24 +213,29 @@ object HaustOnlineElectives {
         scheduleText: String,
         rooms: List<String>,
         isPublicElective: Boolean,
+        scheduled: Boolean? = null,
+        hasSlots: Boolean = false,
+        teachers: String = "",
+        teachClass: String = "",
     ): Pair<Boolean, String> {
         val hasPhysical = rooms.any(::isPhysicalRoom)
         val hit = lookup(code, name)
         if (hit != null) {
             return true to if (hasPhysical) "线上线下" else "线上 · ${hit.platform}"
         }
-        val combined = listOf(name, category, remark, scheduleText).plus(rooms).joinToString(" ")
+        val combined = listOf(name, category, teachClass, remark, scheduleText).plus(rooms).joinToString(" ")
         val match = onlineRegex.find(combined)?.value
         if (match != null) {
             return when {
                 hasPhysical || match == "线上线下" -> true to "线上线下"
                 Regex("超星|尔雅", RegexOption.IGNORE_CASE).containsMatchIn(match) -> true to "线上 · 超星"
                 Regex("智慧树|知到", RegexOption.IGNORE_CASE).containsMatchIn(match) -> true to "线上 · 智慧树"
+                match in setOf("引进在线", "在线公选", "在线课程") -> true to "线上课程"
                 else -> true to match
             }
         }
         if (!hasPhysical && onlineCodeRegex.matches(code.trim())) return true to "线上课程"
-        if (!hasPhysical && (isPublicElective || PublicElectiveCalculator.isPublicElective(category))) {
+        if (!hasPhysical && !hasSlots && teachers.isBlank() && scheduled != true && isPublicElective) {
             return true to "线上 · 无实体教室"
         }
         return false to ""

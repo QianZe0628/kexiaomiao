@@ -316,6 +316,43 @@ class EamsParsersTest {
         assertEquals(LocalTime.of(21, 10) to LocalTime.of(21, 55), PeriodSchedule.timesFor(12, LocalDate.of(2026, 9, 30)))
     }
 
+    @Test
+    fun enrichesScriptedActivitiesWithTheoryTableMetadataAndUnscheduledOnlineCourses() {
+        val bitmap = "0" + "1".repeat(16) + "0".repeat(36)
+        val html = """
+            <html><body>
+            <script>
+            var table0 = new CourseTable(2026, 220);
+            var unitCount = 12;
+            var actTeachers = [{id:1,name:"教师甲"}];
+            var actTeacherName = [];
+            var actTeacherId = [];
+            var activity = new TaskActivity(actTeacherId.join(','), actTeacherName.join(','), "38325(1511088.001)", "电影音乐(1511088.001)", "660", "开元公教5-415多媒体(开元校区)", "$bitmap");
+            index = 1 * unitCount + 9;
+            table0.activities[index][table0.activities[index].length] = activity;
+            </script>
+            <table>
+              <tr><th>序号</th><th>课程</th><th>任课教师</th><th>学分</th><th>总学时</th><th>讲授学时</th><th>上机学时</th><th>起止周</th><th>上课人数</th><th>课程类别</th><th>考核方式</th><th>时间</th><th>地点</th></tr>
+              <tr><td>1</td><td>[1511088]电影音乐</td><td>教师甲</td><td>2</td><td>32</td><td>32</td><td>0</td><td>1-16</td><td>180</td><td>艺体教育类</td><td>考查</td><td>[1-16]</td><td>星期二[10-11节]</td><td>开元公教5-415多媒体</td></tr>
+              <tr><td>2</td><td>[6111707]网络空间安全概论</td><td></td><td>2</td><td>28</td><td>28</td><td>0</td><td>2-14</td><td>190</td><td>自然科学类</td><td>考查</td><td></td><td></td><td></td></tr>
+            </table>
+            </body></html>
+        """.trimIndent()
+        val courses = data(CourseTableParser.parse(html))
+        assertEquals(2, courses.size)
+        val music = courses.single { it.code == "1511088" }
+        assertEquals(2.0, music.credits!!, 0.0)
+        assertEquals("艺体教育类", music.category)
+        assertEquals(2, music.dayOfWeek)
+        assertEquals(10 to 10, music.startPeriod to music.endPeriod)
+        val online = courses.single { it.code == "6111707" }
+        assertEquals("网络空间安全概论", online.name)
+        assertEquals(2.0, online.credits!!, 0.0)
+        assertEquals("自然科学类", online.category)
+        assertEquals(0, online.dayOfWeek)
+        assertEquals(0, online.startPeriod)
+    }
+
     private fun fixture(name: String): String =
         requireNotNull(javaClass.getResource("/fixtures/$name")).readText(Charsets.UTF_8)
 

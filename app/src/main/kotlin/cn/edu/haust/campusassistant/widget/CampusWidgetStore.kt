@@ -129,7 +129,8 @@ object CampusWidgetStore {
             if (today < it) 1 else (ChronoUnit.WEEKS.between(it, today).toInt() + 1).coerceIn(1, 30)
         } ?: 0
 
-        val merged = snapshot.courses.items + customCourses
+        val merged = (snapshot.courses.items + customCourses)
+            .filter { it.dayOfWeek in 1..7 && it.startPeriod > 0 }
         val weekCourses = if (currentWeek > 0) {
             merged.filter { it.weeks.isEmpty() || currentWeek in it.weeks }
         } else {

@@ -5,16 +5,20 @@ import androidx.lifecycle.viewModelScope
 import cn.edu.haust.campusassistant.core.push.NativePushManager
 import cn.edu.haust.campusassistant.core.push.PushContract
 import cn.edu.haust.campusassistant.core.push.PushReminder
+import cn.edu.haust.campusassistant.data.ChargeAdStage
+import cn.edu.haust.campusassistant.data.ChargeAdVisit
+import cn.edu.haust.campusassistant.data.ChargeTrackEventName
 import cn.edu.haust.campusassistant.data.ChargerAnnouncement
 import cn.edu.haust.campusassistant.data.ChargerRepository
 import cn.edu.haust.campusassistant.data.ChargerSnapshot
+import cn.edu.haust.scraper.chargers.ChargerAppConfig
+import cn.edu.haust.scraper.chargers.ChargerCore
 import cn.edu.haust.scraper.chargers.ChargerSiteDetailResponse
 import cn.edu.haust.scraper.chargers.ChargerSiteRow
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -22,9 +26,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+sealed interface ChargeGuideModal {
+    data object SubscribeBg : ChargeGuideModal
+    data class SubscribePort(val row: ChargerSiteRow, val stationId: String, val connectorId: String) : ChargeGuideModal
+    data object LivePermission : ChargeGuideModal
+    data object LivePromoted : ChargeGuideModal
+}
+
 data class ChargersUiState(
     val snapshot: ChargerSnapshot = ChargerSnapshot(),
     val announcements: List<ChargerAnnouncement> = emptyList(),
+    val appConfig: ChargerAppConfig? = null,
     val refreshing: Boolean = false,
     val favorites: Set<String> = emptySet(),
     val selectedSite: ChargerSiteRow? = null,
@@ -34,7 +46,7 @@ data class ChargersUiState(
     val watched: Set<String> = emptySet(),
     val watchBusyKey: String? = null,
     val message: String? = null,
-    val siteFromCache: Boolean = false,
+    val guideModal: ChargeGuideModal? = null,
 )
 
 @HiltViewModel
@@ -46,6 +58,7 @@ class ChargersViewModel @Inject constructor(
         ChargersUiState(
             snapshot = repository.snapshot.value,
             announcements = repository.announcements.value,
+            appConfig = repository.appConfig.value,
             favorites = repository.favorites.value,
         ),
     )
@@ -56,13 +69,7 @@ class ChargersViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             repository.snapshot.collect { snap ->
-                _uiState.update { state ->
-                    val selected = state.selectedSite
-                    state.copy(
-                        snapshot = snap,
-                        selectedSite = selected?.let { old -> snap.rows.firstOrNull { it.key == old.key } ?: old },
-                    )
-                }
+                _uiState.update { it.copy(snapshot = snap) }
             }
         }
         viewModelScope.launch {
@@ -75,56 +82,142 @@ class ChargersViewModel @Inject constructor(
                 _uiState.update { it.copy(announcements = items) }
             }
         }
+        viewModelScope.launch {
+            repository.appConfig.collect { cfg ->
+                _uiState.update { it.copy(appConfig = cfg) }
+            }
+        }
         refresh(poll = false)
+        viewModelScope.launch { repository.fetchAppConfig() }
     }
 
     fun refresh(poll: Boolean = false) {
         if (_uiState.value.refreshing) return
         _uiState.update { it.copy(refreshing = true) }
         viewModelScope.launch {
-            if (!poll) launch { repository.fetchAnnouncements() }
-            try {
-                val snap = repository.fetchStations(poll = poll)
-                _uiState.update { it.copy(snapshot = snap) }
-            } finally {
-                _uiState.update { it.copy(refreshing = false) }
-            }
+            val snap = repository.fetchStations(poll = poll)
+            _uiState.update { it.copy(refreshing = false, snapshot = snap) }
+            if (!poll) repository.fetchAppConfig()
         }
+    }
+
+    fun recomputeDistances(lat: Double, lng: Double) {
+        val updated = repository.recomputeDistances(lat, lng)
+        _uiState.update { it.copy(snapshot = updated) }
     }
 
     fun toggleFavorite(key: String) = repository.toggleFavorite(key)
 
-    fun toggleWatch(row: ChargerSiteRow) {
+    fun showGuide(modal: ChargeGuideModal) {
+        _uiState.update { it.copy(guideModal = modal) }
+    }
+
+    fun clearGuide() {
+        _uiState.update { it.copy(guideModal = null) }
+    }
+
+    fun toggleWatch(row: ChargerSiteRow) = runWatchUpdate(
+        targetKey = row.key,
+        onEnabledGuide = { ChargeGuideModal.SubscribeBg },
+    ) { current ->
+        val enable = row.key !in current
+        val saved = repository.setStationWatch(row, enable).getOrThrow()
+        Triple(row.key, enable, saved)
+    }
+
+    fun togglePortWatch(row: ChargerSiteRow, stationId: String, connectorId: String) {
+        val portKey = ChargerCore.notifyPortKeyOf(row.provider, stationId, connectorId)
+        if (portKey.isBlank()) return
+        runWatchUpdate(
+            targetKey = portKey,
+            onEnabledGuide = { ChargeGuideModal.SubscribePort(row, stationId, connectorId) },
+        ) { current ->
+            val enable = portKey !in current
+            val saved = repository.setPortWatch(row, stationId, connectorId, enable).getOrThrow()
+            Triple(portKey, enable, saved)
+        }
+    }
+
+    private fun runWatchUpdate(
+        targetKey: String,
+        onEnabledGuide: (() -> ChargeGuideModal)? = null,
+        action: suspend (Set<String>) -> Triple<String, Boolean, Set<String>>,
+    ) {
         if (_uiState.value.watchBusyKey != null) return
-        _uiState.update { it.copy(watchBusyKey = row.key, message = null) }
+        _uiState.update { it.copy(watchBusyKey = targetKey, message = null) }
         viewModelScope.launch {
             try {
                 watchLock.withLock {
                     repository.watchedStationKeys().mapCatching { current ->
-                        val enable = row.key !in current
-                        val saved = repository.setStationWatch(row, enable).getOrThrow()
-                        _uiState.update { it.copy(watched = saved) }
-                        if ((row.key in saved) != enable) {
-                            "提醒状态未同步，请稍后重试"
-                        } else if (enable) {
-                            val status = push.status()
-                            if (status.notificationPermissionGranted && status.notificationsEnabled) {
-                                "已订阅。科小喵打开时每分钟检查一次。"
-                            } else {
-                                "已订阅。请开启系统通知权限以接收提醒。"
-                            }
-                        } else {
-                            "已关闭该站点提醒"
+                        val (key, enable, saved) = action(current)
+                        val granted = push.status().notificationPermissionGranted && push.status().notificationsEnabled
+                        _uiState.update {
+                            it.copy(
+                                watched = saved,
+                                guideModal = if (enable && (key in saved) && onEnabledGuide != null) {
+                                    if (!granted && !key.startsWith("port:")) ChargeGuideModal.LivePermission
+                                    else onEnabledGuide()
+                                } else {
+                                    it.guideModal
+                                },
+                            )
+                        }
+                        when {
+                            (key in saved) != enable -> "提醒状态未同步，请稍后重试"
+                            enable && granted -> "已订阅空位提醒"
+                            enable -> "已订阅，请开启系统通知权限以接收提醒"
+                            key.startsWith("port:") -> "已关闭该插口提醒"
+                            else -> "已关闭该站点提醒"
                         }
                     }.onSuccess { message ->
                         _uiState.update { it.copy(message = message) }
                     }.onFailure { failure ->
                         if (failure is CancellationException) throw failure
-                        _uiState.update { it.copy(message = "提醒设置未能同步，请稍后重试") }
+                        _uiState.update { it.copy(message = failure.message ?: "提醒订阅失败") }
                     }
                 }
             } finally {
                 _uiState.update { it.copy(watchBusyKey = null) }
+            }
+        }
+    }
+
+    suspend fun recordAdVisit(
+        announcement: ChargerAnnouncement,
+        stage: ChargeAdStage,
+        visitId: String,
+    ): String? {
+        val campaignId = announcement.campaignId ?: return null
+        val slot = announcement.adSlot ?: return null
+        return repository.recordAdVisit(ChargeAdVisit(campaignId, slot, visitId, stage)).getOrNull()
+    }
+
+    fun track(
+        name: ChargeTrackEventName,
+        page: String? = null,
+        campus: String? = null,
+        provider: String? = null,
+        stationId: String? = null,
+        kind: String? = null,
+        status: String? = null,
+        resultCount: Int? = null,
+    ) {
+        repository.tracker.track(
+            name = name,
+            page = page,
+            campus = campus,
+            provider = provider,
+            stationId = stationId,
+            kind = kind,
+            status = status,
+            resultCount = resultCount,
+        )
+    }
+
+    fun refreshWatched() {
+        viewModelScope.launch {
+            repository.watchedStationKeys().onSuccess { keys ->
+                _uiState.update { it.copy(watched = keys) }
             }
         }
     }
@@ -161,47 +254,59 @@ class ChargersViewModel @Inject constructor(
 
     fun openSiteDetail(row: ChargerSiteRow) {
         detailJob?.cancel()
-        _uiState.update { state ->
-            val existing = state.siteDetail.takeIf { state.selectedSite?.key == row.key }
-            state.copy(
-                selectedSite = row, siteDetail = existing, siteFromCache = existing != null,
-                siteDetailLoading = true, siteDetailError = null,
+        _uiState.update {
+            it.copy(
+                selectedSite = row,
+                siteDetail = null,
+                siteDetailLoading = true,
+                siteDetailError = null,
             )
         }
         detailJob = viewModelScope.launch {
-            if (_uiState.value.siteDetail == null) {
-                val cached = repository.cachedSite(row.rawName, row.provider)
-                ensureActive()
-                if (cached != null) _uiState.update { state ->
-                    if (state.selectedSite?.key != row.key) state
-                    else state.copy(siteDetail = cached, siteFromCache = true)
+            repository.fetchSiteDetail(row.rawName, row.provider)
+                .onSuccess { detail ->
+                    _uiState.update { it.copy(siteDetail = detail, siteDetailLoading = false) }
                 }
-            }
-            val result = repository.fetchSiteDetail(row.rawName, row.provider)
-            ensureActive()
-            _uiState.update { it.receiveDetail(row.key, result) }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            siteDetailLoading = false,
+                            siteDetailError = err.message ?: "无法读取站点插口明细",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun refreshSiteDetail() {
+        val row = _uiState.value.selectedSite ?: return
+        detailJob?.cancel()
+        val keepExisting = _uiState.value.siteDetail != null
+        _uiState.update {
+            it.copy(
+                siteDetailLoading = !keepExisting,
+                siteDetailError = null,
+            )
+        }
+        detailJob = viewModelScope.launch {
+            repository.fetchSiteDetail(row.rawName, row.provider)
+                .onSuccess { detail ->
+                    _uiState.update { it.copy(siteDetail = detail, siteDetailLoading = false, siteDetailError = null) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            siteDetailLoading = false,
+                            siteDetailError = if (keepExisting) null else (err.message ?: "无法读取站点插口明细"),
+                            message = if (keepExisting) (err.message ?: "刷新失败，已保留上次数据") else null,
+                        )
+                    }
+                }
         }
     }
 
     fun closeSiteDetail() {
         detailJob?.cancel()
-        _uiState.update {
-            it.copy(selectedSite = null, siteDetail = null, siteDetailLoading = false, siteDetailError = null, siteFromCache = false)
-        }
+        _uiState.update { it.copy(selectedSite = null, siteDetail = null, siteDetailLoading = false, siteDetailError = null) }
     }
-}
-
-internal fun ChargersUiState.receiveDetail(key: String, result: Result<ChargerSiteDetailResponse>): ChargersUiState {
-    if (selectedSite?.key != key) return this
-    return result.fold(
-        onSuccess = { copy(siteDetail = it, siteDetailLoading = false, siteFromCache = false, siteDetailError = null) },
-        onFailure = {
-            if (it is CancellationException) throw it
-            copy(
-                siteDetailLoading = false,
-                siteFromCache = siteDetail != null,
-                siteDetailError = if (siteDetail == null) "插口详情未能更新" else "离线 · 上次保存的插口状态",
-            )
-        },
-    )
 }

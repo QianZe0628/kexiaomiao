@@ -79,6 +79,9 @@ class SchoolAuthService @Inject constructor(
     private var lastSilentAttemptElapsedMs: Long = 0L
 
     @Volatile
+    private var lastSilentSucceeded: Boolean = false
+
+    @Volatile
     private var consecutiveInvalidCount: Int = 0
 
     init {
@@ -109,6 +112,47 @@ class SchoolAuthService @Inject constructor(
         guardPrefs.edit().remove(KEY_LOCKOUT_UNTIL_MS).apply()
     }
 
+    internal fun markInteractiveAuthSucceeded() {
+        consecutiveInvalidCount = 0
+        lastSilentAttemptElapsedMs = 0L
+        lastSilentSucceeded = true
+        guardPrefs.edit().remove(KEY_LOCKOUT_UNTIL_MS).apply()
+    }
+
+    private fun loadValidIdToken(username: String): String? {
+        val now = System.currentTimeMillis()
+        val existing = cachedIdToken
+        if (!existing.isNullOrBlank() &&
+            cachedIdTokenUsername == username &&
+            now - cachedIdTokenAtMs < ID_TOKEN_CACHE_TTL_MS
+        ) {
+            return existing
+        }
+        val persisted = runCatching { credentialsStore.readCasIdToken() }.getOrNull() ?: return null
+        if (persisted.username == username && now - persisted.savedAtMs in 0 until ID_TOKEN_CACHE_TTL_MS) {
+            cachedIdToken = persisted.token
+            cachedIdTokenUsername = persisted.username
+            cachedIdTokenAtMs = persisted.savedAtMs
+            return persisted.token
+        }
+        return null
+    }
+
+    private fun saveIdToken(username: String, token: String) {
+        val now = System.currentTimeMillis()
+        cachedIdToken = token
+        cachedIdTokenUsername = username
+        cachedIdTokenAtMs = now
+        runCatching { credentialsStore.writeCasIdToken(username, token, now) }
+    }
+
+    private fun clearCachedIdToken() {
+        cachedIdToken = null
+        cachedIdTokenUsername = null
+        cachedIdTokenAtMs = 0L
+        runCatching { credentialsStore.clearCasIdToken() }
+    }
+
     @Volatile
     private var activeLogin: Job? = null
 
@@ -130,26 +174,24 @@ class SchoolAuthService @Inject constructor(
         if (remainingLockoutSec() > 0L) return@withContext null
         val saved = runCatching { credentialsStore.readSchool() }.getOrNull() ?: return@withContext null
         val savedUsername = saved.username.trim()
-        val now = System.currentTimeMillis()
-        val existing = cachedIdToken
-        if (!forceRefresh && !existing.isNullOrBlank() &&
-            cachedIdTokenUsername == savedUsername &&
-            now - cachedIdTokenAtMs < ID_TOKEN_CACHE_TTL_MS
-        ) {
-            return@withContext existing
+        if (!forceRefresh) {
+            loadValidIdToken(savedUsername)?.let { return@withContext it }
         }
         tokenMutex.withLock {
             if (remainingLockoutSec() > 0L) return@withLock null
-            val rechecked = cachedIdToken
-            if (!forceRefresh && !rechecked.isNullOrBlank() &&
-                cachedIdTokenUsername == savedUsername &&
-                System.currentTimeMillis() - cachedIdTokenAtMs < ID_TOKEN_CACHE_TTL_MS
-            ) {
-                return@withLock rechecked
+            if (!forceRefresh) {
+                loadValidIdToken(savedUsername)?.let { return@withLock it }
             }
-            val keyOutcome = httpClient.fetchWithAutoRoute(CampusService.CAS, PUBLIC_KEY_PATH, mode = RouteMode.DIRECT)
-            val keyBody = (keyOutcome as? HttpOutcome.Success)?.body ?: return@withLock null
-            val encrypted = runCatching { encryptCasPassword(keyBody, saved.password) }.getOrNull() ?: return@withLock null
+            val mode = runCatching { RouteMode.valueOf(preferences.settings.first().routeMode) }
+                .getOrDefault(RouteMode.AUTO)
+            val keyOutcome = httpClient.fetchWithAutoRoute(CampusService.CAS, PUBLIC_KEY_PATH, mode = mode)
+            val keySuccess = keyOutcome as? HttpOutcome.Success ?: return@withLock null
+            val route = when (keySuccess.finalUrl.toHttpUrlOrNull()?.host) {
+                CampusService.CAS.directHost -> RouteMode.DIRECT
+                CampusService.CAS.webVpnHost -> RouteMode.WEBVPN
+                else -> mode
+            }
+            val encrypted = runCatching { encryptCasPassword(keySuccess.body, saved.password) }.getOrNull() ?: return@withLock null
             val authClient = okHttpClient.newBuilder()
                 .cookieJar(cookieJar.forSession())
                 .followRedirects(false)
@@ -164,7 +206,7 @@ class SchoolAuthService @Inject constructor(
                 .add("osType", "android")
                 .add("clientId", "")
                 .build()
-            val passwordUrl = router.resolveUrl(CampusService.CAS, PASSWORD_LOGIN_PATH, RouteMode.DIRECT).toHttpUrl()
+            val passwordUrl = router.resolveUrl(CampusService.CAS, PASSWORD_LOGIN_PATH, route).toHttpUrl()
             val resp = runCatching {
                 authClient.request(passwordUrl) {
                     header("Accept", "application/json")
@@ -175,9 +217,7 @@ class SchoolAuthService @Inject constructor(
             val data = payload?.get("data") as? JsonObject
             val token = data?.string("idToken") ?: payload?.string("idToken")
             if (resp.code in 200..299 && !token.isNullOrBlank()) {
-                cachedIdToken = token
-                cachedIdTokenUsername = savedUsername
-                cachedIdTokenAtMs = System.currentTimeMillis()
+                saveIdToken(savedUsername, token)
                 clearAuthGuard()
                 token
             } else {
@@ -185,7 +225,7 @@ class SchoolAuthService @Inject constructor(
                     listOfNotNull(json.string("message"), json.string("msg"), json.string("error"), json.string("code"))
                 }
                 val msg = if (payload == null) resp.body else errorFields.joinToString(" ")
-                when (classifyAuthError(msg, casLoginUrl(RouteMode.DIRECT), resp.code)) {
+                when (classifyAuthError(msg, casLoginUrl(route), resp.code)) {
                     is SchoolLoginOutcome.AccountLocked,
                     is SchoolLoginOutcome.InvalidCredentials -> triggerLockoutFuse()
                     else -> Unit
@@ -204,13 +244,14 @@ class SchoolAuthService @Inject constructor(
         authenticate(username.trim(), password, rememberPassword, silent)
     }
 
-    suspend fun trySilentAutoLogin(force: Boolean = false): SchoolLoginOutcome? = runLogin {
+    suspend fun trySilentAutoLogin(force: Boolean = false, preferWebVpn: Boolean = false): SchoolLoginOutcome? = runLogin {
         val lockoutSec = remainingLockoutSec()
         if (lockoutSec > 0L) {
             return@runLogin SchoolLoginOutcome.AccountLocked("防锁号保护生效中，请 $lockoutSec 秒后再试或手动登录")
         }
         val elapsed = SystemClock.elapsedRealtime()
-        if (!force && lastSilentAttemptElapsedMs > 0L && elapsed - lastSilentAttemptElapsedMs < SILENT_COOLDOWN_MS) {
+        val cooldownMs = if (lastSilentSucceeded) SILENT_SUCCESS_COOLDOWN_MS else SILENT_COOLDOWN_MS
+        if (!force && lastSilentAttemptElapsedMs > 0L && elapsed - lastSilentAttemptElapsedMs < cooldownMs) {
             return@runLogin null
         }
         val saved = try {
@@ -220,7 +261,9 @@ class SchoolAuthService @Inject constructor(
         } ?: return@runLogin null
         lastSilentAttemptElapsedMs = elapsed
         val username = saved.username.trim()
-        when (val outcome = authenticate(username, saved.password, rememberPassword = true, silent = true)) {
+        val outcome = authenticate(username, saved.password, rememberPassword = true, silent = true, preferWebVpn = preferWebVpn)
+        lastSilentSucceeded = outcome is SchoolLoginOutcome.Success
+        when (outcome) {
             is SchoolLoginOutcome.NeedsInteractiveAuth ->
                 outcome.copy(savedCredentials = SavedCredentials(username, saved.password))
             else -> outcome
@@ -255,9 +298,8 @@ class SchoolAuthService @Inject constructor(
         }
 
     private suspend fun clearIdentity(clearRememberedCredentials: Boolean) {
-        cachedIdToken = null
-        cachedIdTokenUsername = null
-        cachedIdTokenAtMs = 0L
+        clearCachedIdToken()
+        lastSilentSucceeded = false
         clearAuthGuard()
         cookieJar.clearDomainCookies("haust.edu.cn")
         cookieJar.clearDomainCookies("h5cloud.17wanxiao.com")
@@ -276,6 +318,7 @@ class SchoolAuthService @Inject constructor(
         password: String,
         rememberPassword: Boolean,
         silent: Boolean,
+        preferWebVpn: Boolean = false,
     ): SchoolLoginOutcome {
         if (username.isEmpty() || password.isEmpty()) {
             return SchoolLoginOutcome.InvalidCredentials("请输入教务账号和密码")
@@ -292,29 +335,25 @@ class SchoolAuthService @Inject constructor(
 
             currentCoroutineContext().ensureActive()
             val mode = RouteMode.valueOf(settings.routeMode)
-            val home = eamsHome(if (mode == RouteMode.DIRECT) RouteMode.DIRECT else RouteMode.WEBVPN)
+            val targetEamsMode = if (preferWebVpn || mode != RouteMode.DIRECT) RouteMode.WEBVPN else RouteMode.DIRECT
+            val home = eamsHome(targetEamsMode)
             val authClient = okHttpClient.newBuilder()
                 .cookieJar(cookieJar.forSession())
                 .followRedirects(false)
                 .retryOnConnectionFailure(false)
                 .build()
 
-            // For silent re-login, try redeeming the cached CAS idToken first so we can refresh
-            // expired EAMS/WebVPN cookies without resubmitting the password.
-            val existingToken = cachedIdToken
-            if (silent && !existingToken.isNullOrBlank() &&
-                cachedIdTokenUsername == username &&
-                System.currentTimeMillis() - cachedIdTokenAtMs < ID_TOKEN_CACHE_TTL_MS
-            ) {
+            // For silent re-login, try redeeming the cached (or persisted) CAS idToken first so we can
+            // refresh expired EAMS/WebVPN cookies without resubmitting the password.
+            val existingToken = if (silent) loadValidIdToken(username) else null
+            if (!existingToken.isNullOrBlank()) {
                 if (discoverAndRedeemCasTicket(authClient, home, existingToken) == null) {
                     currentCoroutineContext().ensureActive()
                     cookieJar.flush()
                     clearAuthGuard()
                     return SchoolLoginOutcome.Success(username, viaSilentAutoLogin = true)
                 }
-                cachedIdToken = null
-                cachedIdTokenUsername = null
-                cachedIdTokenAtMs = 0L
+                clearCachedIdToken()
             }
 
             val key = when (val result = httpClient.fetchWithAutoRoute(CampusService.CAS, PUBLIC_KEY_PATH, mode = mode)) {
@@ -377,9 +416,7 @@ class SchoolAuthService @Inject constructor(
                 return classified
             }
 
-            cachedIdToken = idToken
-            cachedIdTokenUsername = username
-            cachedIdTokenAtMs = System.currentTimeMillis()
+            saveIdToken(username, idToken)
 
             // Follow EAMS gateway redirects to discover the genuine whitelisted CAS login URL,
             // then redeem the one-time ticket using X-Id-Token only on the CAS host.
@@ -510,9 +547,9 @@ class SchoolAuthService @Inject constructor(
         const val KEY_LAST_VERSION_CODE = "last_version_code"
         const val LOCKOUT_FUSE_MS = 5L * 60L * 1000L
         const val SILENT_COOLDOWN_MS = 60_000L
+        const val SILENT_SUCCESS_COOLDOWN_MS = 15_000L
         const val ID_TOKEN_CACHE_TTL_MS = 6L * 3600_000L
         const val MAX_CAS_REDEMPTIONS = 3
-        val eamsAccountNav = Regex("退出登录|课表查询|考试安排|成绩查询|我的课程")
         val eamsLandingPath = Regex("^/eams/(?:loginExt|login|casLogin|ssoLogin)(?:\\.action)?$", RegexOption.IGNORE_CASE)
         val casLinkInHtml = Regex("""(?:href|location\.href)\s*=\s*["'](https://cas(?:-haust-edu-cn-s)?\.haust\.edu\.cn/cas/login[^"']*|/eams/(?:casLogin|ssoLogin)[^"']*)["']""", RegexOption.IGNORE_CASE)
         val webVpnHosts = setOf("vpn.haust.edu.cn", "webvpn.haust.edu.cn", CampusService.CAS.webVpnHost)
@@ -587,6 +624,8 @@ internal fun classifyAuthError(
         else -> SchoolLoginOutcome.NetworkError("无法连接统一身份认证，请检查网络后重试")
     }
 }
+
+internal val eamsAccountNav = Regex("退出|安全退出|注销|个人信息|课表查询|我的课表|考试安排|成绩查询|我的成绩|我的课程|选课|学籍|评教|教学周|学生主页|stdDetail|courseTable|homeExt")
 
 private val authWhitespace = Regex("\\s+")
 private val lockedError = Regex(

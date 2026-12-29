@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,6 +92,13 @@ fun LoginSheet(
     val canSubmit = username.isNotBlank() && password.isNotEmpty()
     val dismiss = { if (!state.submitting) onDismiss() }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            password = ""
+            passwordVisible = false
+        }
+    }
+
     Dialog(
         onDismissRequest = dismiss,
         properties = DialogProperties(
@@ -113,9 +121,8 @@ fun LoginSheet(
         val submit: () -> Unit = {
             if (canSubmit && !state.submitting) {
                 focus.clearFocus()
-                onSubmit(username, password, rememberPasswordChoice)
-                password = ""
                 passwordVisible = false
+                onSubmit(username, password, rememberPasswordChoice)
             }
         }
         val fieldShape = CouiShape(14.dp, 2.5f)

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.MeetingRoom
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.RateReview
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.School
@@ -119,6 +120,7 @@ internal enum class HomeModule(val title: String, val icon: ImageVector, val col
     MENTORS("导师查询", Icons.Outlined.PersonSearch, Color(0xFF4F5BD5), "mentors"),
     GRADES("成绩与绩点", Icons.Outlined.WorkspacePremium, Color(0xFF4F46E5), "grades"),
     ELECTIVES("选课中心", Icons.Outlined.Checklist, Color(0xFF2563EB), "electives"),
+    EVALUATION("终结性评教", Icons.Outlined.RateReview, Color(0xFF7C3AED), "evaluation"),
     HEKEHUI("河科汇", Icons.Outlined.AutoStories, Color(0xFFE11D48), "hekehui"),
     GUIDE("生存指北", Icons.AutoMirrored.Outlined.MenuBook, Color(0xFF0D9488), "guide"),
     ASSISTANT("科小喵助手", Icons.Outlined.SmartToy, Color(0xFF7650BB), "assistant"),
@@ -179,6 +181,7 @@ internal fun HomeDrawerContent(
     onOpenChaoxing: () -> Unit,
     onOpenGrades: () -> Unit = onOpenExams,
     onOpenElectives: () -> Unit = {},
+    onOpenEvaluation: () -> Unit = {},
     onOpenHekehui: () -> Unit = {},
     onOpenGuide: () -> Unit = {},
     onOpenQuickCode: () -> Unit = onOpenParcels,
@@ -277,6 +280,7 @@ internal fun HomeDrawerContent(
         HomeModule.MENTORS to HomeCardData(onOpenMentors, "1181 位师资", "离线秒搜博导硕导与研究方向", "21 学院"),
         HomeModule.GRADES to HomeCardData(onOpenGrades, if (data.grades.items.isNotEmpty()) "${data.grades.items.size} 门成绩" else "成绩与绩点", "河科大 ×1.2 · 期末推算 · 公选核查", "GPA"),
         HomeModule.ELECTIVES to HomeCardData(onOpenElectives, "教务直连选课", "130 门线上公选 · 冲突检测", "零落盘"),
+        HomeModule.EVALUATION to HomeCardData(onOpenEvaluation, "合规评教助手", "梯度配额校验 · 手动确认提交", "零落盘"),
         HomeModule.HEKEHUI to HomeCardData(onOpenHekehui, "300+ 复习资料", "历年真题 · 考前自动置顶", "资料库"),
         HomeModule.GUIDE to HomeCardData(onOpenGuide, "河科大生存指北", "校园网 · 选课 · 体测攻略", "指南"),
         HomeModule.ASSISTANT to HomeCardData(onOpenAssistant, "离线问答 · AI",

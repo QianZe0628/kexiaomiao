@@ -88,6 +88,8 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
         private var retryAt = 0L
         private var revealed = false
         private var lastStatus = ""
+        private var pendingErrorCheck: Runnable? = null
+        private var consecutiveErrors = 0
 
         private val poll = object : Runnable {
             override fun run() {
@@ -129,6 +131,9 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
                     }
                 }
                 view.webViewClient = authClient()
+                val cookieManager = android.webkit.CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(view, true)
                 moveToHost(view, host, hidden)
                 cookieJar.observeWebViewUrl(startUrl)
                 deadline = SystemClock.elapsedRealtime() + if (manual) VERIFICATION_TIMEOUT_MS else AUTOMATION_TIMEOUT_MS
@@ -178,16 +183,43 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 document++
                 evaluating = false
+                consecutiveErrors = 0
+                pendingErrorCheck?.let { handler.removeCallbacks(it) }
+                pendingErrorCheck = null
                 if (!router.isAllowedAuthUrl(url)) blockNavigation()
                 else cookieJar.observeWebViewUrl(url)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                consecutiveErrors = 0
+                pendingErrorCheck?.let { handler.removeCallbacks(it) }
+                pendingErrorCheck = null
                 if (!automate && url == view.url) checkCompletion(view, pageReady = true)
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) finish(SchoolAuthResult.Failed("认证页面加载失败（${error.errorCode}）"))
+                if (!request.isForMainFrame) return
+                val desc = error.description?.toString().orEmpty()
+                if (error.errorCode == WebViewClient.ERROR_UNSUPPORTED_SCHEME ||
+                    desc.contains("ERR_ABORTED", ignoreCase = true)
+                ) {
+                    return
+                }
+                consecutiveErrors++
+                val errorDoc = document
+                val errorCode = error.errorCode
+                pendingErrorCheck?.let { handler.removeCallbacks(it) }
+                if (consecutiveErrors >= 2) {
+                    finish(SchoolAuthResult.Failed("认证页面加载失败（$errorCode）"))
+                    return
+                }
+                val check = Runnable {
+                    if (!finished && document == errorDoc) {
+                        finish(SchoolAuthResult.Failed("认证页面加载失败（$errorCode）"))
+                    }
+                }
+                pendingErrorCheck = check
+                handler.postDelayed(check, 1_200L)
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -500,7 +532,7 @@ fun SchoolAuthWebViewHost(
     }
 }
 
-private const val AUTOMATION_TIMEOUT_MS = 28_000L
+private const val AUTOMATION_TIMEOUT_MS = 50_000L
 private const val VERIFICATION_TIMEOUT_MS = 120_000L
 private const val MAX_ATTEMPTS = 2
 private val CAS_HOSTS = setOf(CampusService.CAS.directHost, CampusService.CAS.webVpnHost)
@@ -521,11 +553,33 @@ private val LOGGED_IN_JS = """
     (() => {
       $EAMS_ORIGIN_CHECK
       if (/^\/eams\/(?:loginExt|.*login[^/]*\.action)/i.test(location.pathname)) return null;
-      const t = document.body?.innerText || '';
-      const hasNav = /退出|个人信息|课表查询|考试安排|成绩查询|我的课程/.test(t);
-      const hasLogin = /统一身份认证登录|用户登录|用户名|忘记密码/.test(t) ||
-        [...document.querySelectorAll('input[type=password]')].some(el => el.getClientRects().length > 0);
-      return hasNav && !hasLogin ? 'logged-in' : null;
+      const collectText = (doc) => {
+        if (!doc || !doc.body) return '';
+        let out = (doc.body.innerText || '') + '\n' + (doc.body.textContent || '');
+        try {
+          const frames = doc.querySelectorAll('iframe, frame');
+          for (let i = 0; i < frames.length; i++) {
+            try {
+              const fdoc = frames[i].contentDocument;
+              if (fdoc && fdoc.body) out += '\n' + (fdoc.body.innerText || '') + '\n' + (fdoc.body.textContent || '');
+            } catch (_) {}
+          }
+        } catch (_) {}
+        return out;
+      };
+      const visiblePwd = (doc) => {
+        if (!doc) return false;
+        try {
+          return [...doc.querySelectorAll('input[type=password]')].some(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
+        } catch (_) { return false; }
+      };
+      const t = collectText(document);
+      const innerLen = (document.body && document.body.innerText ? document.body.innerText.trim().length : 0);
+      const hasNav = /退出|安全退出|注销|个人信息|课表查询|我的课表|考试安排|成绩查询|我的成绩|我的课程|选课|学籍|评教|教学周|学生主页/.test(t) ||
+        Boolean(document.querySelector('a[href*="stdDetail"],a[href*="courseTable"],a[href*="logout"],a[href*="homeExt"],#menu,.nav_bar,.menu_list'));
+      const isHomePath = /^\/eams\/(?:home|homeExt)\.action/i.test(location.pathname || '');
+      const hasLogin = visiblePwd(document) || (!hasNav && /统一身份认证|用户登录|用户名|忘记密码|已在其他(?:地方|设备|处)登录|异地登录|被迫下线|强制下线|会话已(?:过期|失效)/.test(t));
+      return !hasLogin && (hasNav || (isHomePath && innerLen >= 60)) ? 'logged-in' : null;
     })()
 """.trimIndent()
 

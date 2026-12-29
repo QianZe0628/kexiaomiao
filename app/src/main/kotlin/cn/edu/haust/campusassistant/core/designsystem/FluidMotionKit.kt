@@ -3,19 +3,31 @@ package cn.edu.haust.campusassistant.core.designsystem
 import android.graphics.RuntimeShader
 import android.os.Build
 import android.view.HapticFeedbackConstants
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -250,13 +262,14 @@ fun Modifier.hapticOverscroll(
     maxOffsetDp: Float = 44f,
 ): Modifier = composed {
     val view = LocalView.current
+    val nativeHaptics = rememberNativeHaptics()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val maxPx = with(density) { maxOffsetDp.dp.toPx() }
     val offset = remember { Animatable(0f) }
     var triggeredHaptic by remember { mutableStateOf(false) }
 
-    val connection = remember(maxPx, view) {
+    val connection = remember(maxPx, view, nativeHaptics) {
         object : NestedScrollConnection {
             override fun onPostScroll(
                 consumed: Offset,
@@ -270,7 +283,7 @@ fun Modifier.hapticOverscroll(
                 val damped = sign(raw) * maxPx * (1f - exp(-abs(raw) / (maxPx * 1.4f)))
                 if (!triggeredHaptic && abs(damped) > maxPx * 0.38f) {
                     triggeredHaptic = true
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    nativeHaptics.perform(HapticKind.TICK)
                 }
                 scope.launch { offset.snapTo(damped) }
                 return Offset(0f, available.y)
@@ -291,90 +304,220 @@ fun Modifier.hapticOverscroll(
         .graphicsLayer { translationY = offset.value }
 }
 
+/**
+ * 通用预测性返回容器（Android 14–16 系统级边缘返回 1:1 跟手缩回 + 线性马达触觉）。
+ */
+@Composable
+fun PredictiveBackContainer(
+    enabled: Boolean,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.(progress: Float) -> Unit,
+) {
+    val nativeHaptics = rememberNativeHaptics()
+    var rawProgress by remember { mutableFloatStateOf(0f) }
+    var swipeEdge by remember { mutableStateOf(BackEventCompat.EDGE_LEFT) }
+    var thresholdTicked by remember { mutableStateOf(false) }
+    val smoothProgress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = if (rawProgress > 0f) {
+            spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh)
+        } else {
+            SleepDownMotionSpecs.spatialSpring
+        },
+        label = "Predictive back progress",
+    )
+
+    PredictiveBackHandler(enabled = enabled) { progressFlow ->
+        thresholdTicked = false
+        try {
+            progressFlow.collect { event ->
+                swipeEdge = event.swipeEdge
+                rawProgress = event.progress.coerceIn(0f, 1f)
+                if (!thresholdTicked && rawProgress >= 0.25f) {
+                    thresholdTicked = true
+                    nativeHaptics.perform(HapticKind.TICK)
+                }
+            }
+            rawProgress = 0f
+            thresholdTicked = false
+            nativeHaptics.perform(HapticKind.CLICK)
+            onBack()
+        } catch (_: CancellationException) {
+            rawProgress = 0f
+            thresholdTicked = false
+        }
+    }
+
+    val p = smoothProgress.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                if (p > 0.001f) {
+                    val scale = 1f - p * 0.085f
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = if (swipeEdge == BackEventCompat.EDGE_RIGHT) {
+                        -p * size.width * 0.10f
+                    } else {
+                        p * size.width * 0.14f
+                    }
+                    shadowElevation = 24.dp.toPx()
+                }
+            }
+            .let { mod ->
+                if (p > 0.005f) mod.clip(RoundedCornerShape((p * 28f).dp)) else mod
+            },
+    ) {
+        content(p)
+    }
+}
+
+/**
+ * 对标 SleepDown-Schedule `PaneTransitions.kt` + `SoftBlurEnter.kt`：
+ * 取代生硬直出的 Dialog，提供：
+ * - 右侧物理弹簧推入 + 微缩放 + 柔光淡入；
+ * - 左侧边缘 1:1 跟手右滑返回手势（含快滑惯性与橡皮筋回弹）；
+ * - Android 预测性返回手势（PredictiveBackHandler）实时缩回预览与触觉反馈。
+ */
 @Composable
 fun FluidSubpageOverlay(
     visible: Boolean,
     onDismiss: () -> Unit,
     enableEdgeSwipeBack: Boolean = true,
+    backEnabled: Boolean = visible,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val dismiss by rememberUpdatedState(onDismiss)
-    BackHandler(enabled = visible) { dismiss() }
-
-    // Use one displacement for both back swipes and page transitions. On release
-    // the exit starts exactly at the finger rather than restarting at x = 0.
-    var mounted by remember { mutableStateOf(false) }
-    if (!visible && !mounted) return
     val view = LocalView.current
-    val offset = remember { Animatable(1f) }
-    var drag by remember { mutableFloatStateOf(0f) }
-    var dragging by remember { mutableStateOf(false) }
-    var interaction by remember { mutableIntStateOf(0) }
-    LaunchedEffect(visible, interaction) {
-        if (visible) mounted = true
-        if (dragging) {
-            offset.snapTo(drag)
-            dragging = false
-        }
-        offset.animateTo(
-            if (visible) 0f else 1f,
-            if (visible && interaction == 0) SleepDownMotionSpecs.detailFloatSpec
-            else SleepDownMotionSpecs.pageSettle,
-        )
-        if (!visible) mounted = false
-    }
-    val shape = remember { RoundedCornerShape(24.dp) }
-    val edge = with(LocalDensity.current) { 24.dp.toPx() }
-    Box(
-        Modifier.fillMaxSize()
-            .graphicsLayer {
-                val p = (if (dragging) drag else offset.value).coerceIn(0f, 1f)
-                translationX = p * size.width
-                shadowElevation = 6.dp.toPx() * (p * 10f).coerceIn(0f, 1f)
-                clip = p > 0.002f && enableEdgeSwipeBack
-                this.shape = if (clip) shape else RectangleShape
+    val nativeHaptics = rememberNativeHaptics()
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var predictiveProgress by remember { mutableFloatStateOf(0f) }
+    var predictiveEdge by remember { mutableStateOf(BackEventCompat.EDGE_LEFT) }
+    var predictiveTicked by remember { mutableStateOf(false) }
+    val animatedDrag by animateFloatAsState(
+        targetValue = if (isDragging) dragOffsetPx else 0f,
+        animationSpec = SleepDownMotionSpecs.spatialSpring,
+        label = "Subpage edge swipe",
+    )
+    val animatedPredictive by animateFloatAsState(
+        targetValue = predictiveProgress,
+        animationSpec = if (predictiveProgress > 0f) {
+            spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh)
+        } else {
+            SleepDownMotionSpecs.spatialSpring
+        },
+        label = "Subpage predictive back",
+    )
+
+    PredictiveBackHandler(enabled = backEnabled) { progressFlow ->
+        predictiveTicked = false
+        isDragging = false
+        dragOffsetPx = 0f
+        try {
+            progressFlow.collect { event ->
+                predictiveEdge = event.swipeEdge
+                predictiveProgress = event.progress.coerceIn(0f, 1f)
+                if (!predictiveTicked && predictiveProgress >= 0.25f) {
+                    predictiveTicked = true
+                    nativeHaptics.perform(HapticKind.TICK)
+                }
             }
-            .then(if (enableEdgeSwipeBack && visible) Modifier.pointerInput(edge) {
-                // Observe the page instead of putting a transparent strip over its controls.
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    if (down.position.x > edge || offset.isRunning) return@awaitEachGesture
-                    val width = size.width.coerceAtLeast(1).toFloat()
-                    val tracker = VelocityTracker()
-                    tracker.addPosition(down.uptimeMillis, down.position)
-                    var finish = false
-                    try {
-                        while (true) {
-                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                            val delta = change.position - down.position
-                            if (!dragging && (change.isConsumed || abs(delta.y) > viewConfiguration.touchSlop)) break
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            if (!change.pressed) {
-                                if (dragging) {
-                                    finish = shouldDismissPage(drag, tracker.calculateVelocity().x / width)
-                                    change.consume()
-                                }
-                                break
-                            }
-                            if (!dragging && delta.x > viewConfiguration.touchSlop) dragging = true
-                            if (dragging) {
-                                drag = ((delta.x - viewConfiguration.touchSlop) / width).coerceIn(0f, 1f)
-                                change.consume()
-                            }
+            predictiveProgress = 0f
+            predictiveTicked = false
+            nativeHaptics.perform(HapticKind.CLICK)
+            onDismiss()
+        } catch (_: CancellationException) {
+            predictiveProgress = 0f
+            predictiveTicked = false
+        }
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideInHorizontally(
+            animationSpec = SleepDownMotionSpecs.detailSlideSpec,
+            initialOffsetX = { fullWidth -> fullWidth },
+        ),
+        exit = slideOutHorizontally(
+            animationSpec = SleepDownMotionSpecs.detailSlideSpec,
+            targetOffsetX = { fullWidth -> fullWidth },
+        ),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        val currentOffset = if (isDragging) dragOffsetPx else animatedDrag
+        val pBack = animatedPredictive.coerceIn(0f, 1f)
+        val usePredictive = pBack > 0.002f
+        val activeCorner = when {
+            usePredictive -> (pBack * 28f).dp
+            currentOffset > 2f -> 28.dp
+            else -> 0.dp
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    if (usePredictive) {
+                        val scale = 1f - pBack * 0.085f
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = if (predictiveEdge == BackEventCompat.EDGE_RIGHT) {
+                            -pBack * size.width * 0.10f
+                        } else {
+                            pBack * size.width * 0.14f
                         }
-                    } finally {
-                        if (dragging) {
-                            interaction++
-                            if (finish) {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                dismiss()
-                            }
-                        }
+                        shadowElevation = 24.dp.toPx()
+                    } else {
+                        translationX = currentOffset.coerceAtLeast(0f)
+                        val progress = (currentOffset / (size.width.coerceAtLeast(1f))).coerceIn(0f, 1f)
+                        val scale = 1f - progress * 0.035f
+                        scaleX = scale
+                        scaleY = scale
+                        shadowElevation = if (currentOffset > 1f) 24.dp.toPx() else 12.dp.toPx()
                     }
                 }
-            } else Modifier),
-        content = content,
-    )
+                .clip(RoundedCornerShape(activeCorner)),
+        ) {
+            content()
+            if (enableEdgeSwipeBack && predictiveProgress <= 0.001f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .width(24.dp)
+                        .pointerInput(onDismiss, nativeHaptics) {
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    isDragging = true
+                                    dragOffsetPx = 0f
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    if (predictiveProgress <= 0.001f) {
+                                        dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
+                                    }
+                                },
+                                onDragEnd = {
+                                    val threshold = view.width * 0.26f
+                                    if (dragOffsetPx > threshold) {
+                                        nativeHaptics.perform(HapticKind.CLICK)
+                                        isDragging = false
+                                        dragOffsetPx = 0f
+                                        onDismiss()
+                                    } else {
+                                        isDragging = false
+                                        dragOffsetPx = 0f
+                                    }
+                                },
+                                onDragCancel = {
+                                    isDragging = false
+                                    dragOffsetPx = 0f
+                                },
+                            )
+                        },
+                )
+            }
+        }
+    }
 }
 
 internal fun shouldDismissPage(progress: Float, widthsPerSecond: Float): Boolean =

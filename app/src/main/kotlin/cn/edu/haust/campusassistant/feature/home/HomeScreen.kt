@@ -4,7 +4,11 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import cn.edu.haust.campusassistant.core.designsystem.HapticKind
+import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
+import kotlinx.coroutines.CancellationException
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -183,6 +187,7 @@ fun HomeScreen(
     onOpenAssistant: () -> Unit = {},
     onOpenGrades: () -> Unit = onOpenExams,
     onOpenElectives: () -> Unit = {},
+    onOpenEvaluation: () -> Unit = {},
     onOpenHekehui: () -> Unit = {},
     onOpenGuide: () -> Unit = {},
     onOpenChargers: () -> Unit = {},
@@ -373,7 +378,6 @@ fun HomeScreen(
             emptyList()
         }
     }
-
 
     val searchMatches = remember(loadedMap, searchQuery) {
         val q = searchQuery.trim()
@@ -1153,6 +1157,7 @@ fun HomeScreen(
                             onOpenChaoxing = onOpenChaoxing,
                             onOpenGrades = onOpenGrades,
                             onOpenElectives = onOpenElectives,
+                            onOpenEvaluation = onOpenEvaluation,
                             onOpenHekehui = onOpenHekehui,
                             onOpenGuide = onOpenGuide,
                             onOpenQuickCode = { fastCodeOpen = true },

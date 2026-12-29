@@ -40,61 +40,9 @@ object XiaomiFocusIslandHelper {
     ) {
         if (Build.VERSION.SDK_INT >= 36 || !isXiaomiDevice()) return
         runCatching {
-            val safeProgress = progress.coerceIn(0, 100)
-            val safeTitle = safeStr(title, 18)
-            val safeContent = safeStr(content, 32)
-            val safeChip = safeStr(shortChip, 6)
-            val colorHex = accentColorHex.trim().ifEmpty { "#5560F5" }
-
-            val baseInfo = JSONObject()
-                .put("type", 2)
-                .put("title", safeTitle)
-                .put("content", safeContent)
-                .put("subContent", safeChip)
-                .put("colorTitle", "#1A1A1A")
-                .put("colorTitleDark", "#F5F7FA")
-
-            val progressInfo = JSONObject()
-                .put("progress", safeProgress)
-                .put("colorProgress", colorHex)
-
-            val picInfo = JSONObject().put("type", 1).put("pic", PIC_APP_KEY)
-            val imageTextLeft = JSONObject()
-                .put("type", 1)
-                .put("picInfo", picInfo)
-                .put("textInfo", JSONObject().put("title", safeStr(safeTitle, 8)))
-
-            val textInfoRight = JSONObject()
-                .put("title", safeChip)
-                .put("showHighlightColor", true)
-
-            val bigIslandArea = JSONObject()
-                .put("imageTextInfoLeft", imageTextLeft)
-                .put("sameWidthDigitInfo", textInfoRight)
-
-            val smallIslandArea = JSONObject()
-                .put("combinePicInfo", JSONObject().put("picInfo", picInfo))
-
-            val paramIsland = JSONObject()
-                .put("islandProperty", 1)
-                .put("highlightColor", colorHex)
-                .put("bigIslandArea", bigIslandArea)
-                .put("smallIslandArea", smallIslandArea)
-
-            val paramV2 = JSONObject()
-                .put("business", business)
-                .put("ticker", "$safeTitle · $safeChip")
-                .put("tickerPic", PIC_APP_KEY)
-                .put("enableFloat", false)
-                .put("islandFirstFloat", false)
-                .put("updatable", true)
-                .put("baseInfo", baseInfo)
-                .put("progressInfo", progressInfo)
-                .put("param_island", paramIsland)
-
-            val root = JSONObject().put("param_v2", paramV2)
+            val param = buildFocusParamJson(business, title, content, shortChip, progress, accentColorHex)
             val extras = builder.extras
-            extras.putString(KEY_FOCUS_PARAM, root.toString())
+            extras.putString(KEY_FOCUS_PARAM, param)
 
             val pics = Bundle().apply {
                 putParcelable(PIC_APP_KEY, Icon.createWithResource(ctx, R.drawable.ic_stat_kexiaomiao))
@@ -103,8 +51,72 @@ object XiaomiFocusIslandHelper {
         }
     }
 
+    internal fun buildFocusParamJson(
+        business: String,
+        title: String,
+        content: String,
+        shortChip: String,
+        progress: Int,
+        accentColorHex: String,
+    ): String {
+        val safeProgress = progress.coerceIn(0, 100)
+        val safeTitle = safeStr(title, 18)
+        val safeContent = safeStr(content, 32)
+        val safeChip = safeStr(shortChip, 6)
+        val colorHex = accentColorHex.trim().ifEmpty { "#5560F5" }
+
+        val baseInfo = JSONObject()
+            .put("type", 2)
+            .put("title", safeTitle)
+            .put("content", safeContent)
+            .put("subContent", safeChip)
+            .put("colorTitle", "#1A1A1A")
+            .put("colorTitleDark", "#F5F7FA")
+
+        val progressInfo = JSONObject()
+            .put("progress", safeProgress)
+            .put("colorProgress", colorHex)
+
+        val picInfo = JSONObject().put("type", 1).put("pic", PIC_APP_KEY)
+        val imageTextLeft = JSONObject()
+            .put("type", 1)
+            .put("picInfo", picInfo)
+            .put("textInfo", JSONObject().put("title", safeStr(safeTitle, 8)))
+
+        val textInfoRight = JSONObject()
+            .put("title", safeChip)
+            .put("showHighlightColor", true)
+
+        val bigIslandArea = JSONObject()
+            .put("imageTextInfoLeft", imageTextLeft)
+            .put("sameWidthDigitInfo", textInfoRight)
+
+        val smallIslandArea = JSONObject()
+            .put("combinePicInfo", JSONObject().put("picInfo", picInfo))
+
+        val paramIsland = JSONObject()
+            .put("islandProperty", 1)
+            .put("highlightColor", colorHex)
+            .put("bigIslandArea", bigIslandArea)
+            .put("smallIslandArea", smallIslandArea)
+
+        val paramV2 = JSONObject()
+            .put("business", business)
+            .put("ticker", "$safeTitle · $safeChip")
+            .put("tickerPic", PIC_APP_KEY)
+            .put("enableFloat", false)
+            .put("islandFirstFloat", false)
+            .put("updatable", true)
+            .put("baseInfo", baseInfo)
+            .put("progressInfo", progressInfo)
+            .put("param_island", paramIsland)
+
+        return JSONObject().put("param_v2", paramV2).toString()
+    }
+
     private fun safeStr(raw: String, maxLen: Int): String {
-        val s = raw.trim()
-        return if (s.length <= maxLen) s else s.substring(0, maxLen)
+        val value = raw.trim()
+        val end = value.offsetByCodePoints(0, minOf(maxLen, value.codePointCount(0, value.length)))
+        return value.substring(0, end)
     }
 }

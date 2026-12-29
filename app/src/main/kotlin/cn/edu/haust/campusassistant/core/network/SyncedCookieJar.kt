@@ -39,6 +39,7 @@ class SyncedCookieJar(private val bridge: CookieBridge = AndroidCookieManagerBri
     private var generation = 0L
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) = synchronized(lock) {
+        if (cookies.isEmpty()) return
         val endpoint = rememberUrl(url)
         for (cookie in cookies) {
             bridge.setCookie(url.toString(), cookie.toString())
@@ -47,6 +48,7 @@ class SyncedCookieJar(private val bridge: CookieBridge = AndroidCookieManagerBri
             else responseScopes[scope] = endpoint
         }
         readCookies(url, endpoint)
+        bridge.flush()
         Unit
     }
 

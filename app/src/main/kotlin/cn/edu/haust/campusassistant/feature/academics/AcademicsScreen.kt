@@ -53,6 +53,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import cn.edu.haust.campusassistant.feature.electives.ElectiveSessionStore
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
 import cn.edu.haust.campusassistant.core.designsystem.IrisEmptyState
@@ -95,14 +98,15 @@ fun AcademicsScreen(
     onRefresh: () -> Unit,
     onBack: (() -> Unit)? = null,
     onOpenElectives: (() -> Unit)? = null,
+    onOpenElectivesForBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
     onLocateRoom: ((String) -> Unit)? = null,
     navigation: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val roundElected by ElectiveSessionStore.roundElectedCourses.collectAsStateWithLifecycle()
     var semester by rememberSaveable(data.username) { mutableStateOf<String?>(null) }
     var activeTab by rememberSaveable { mutableIntStateOf(if (showExams) 2 else 0) }
-    var excludedKeys by remember(data.username) { mutableStateOf<Set<String>>(emptySet()) }
-    var factorOverrides by remember(data.username) { mutableStateOf<Map<String, Double>>(emptyMap()) }
+    val gradesPanelState = rememberGradesPanelState(data.username)
     var dismissedExamKeys by remember(data.username) { mutableStateOf(ExamDismissStore.readKeys(context)) }
     var showDismissedExams by remember(data.username) { mutableStateOf(false) }
     val signedIn = data.username.isNotBlank()
@@ -114,25 +118,6 @@ fun AcademicsScreen(
     }
     val forecast = rememberForecastDraft(pageData)
     val allGrades = pageData.grades.items
-    val electiveAudit = remember(allGrades, pageData.courses.items, pageData.account?.semesterName) {
-        PublicElectiveCalculator.compute(
-            grades = allGrades,
-            enrolledCourses = pageData.courses.items,
-            currentTerm = pageData.account?.semesterName.orEmpty(),
-        )
-    }
-    val semesters = remember(allGrades) {
-        allGrades.map(GradeItem::semester).distinct().sortedByDescending(PublicElectiveCalculator::normalizeTerm)
-    }
-    val selected = semester?.takeIf { it in semesters }
-    val displayedGrades = remember(allGrades, selected) { allGrades.filter { selected == null || it.semester == selected } }
-    val includedGrades = remember(displayedGrades, excludedKeys) {
-        displayedGrades.filterNot { gradeTrialKey(it) in excludedKeys }
-    }
-    val groupedGrades = remember(displayedGrades, semesters) {
-        val grouped = displayedGrades.groupBy(GradeItem::semester)
-        semesters.mapNotNull { term -> grouped[term]?.let { term to it } }
-    }
     val exams = remember(pageData.exams.items, activeTab == 2) {
         if (activeTab == 2) examOccurrences(pageData.exams.items) else emptyList()
     }
@@ -156,7 +141,7 @@ fun AcademicsScreen(
         actions = {
             LiquidMorphMenuButton(
                 buttonSize = 42.dp,
-                badgeDot = busy || excludedKeys.isNotEmpty() || factorOverrides.isNotEmpty(),
+                badgeDot = busy || gradesPanelState.hasOverrides,
                 items = buildList {
                     add(
                         LiquidMorphMenuItem(
@@ -188,7 +173,7 @@ fun AcademicsScreen(
                             ),
                         )
                     }
-                if (activeTab == 0 && (excludedKeys.isNotEmpty() || factorOverrides.isNotEmpty() || selected != null)) {
+                    if (gradesPanelState.hasOverrides) {
                         add(
                             LiquidMorphMenuItem(
                                 label = "重置筛选与试算",
@@ -196,8 +181,7 @@ fun AcademicsScreen(
                                 dividerBefore = true,
                                 onClick = {
                                     semester = null
-                                    excludedKeys = emptySet()
-                                    factorOverrides = emptyMap()
+                                    gradesPanelState.resetAll()
                                 },
                             ),
                         )
@@ -286,100 +270,30 @@ fun AcademicsScreen(
                         )
                     }
                 }
-            } else if (activeTab == 1) {
-                item(key = "forecast", contentType = "forecast") {
-                    ForecastSummary(allGrades, rows, forecast.draft.target, forecast::setTarget)
-                }
-                item(key = "add", contentType = "forecast-controls") {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("修改学分与预计分数", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = iris.grey)
-                        LiquidButton("手动加课", forecast::addCourse, primary = false, leadingIcon = Icons.Rounded.Add)
-                    }
-                }
-                if (rows.isEmpty()) {
-                    item(key = "no-rows", contentType = "state") {
-                        IrisEmptyState("暂无待推算课程", "同步本学期课表，或手动添加课程。")
-                    }
-                }
-                items(rows, key = { it.id }, contentType = { "forecast-row" }) { row ->
-                    Box(Modifier.animateItem()) { ForecastCourseCard(row, forecast::update, forecast::remove) }
-                }
             } else {
-                if (allGrades.isEmpty() && pageData.grades.hasSnapshot) {
-                    item(key = "no-grades", contentType = "state") {
-                        IrisEmptyState(if (pageData.grades.trust == DataTrustLevel.TRUSTED_EMPTY) "教务系统暂无成绩记录" else "缓存中无成绩记录")
-                    }
-                }
-                if (allGrades.isNotEmpty()) {
-                    item(key = "summary", contentType = "summary") {
-                        Column {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Box(Modifier.weight(1f)) {
-                                    SemesterSelector(semesters, selected) { semester = it }
-                                }
-                                if (excludedKeys.isNotEmpty() || factorOverrides.isNotEmpty()) {
-                                    val counts = "排除 ${excludedKeys.size} 门，调整系数 ${factorOverrides.size} 门"
-                                    LiquidChip(
-                                        text = "重置试算",
-                                        selected = false,
-                                        onClick = {
-                                            excludedKeys = emptySet()
-                                            factorOverrides = emptyMap()
-                                        },
-                                        modifier = Modifier.padding(bottom = 10.dp).semantics { stateDescription = counts },
-                                    )
-                                }
-                            }
-                            GradeSummaryContent(includedGrades, factorOverrides, excludedKeys.size)
-                        }
-                    }
-                    item(key = "public_elective_audit", contentType = "elective") {
-                        PublicElectiveCard(audit = electiveAudit, onOpenElectives = onOpenElectives)
-                    }
-                }
-                groupedGrades.forEach { (term, grades) ->
-                    item(key = "term:$term", contentType = "term") {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(term.ifBlank { "未标注学期" }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = iris.ink)
-                            Text("${grades.size} 门", style = MaterialTheme.typography.labelMedium, color = iris.grey)
-                        }
-                    }
-                    itemsIndexed(grades, key = { index, g -> "grade:$term:${g.courseCode}:$index" },
-                        contentType = { _, _ -> "grade" }) { _, grade ->
-                        val key = remember(grade) { gradeTrialKey(grade) }
-                        val excluded = key in excludedKeys
-                        val activeFactor = factorOverrides[key] ?: courseFactor(grade.category)
-                        val detail = remember(grade) {
-                            listOfNotNull(
-                                "${metric(grade.credits)} 学分",
-                                gradePoint(grade)?.let { "绩点 ${metric(it)}" },
-                                grade.category.takeIf(String::isNotBlank),
-                                "重修".takeIf { grade.isRetake },
-                            ).joinToString(" · ")
-                        }
-                        GradeTrialCard(
-                            title = grade.courseName,
-                            trailing = grade.scoreText.ifBlank { "未公布" },
-                            detail = detail,
-                            excluded = excluded,
-                            factor = activeFactor,
-                            onToggleExclude = {
-                                excludedKeys = if (excluded) excludedKeys - key else excludedKeys + key
-                            },
-                            onToggleFactor = {
-                                val next = if (activeFactor == 1.0) 1.2 else 1.0
-                                val defaultFactor = courseFactor(grade.category)
-                                factorOverrides = if (next == defaultFactor) factorOverrides - key else factorOverrides + (key to next)
-                            },
-                        )
-                    }
-                }
+                gradesPanelItems(
+                    keyPrefix = "acad",
+                    grades = allGrades,
+                    enrolledCourses = pageData.courses.items,
+                    currentTerm = pageData.account?.semesterName.orEmpty(),
+                    loggedIn = signedIn,
+                    refreshing = busy,
+                    fetchedAtMillis = pageData.grades.fetchedAt,
+                    panelState = gradesPanelState,
+                    forecast = forecast,
+                    mode = if (activeTab == 1) 1 else 0,
+                    showModeSwitch = false,
+                    onModeChange = { next ->
+                        activeTab = if (next == 1) 1 else 0
+                        selectExams(false)
+                    },
+                    onLogin = onLogin,
+                    onRefresh = onRefresh,
+                    onOpenElectives = onOpenElectives,
+                    onOpenElectivesForBucket = onOpenElectivesForBucket,
+                    roundElectedCourses = roundElected,
+                    coursesFetchedAtMillis = pageData.courses.fetchedAt,
+                )
             }
         }
     }
@@ -407,14 +321,14 @@ internal fun SemesterSelector(semesters: List<String>, selected: String?, onSele
     }
 }
 
-private data class GradeSummary(
+private data class LegacyGradeSummary(
     val gpa: String,
     val credits: String,
     val average: String,
     val status: String,
 )
 
-private fun summarizeGrades(grades: List<GradeItem>, overrides: Map<String, Double>): GradeSummary {
+private fun summarizeGrades(grades: List<GradeItem>, overrides: Map<String, Double>): LegacyGradeSummary {
     val totals = historicalGpa(grades, overrides)
     val scored = grades.filter { it.credits > 0 && it.credits.isFinite() && it.numericScore?.isFinite() == true }
     val weight = scored.sumOf(GradeItem::credits)
@@ -422,7 +336,7 @@ private fun summarizeGrades(grades: List<GradeItem>, overrides: Map<String, Doub
     val pending = grades.count { it.numericScore == null && it.gpa == null && it.scoreText.trim() in pendingScores }
     val passed = grades.count { it.passed && (it.numericScore != null || it.gpa != null || it.scoreText.trim() !in pendingScores) }
     val failed = (grades.size - passed - pending).coerceAtLeast(0)
-    return GradeSummary(
+    return LegacyGradeSummary(
         metric(totals.gpa), metric(grades.sumOf { if (it.credits.isFinite()) it.credits else 0.0 }), metric(average),
         "通过 $passed 门 · 未通过 $failed 门" + if (pending > 0) " · 待公布 $pending 门" else "",
     )

@@ -68,4 +68,11 @@ class SchoolAuthServiceTest {
         assertTrue(unsupported is SchoolLoginOutcome.NeedsInteractiveAuth)
         assertTrue(unavailable is SchoolLoginOutcome.NetworkError)
     }
+
+    @Test
+    fun eamsAccountNavMatchesExpandedMarkers() {
+        for (marker in listOf("安全退出", "我的课表", "stdDetail", "homeExt", "学生主页", "选课", "评教")) {
+            assertTrue("Expected marker to match: $marker", eamsAccountNav.containsMatchIn(marker))
+        }
+    }
 }

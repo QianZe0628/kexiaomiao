@@ -14,6 +14,8 @@ object CourseTableParser {
     private val emptyCourses = Regex("""(?:暂无|没有)(?:相关|任何)?(?:课表|课程|实验)(?:安排|记录|数据)?|无课程安排|无实验安排""")
     private val unknownTime = Regex("""^(?:[-—]+|未安排|待安排|未排课|自主预约|待定|无固定节次)$""")
     private val coursePrefix = Regex("""^\[([^\]]+)\]\s*""")
+    private val trailingSectionCode = Regex("""\s*[(（]\d{5,}(?:\.\d+)?[)）]\s*$""")
+    private val sectionCodeInParens = Regex("""[(（](\d{5,})(?:\.\d+)?[)）]""")
     private val scriptMeta = { key: String ->
         Regex("""\baddInput\s*\(\s*[\w.$]+,\s*['"]${Regex.escape(key)}['"]\s*,\s*['"]?(\d+(?:\s*,\s*\d+)*)(?=['"\s,)])""")
     }
@@ -66,9 +68,13 @@ object CourseTableParser {
                 "任课教师" in headers && "学分" in headers && headers.any { "课程" in it }
             } == true
         }
-        val courses = if (scripted.items.isEmpty() && theory != null) {
-            parseTheoryRows(theory.drop(1)) ?: return@parseEamsPage parseError(STAGE, "Invalid timetable row")
-        } else scripted.items
+        val theoryMeta = theory?.let(::parseTheoryMetadata).orEmpty()
+        val courses = when {
+            scripted.items.isNotEmpty() -> enrichWithTheoryMetadata(scripted.items, theoryMeta)
+            theory != null -> parseTheoryRows(theory.drop(1), theory.firstOrNull()?.cells()?.map(Element::text).orEmpty())
+                ?: return@parseEamsPage parseError(STAGE, "Invalid timetable row")
+            else -> emptyList()
+        }
         val experiments = parseExperiments(tables.filter { it !== theory }, doc)
             ?: return@parseEamsPage parseError(STAGE, "Invalid experiment timetable row")
         val merged = mergePeriods(courses + experiments)
@@ -196,11 +202,14 @@ object CourseTableParser {
         val id = values[weekIndex - 4]
         val name = Jsoup.parse(values[weekIndex - 3]).text().replace(coursePrefix, "").trim()
         if (id.isBlank() || name.isBlank()) return null
+        val code = sectionCodeInParens.find(id)?.groupValues?.get(1)
+            ?: sectionCodeInParens.find(name)?.groupValues?.get(1)
+            ?: ""
         val teacherArg = args[weekIndex - 5]
         val teacher = resolveTeacher(teacherArg, teachers)
         // Bit zero is the unused EAMS week-zero slot.
         val weeks = (1..LAST_WEEK).filter { values[weekIndex][it] == '1' }
-        return CourseItem(id, name, teacher, values[weekIndex - 1], 0, 0, 0, weeks, weekText(weeks))
+        return CourseItem(id, name, teacher, values[weekIndex - 1], 0, 0, 0, weeks, weekText(weeks), code = code)
     }
 
     private fun resolveTeacher(teacherArg: String, teachers: Map<String, String>): String {
@@ -240,7 +249,93 @@ object CourseTableParser {
         return Parser.unescapeEntities(value, false).trim()
     }
 
-    private fun parseTheoryRows(rows: List<Element>): List<CourseItem>? {
+    private data class TheoryCourseMeta(
+        val no: String,
+        val code: String,
+        val name: String,
+        val teacher: String,
+        val credits: Double?,
+        val weeksText: String,
+        val category: String,
+    )
+
+    private fun normMetaKey(value: String): String =
+        normalize(value).replace(trailingSectionCode, "").lowercase().filterNot(Char::isWhitespace)
+
+    private fun parseTheoryMetadata(rows: List<Element>): List<TheoryCourseMeta> {
+        val header = rows.firstOrNull()?.cells()?.map(Element::text).orEmpty()
+        val courseCol = header.field("课程", "课程名称", "课程名").takeIf { it >= 0 } ?: 1
+        val teacherCol = header.field("任课教师", "教师").takeIf { it >= 0 } ?: 2
+        val creditsCol = header.field("学分", "课程学分").takeIf { it >= 0 } ?: 3
+        val weeksCol = header.field("起止周", "周次").takeIf { it >= 0 } ?: 7
+        val categoryCol = header.field("课程类别", "类别", "课程性质").takeIf { it >= 0 } ?: 9
+        val out = mutableListOf<TheoryCourseMeta>()
+        for (row in rows.drop(1)) {
+            val cells = row.cells().map { it.wholeText().trim() }
+            if (cells.size < 12 || cells[0].isEmpty() || !cells[0].all(Char::isDigit)) continue
+            val rawName = cells.valueAt(courseCol)
+            val code = coursePrefix.find(rawName)?.groupValues?.get(1)?.trim().orEmpty()
+            val name = rawName.replace(coursePrefix, "").trim()
+            if (name.isBlank()) continue
+            out += TheoryCourseMeta(
+                no = cells[0],
+                code = code,
+                name = name,
+                teacher = cells.valueAt(teacherCol),
+                credits = cells.valueAt(creditsCol).finiteNumber(),
+                weeksText = cells.valueAt(weeksCol),
+                category = cells.valueAt(categoryCol),
+            )
+        }
+        return out
+    }
+
+    private fun enrichWithTheoryMetadata(items: List<CourseItem>, theoryMeta: List<TheoryCourseMeta>): List<CourseItem> {
+        if (theoryMeta.isEmpty()) return items
+        val byCode = theoryMeta.filter { it.code.isNotBlank() }.associateBy { normMetaKey(it.code) }
+        val byName = theoryMeta.associateBy { normMetaKey(it.name) }
+        val matched = mutableSetOf<TheoryCourseMeta>()
+        val enriched = items.map { item ->
+            val meta = item.code.takeIf(String::isNotBlank)?.let { byCode[normMetaKey(it)] }
+                ?: byName[normMetaKey(item.name)]
+            if (meta != null) {
+                matched += meta
+                item.copy(
+                    code = item.code.ifBlank { meta.code },
+                    credits = item.credits ?: meta.credits,
+                    category = item.category.ifBlank { meta.category },
+                    teacher = item.teacher.ifBlank { meta.teacher },
+                )
+            } else {
+                item
+            }
+        }
+        val unscheduled = theoryMeta.filterNot { it in matched }.map { meta ->
+            CourseItem(
+                id = "theory:${meta.code.ifBlank { meta.no }}",
+                name = meta.name,
+                teacher = meta.teacher,
+                room = "",
+                dayOfWeek = 0,
+                startPeriod = 0,
+                endPeriod = 0,
+                weeks = parseWeeks(meta.weeksText),
+                weeksText = meta.weeksText,
+                isExperiment = false,
+                credits = meta.credits,
+                code = meta.code,
+                category = meta.category,
+            )
+        }
+        return enriched + unscheduled
+    }
+
+    private fun parseTheoryRows(rows: List<Element>, header: List<String> = emptyList()): List<CourseItem>? {
+        val courseCol = header.field("课程", "课程名称", "课程名").takeIf { it >= 0 } ?: 1
+        val teacherCol = header.field("任课教师", "教师").takeIf { it >= 0 } ?: 2
+        val creditsCol = header.field("学分", "课程学分").takeIf { it >= 0 } ?: 3
+        val weeksCol = header.field("起止周", "周次").takeIf { it >= 0 } ?: 7
+        val categoryCol = header.field("课程类别", "类别", "课程性质").takeIf { it >= 0 } ?: 9
         val items = mutableListOf<CourseItem>()
         var course: CourseItem? = null
         var weeks = ""
@@ -250,10 +345,25 @@ object CourseTableParser {
             if (skipRow(joined) || "任课教师" in cells || "周次" in cells && "节次" in cells) continue
             val start = when {
                 cells.size >= 12 && cells[0].all(Char::isDigit) && cells[0].isNotEmpty() -> {
-                    val name = cells[1].replace(coursePrefix, "").trim()
+                    val rawName = cells.valueAt(courseCol)
+                    val code = coursePrefix.find(rawName)?.groupValues?.get(1)?.trim().orEmpty()
+                    val name = rawName.replace(coursePrefix, "").trim()
                     if (name.isBlank()) return null
-                    course = CourseItem(cells[0], name, cells[2], "", 0, 0, 0, emptyList(), "", credits = cells[3].finiteNumber())
-                    weeks = cells[7]
+                    course = CourseItem(
+                        cells[0],
+                        name,
+                        cells.valueAt(teacherCol),
+                        "",
+                        0,
+                        0,
+                        0,
+                        emptyList(),
+                        "",
+                        credits = cells.valueAt(creditsCol).finiteNumber(),
+                        code = code,
+                        category = cells.valueAt(categoryCol),
+                    )
+                    weeks = cells.valueAt(weeksCol)
                     11
                 }
                 cells.size < 12 && course != null -> 0
@@ -284,7 +394,14 @@ object CourseTableParser {
                 scheduled = true
             }
             val scheduleCells = cells.drop(start).filter(String::isNotBlank)
-            if (!scheduled && !scheduleCells.all(unknownTime::matches)) return null
+            if (!scheduled) {
+                if (!scheduleCells.all(unknownTime::matches)) return null
+                course?.let { unsched ->
+                    if (start == 11) {
+                        items += unsched.copy(weeks = parseWeeks(weeks), weeksText = weeks)
+                    }
+                }
+            }
         }
         return items
     }

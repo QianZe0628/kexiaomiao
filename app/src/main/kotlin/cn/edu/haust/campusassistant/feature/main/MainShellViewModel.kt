@@ -31,8 +31,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.IOException
 import java.security.GeneralSecurityException
 import javax.inject.Inject
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
@@ -88,6 +92,7 @@ class MainShellViewModel @Inject constructor(
         val silent: Boolean,
         val manual: Boolean = false,
         val showResultOnComplete: Boolean = false,
+        val onSilentComplete: ((Boolean) -> Unit)? = null,
     )
 
     val data = repository.data
@@ -113,6 +118,39 @@ class MainShellViewModel @Inject constructor(
     private var interactive: InteractiveLogin? = null
 
     init {
+        repository.silentWebViewRecover = { outcome ->
+            val creds = outcome.savedCredentials
+            if (creds == null || login.value.visible || webAuth.value != null || activity.value.changingAccount) {
+                false
+            } else {
+                val deferred = CompletableDeferred<Boolean>()
+                withContext(Dispatchers.Main.immediate) {
+                    if (login.value.visible || webAuth.value != null || activity.value.changingAccount) {
+                        deferred.complete(false)
+                    } else {
+                        interactive = InteractiveLogin(
+                            username = creds.username,
+                            password = creds.password,
+                            remember = true,
+                            silent = true,
+                            showResultOnComplete = false,
+                            onSilentComplete = { deferred.complete(it) },
+                        )
+                        webAuthState.value = AutomatedWebAuth(
+                            startUrl = outcome.startUrl,
+                            credentials = creds,
+                            idToken = outcome.idToken,
+                            silentOnly = true,
+                        )
+                    }
+                }
+                try {
+                    withTimeoutOrNull(55_000L) { deferred.await() } ?: false
+                } finally {
+                    if (!deferred.isCompleted) deferred.complete(false)
+                }
+            }
+        }
         runWork {
             try {
                 repository.loadCache()
@@ -202,12 +240,25 @@ class MainShellViewModel @Inject constructor(
         runWork { refreshData(showResult = true) }
     }
 
+    private fun cancelSilentWebAuthIfActive() {
+        val activeWebAuth = webAuth.value
+        val pending = interactive
+        if (activeWebAuth?.silentOnly == true || pending?.silent == true) {
+            interactive = null
+            webAuthState.value = null
+            pending?.onSilentComplete?.invoke(false)
+            authController.cancel()
+        }
+    }
+
     fun openLogin() {
-        if (activity.value.starting || activity.value.changingAccount) return
+        if (activity.value.changingAccount) return
+        cancelSilentWebAuthIfActive()
         loginState.value = CampusLoginState(visible = true, username = data.value.username)
     }
 
     fun closeLogin() {
+        cancelSilentWebAuthIfActive()
         if (login.value.submitting || webAuth.value != null) return
         interactive = null
         loginState.value = CampusLoginState()
@@ -220,14 +271,15 @@ class MainShellViewModel @Inject constructor(
     }
 
     fun loginWithPassword(username: String, password: String, remember: Boolean) {
+        cancelSilentWebAuthIfActive()
         if (!login.value.visible || login.value.submitting || webAuth.value != null) return
         val trimmed = username.trim()
         if (trimmed.isBlank() || password.isEmpty()) {
             loginState.update { it.copy(error = "请输入学号和密码") }
             return
         }
+        loginState.update { it.copy(username = trimmed, submitting = true, statusText = "正在连接统一身份认证…", error = null) }
         replaceWork {
-            loginState.update { it.copy(username = trimmed, submitting = true, statusText = "正在连接统一身份认证…", error = null) }
             var keepSubmitting = false
             try {
                 val result = repository.login(trimmed, password, remember)
@@ -265,6 +317,7 @@ class MainShellViewModel @Inject constructor(
     }
 
     fun openManualLogin(username: String) {
+        cancelSilentWebAuthIfActive()
         if (!login.value.visible || login.value.submitting || webAuth.value != null) return
         val expected = username.trim().ifBlank { data.value.username }
         loginState.update { it.copy(username = expected, submitting = true, statusText = "正在打开统一身份认证…", error = null) }
@@ -292,7 +345,22 @@ class MainShellViewModel @Inject constructor(
         val pending = interactive ?: return
         interactive = null
         webAuthState.value = null
-        replaceWork {
+        val launchCompletion: (suspend () -> Unit) -> Unit = { block ->
+            if (pending.onSilentComplete != null) {
+                viewModelScope.launch {
+                    try {
+                        block()
+                    } catch (_: IOException) {
+                        pending.onSilentComplete.invoke(false)
+                    } catch (_: GeneralSecurityException) {
+                        pending.onSilentComplete.invoke(false)
+                    }
+                }
+            } else {
+                replaceWork(block)
+            }
+        }
+        launchCompletion {
             if (!pending.silent) {
                 loginState.update { it.copy(submitting = true, statusText = "正在同步教务会话…") }
             }
@@ -300,18 +368,35 @@ class MainShellViewModel @Inject constructor(
                 when (result) {
                     is SchoolAuthResult.Completed -> {
                         val outcome = repository.finishInteractiveLogin(
-                            pending.username, pending.password, pending.remember, result.url, manual = pending.manual,
+                            pending.username,
+                            pending.password,
+                            pending.remember,
+                            result.url,
+                            manual = pending.manual,
+                            silent = pending.silent,
                         )
                         if (pending.silent) {
                             if (outcome is SchoolLoginOutcome.Success) {
                                 profileDiagnosticLog.recordNote("auth", "silent webview relogin ok")
-                                refreshData(showResult = pending.showResultOnComplete)
+                                if (pending.onSilentComplete != null) {
+                                    pending.onSilentComplete.invoke(true)
+                                } else {
+                                    refreshData(showResult = pending.showResultOnComplete)
+                                }
                             } else {
                                 profileDiagnosticLog.recordNote("auth", "silent webview finish failed: ${outcome.javaClass.simpleName}")
-                                repository.markAuthExpired()
-                                if (pending.showResultOnComplete) {
-                                    profileDiagnosticLog.record(ProfileDiagnosticLog.Event.AUTH_EXPIRED)
-                                    report("教务登录已过期，请重新登录")
+                                pending.onSilentComplete?.invoke(false)
+                                if (outcome is SchoolLoginOutcome.InvalidCredentials || outcome is SchoolLoginOutcome.AccountLocked) {
+                                    val msg = when (outcome) {
+                                        is SchoolLoginOutcome.InvalidCredentials -> outcome.message
+                                        is SchoolLoginOutcome.AccountLocked -> outcome.message
+                                        else -> "教务登录已过期，请重新登录"
+                                    }
+                                    repository.markAuthExpired(msg)
+                                    if (pending.showResultOnComplete) {
+                                        profileDiagnosticLog.record(ProfileDiagnosticLog.Event.AUTH_EXPIRED)
+                                        report(msg)
+                                    }
                                 }
                             }
                         } else {
@@ -319,16 +404,22 @@ class MainShellViewModel @Inject constructor(
                         }
                     }
                     SchoolAuthResult.Cancelled, is SchoolAuthResult.Failed -> {
-                        repository.cancelInteractiveLogin()
                         if (pending.silent) {
+                            repository.clearPendingSilentInteractive()
                             val reason = (result as? SchoolAuthResult.Failed)?.message ?: "cancelled/risk"
-                            profileDiagnosticLog.recordNote("auth", "silent webview failed: $reason")
-                            repository.markAuthExpired()
-                            if (pending.showResultOnComplete) {
-                                profileDiagnosticLog.record(ProfileDiagnosticLog.Event.AUTH_EXPIRED)
-                                report("教务登录已过期，请重新登录")
+                            profileDiagnosticLog.recordNote("auth", "silent webview failed (cookies preserved): $reason")
+                            pending.onSilentComplete?.invoke(false)
+                            val confirmedAuthFailure = result is SchoolAuthResult.Failed &&
+                                Regex("密码错误|锁定|冻结").containsMatchIn(result.message)
+                            if (confirmedAuthFailure) {
+                                repository.markAuthExpired(reason)
+                                if (pending.showResultOnComplete) {
+                                    profileDiagnosticLog.record(ProfileDiagnosticLog.Event.AUTH_EXPIRED)
+                                    report(reason)
+                                }
                             }
                         } else {
+                            repository.cancelInteractiveLogin()
                             val msg = when (result) {
                                 SchoolAuthResult.Cancelled -> "已取消认证"
                                 is SchoolAuthResult.Failed -> result.message.ifBlank { "自动认证失败，请重试" }
@@ -339,11 +430,21 @@ class MainShellViewModel @Inject constructor(
                     }
                 }
             } catch (_: IOException) {
-                repository.cancelInteractiveLogin()
-                if (!pending.silent) loginState.update { it.copy(error = "无法连接教务服务，请重试") }
+                if (!pending.silent) {
+                    repository.cancelInteractiveLogin()
+                    loginState.update { it.copy(error = "无法连接教务服务，请重试") }
+                } else {
+                    repository.clearPendingSilentInteractive()
+                    pending.onSilentComplete?.invoke(false)
+                }
             } catch (_: GeneralSecurityException) {
-                repository.cancelInteractiveLogin()
-                if (!pending.silent) loginState.update { it.copy(error = "无法保存教务凭据，请重试") }
+                if (!pending.silent) {
+                    repository.cancelInteractiveLogin()
+                    loginState.update { it.copy(error = "无法保存教务凭据，请重试") }
+                } else {
+                    repository.clearPendingSilentInteractive()
+                    pending.onSilentComplete?.invoke(false)
+                }
             } finally {
                 if (!pending.silent) {
                     loginState.update { it.copy(submitting = false, statusText = null) }
@@ -553,6 +654,7 @@ class MainShellViewModel @Inject constructor(
     private fun report(message: String) = activityState.update { it.copy(message = message) }
 
     override fun onCleared() {
+        repository.silentWebViewRecover = null
         interactive = null
         super.onCleared()
     }

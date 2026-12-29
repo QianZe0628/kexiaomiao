@@ -183,7 +183,7 @@ class ChaoxingRepository @Inject constructor(
                 val generation = sessionGeneration.get()
                 lastAutoFetchElapsedMs = SystemClock.elapsedRealtime()
                 val sessionClient = buildSessionClient()
-                try {
+                suspend fun loadOnce(): ChaoxingDashboard {
                     val (works, exams) = coroutineScope {
                         val works = async {
                             ChaoxingParser.parseWorkListHtml(fetchText(sessionClient, ChaoxingParser.WORK_URL))
@@ -202,7 +202,7 @@ class ChaoxingRepository @Inject constructor(
                     val (namedWorks, namedExams) = ChaoxingParser.enrichCourseNames(works, exams, courses)
                     val fetchedAt = System.currentTimeMillis()
                     val previous = cachedDashboard?.takeIf { courses.isNotEmpty() }
-                    val dashboard = ChaoxingDashboard(
+                    return ChaoxingDashboard(
                         works = namedWorks,
                         exams = namedExams,
                         courses = courses,
@@ -211,15 +211,22 @@ class ChaoxingRepository @Inject constructor(
                         hasActiveExam = ChaoxingParser.hasActiveExam(namedExams, _manualDone.value.keys, fetchedAt),
                         fetchedAtEpochMs = fetchedAt,
                     )
+                }
+                try {
+                    val dashboard = try {
+                        loadOnce()
+                    } catch (_: LoginRequired) {
+                        if (warmupChaoxingPortal()) loadOnce() else throw LoginRequired()
+                    }
                     if (generation != sessionGeneration.get()) {
                         return@withContext ScrapeResult.AuthExpired("chaoxing", "学习通会话已变更")
                     }
                     cachedDashboard = dashboard
                     recomputeSummary()
-                    if (namedWorks.isEmpty() && namedExams.isEmpty() && courses.isEmpty()) {
-                        ScrapeResult.TrustedEmpty(fetchedAt)
+                    if (dashboard.works.isEmpty() && dashboard.exams.isEmpty() && dashboard.courses.isEmpty()) {
+                        ScrapeResult.TrustedEmpty(dashboard.fetchedAtEpochMs)
                     } else {
-                        ScrapeResult.TrustedData(dashboard, fetchedAt)
+                        ScrapeResult.TrustedData(dashboard, dashboard.fetchedAtEpochMs)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -450,6 +457,29 @@ class ChaoxingRepository @Inject constructor(
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()
+
+    private fun warmupChaoxingPortal(): Boolean = runCatching {
+        val warmupClient = client.newBuilder()
+            .cookieJar(cookieJar.forSession())
+            .followRedirects(true)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder()
+            .url("https://i.chaoxing.com/base")
+            .header("User-Agent", SchoolHttpClient.USER_AGENT)
+            .build()
+        warmupClient.newCall(request).execute().use { response ->
+            val finalUrl = response.request.url.toString()
+            val body = response.body?.string().orEmpty()
+            val ok = response.isSuccessful &&
+                router.isAllowedAuthUrl(finalUrl) &&
+                !ChaoxingParser.isLoginUrl(finalUrl) &&
+                !ChaoxingParser.isLoginHtml(body)
+            if (ok) cookieJar.flush()
+            ok
+        }
+    }.getOrDefault(false)
 
     private fun readSettingsFromPrefs(): ChaoxingSettingsState {
         val ignored = runCatching {
