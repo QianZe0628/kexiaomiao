@@ -25,6 +25,11 @@ object EamsEvaluationClient {
 
     fun resetEvaluationMemoryState() = service.reset()
 
+    fun onAuthSessionRefreshed() = synchronized(identityGate) {
+        service.reset()
+        http.adoptBrowserIdentity()
+    }
+
     private fun invalidateIfIdentityChanged() = synchronized(identityGate) {
         if (http.adoptBrowserIdentity()) service.reset()
     }

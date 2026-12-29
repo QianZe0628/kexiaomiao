@@ -97,6 +97,7 @@ import cn.edu.haust.campusassistant.feature.classrooms.ClassroomsScreen
 import cn.edu.haust.campusassistant.feature.diagnostics.Phase0DiagnosticsScreen
 import cn.edu.haust.campusassistant.feature.electricity.ElectricityScreen
 import cn.edu.haust.campusassistant.feature.electives.CourseSelectionScreen
+import cn.edu.haust.campusassistant.feature.electives.ElectiveSessionStore
 import cn.edu.haust.campusassistant.feature.evaluation.EvaluationRouteScreen
 import cn.edu.haust.campusassistant.feature.fitness.FitnessScreen
 import cn.edu.haust.campusassistant.feature.food.FoodPickerScreen
@@ -171,6 +172,7 @@ fun MainShellScreen(
     val update by viewModel.update.collectAsStateWithLifecycle()
     val login by viewModel.login.collectAsStateWithLifecycle()
     val webAuth by viewModel.webAuth.collectAsStateWithLifecycle()
+    val authSessionVersion by viewModel.authSessionVersion.collectAsStateWithLifecycle()
     val hideFromRecents by viewModel.hideFromRecents.collectAsStateWithLifecycle()
     val route by viewModel.pendingRoute.collectAsStateWithLifecycle()
     val studyViewModel: ChaoxingViewModel = hiltViewModel()
@@ -306,6 +308,14 @@ fun MainShellScreen(
         }
     }
     LaunchedEffect(viewModel) { viewModel.checkStartupUpdate() }
+    LaunchedEffect(pager.currentPage, showAcademics, data.username, data.authExpired) {
+        val viewingGradesArea = pager.currentPage == AppTab.RESOURCES.ordinal || showAcademics
+        if (viewingGradesArea && data.username.isNotBlank() && !data.authExpired &&
+            ElectiveSessionStore.roundElectedCourses.value.isEmpty()
+        ) {
+            viewModel.syncPublicElectiveSelectionsInBackground(force = false)
+        }
+    }
 
     var forceShowOnboarding by rememberSaveable { mutableStateOf(false) }
     var onboardingExitCommitted by rememberSaveable { mutableStateOf(false) }
@@ -807,6 +817,7 @@ fun MainShellScreen(
                     initialBucket = electiveInitialBucket?.let { name ->
                         runCatching { PublicElectiveBucketId.valueOf(name) }.getOrNull()
                     },
+                    authSessionVersion = authSessionVersion,
                     onLogin = viewModel::openLogin,
                     onOpenEvaluation = {
                         showElectives = false
@@ -823,6 +834,7 @@ fun MainShellScreen(
                 EvaluationRouteScreen(
                     loggedIn = signedIn,
                     bottomPadding = 24.dp,
+                    authSessionVersion = authSessionVersion,
                     onBack = { showEvaluation = false },
                     onLogin = viewModel::openLogin,
                     onOpenElectives = {

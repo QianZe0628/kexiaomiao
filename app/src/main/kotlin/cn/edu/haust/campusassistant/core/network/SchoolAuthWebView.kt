@@ -21,8 +21,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -90,12 +88,18 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
         private var lastStatus = ""
         private var pendingErrorCheck: Runnable? = null
         private var consecutiveErrors = 0
+        private var startedAt = 0L
+        private var urlStuckSince = 0L
+        private var lastStageKey = ""
+        private var revealedForStall = false
+        private var landingAttempts = 0
+        private var lastLandingActionAt = 0L
 
         private val poll = object : Runnable {
             override fun run() {
                 val view = webView ?: return
                 if (automate) advance(view) else checkCompletion(view, pageReady = view.progress == 100)
-                if (!finished) handler.postDelayed(this, if (automate) 550 else 350)
+                if (!finished) handler.postDelayed(this, if (automate) 300 else 350)
             }
         }
 
@@ -136,7 +140,10 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
                 cookieManager.setAcceptThirdPartyCookies(view, true)
                 moveToHost(view, host, hidden)
                 cookieJar.observeWebViewUrl(startUrl)
-                deadline = SystemClock.elapsedRealtime() + if (manual) VERIFICATION_TIMEOUT_MS else AUTOMATION_TIMEOUT_MS
+                val now = SystemClock.elapsedRealtime()
+                startedAt = now
+                urlStuckSince = now
+                deadline = now + if (manual) VERIFICATION_TIMEOUT_MS else AUTOMATION_TIMEOUT_MS
                 view.loadUrl(startUrl)
                 handler.post(poll)
             } catch (_: RuntimeException) {
@@ -151,11 +158,16 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
             val display = host.resources.displayMetrics
             val params = if (hidden) FrameLayout.LayoutParams(display.widthPixels, display.heightPixels)
             else FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            host.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+            host.alpha = if (hidden) 0f else 1f
             if (hidden) {
-                host.alpha = 0f
                 host.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 host.descendantFocusability = FrameLayout.FOCUS_BLOCK_DESCENDANTS
+            } else {
+                host.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                host.descendantFocusability = FrameLayout.FOCUS_AFTER_DESCENDANTS
             }
+            view.visibility = View.VISIBLE
             host.addView(view, params)
         }
 
@@ -186,6 +198,9 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
                 consecutiveErrors = 0
                 pendingErrorCheck?.let { handler.removeCallbacks(it) }
                 pendingErrorCheck = null
+                if (!isEamsLandingPath(url.toHttpUrlOrNull()?.encodedPath.orEmpty())) {
+                    landingAttempts = 0
+                }
                 if (!router.isAllowedAuthUrl(url)) blockNavigation()
                 else cookieJar.observeWebViewUrl(url)
             }
@@ -194,7 +209,9 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
                 consecutiveErrors = 0
                 pendingErrorCheck?.let { handler.removeCallbacks(it) }
                 pendingErrorCheck = null
-                if (!automate && url == view.url) checkCompletion(view, pageReady = true)
+                if (url == view.url) {
+                    if (automate) advance(view) else checkCompletion(view, pageReady = true)
+                }
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -246,17 +263,51 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
 
         private fun advance(view: WebView) {
             val now = SystemClock.elapsedRealtime()
+            val currentUrl = view.url?.takeIf(router::isAllowedAuthUrl)
+            val url = currentUrl?.toHttpUrlOrNull()?.takeIf { it.port == 443 }
+            val casLogin = url?.isCasLogin() == true
+            val eamsLanding = url != null && url.host in EAMS_HOSTS && isEamsLandingPath(url.encodedPath)
+            val isEamsSsoRedirect = url != null && url.host in EAMS_HOSTS &&
+                url.encodedPath.substringBefore(';').equals("/eams/sso/login.action", ignoreCase = true)
             if (now >= deadline) {
-                finish(SchoolAuthResult.Failed("教务认证超时，请重试"))
+                val stage = when {
+                    url == null -> "页面加载"
+                    url.host in GATEWAY_HOSTS -> "校园网关校验"
+                    casLogin -> "统一身份认证"
+                    eamsLanding -> "教务登录入口"
+                    url.host in EAMS_HOSTS -> "教务首页加载"
+                    else -> "认证跳转"
+                }
+                finish(SchoolAuthResult.Failed("教务认证超时（卡在$stage），请重试"))
                 return
             }
-            val currentUrl = view.url?.takeIf(router::isAllowedAuthUrl) ?: return
-            val url = currentUrl.toHttpUrlOrNull()?.takeIf { it.port == 443 } ?: return
-            val casLogin = url.isCasLogin()
-            if (!manual && revealed && !casLogin) {
-                revealed = false
-                deadline = now + AUTOMATION_TIMEOUT_MS
-                onReveal(false)
+            if (currentUrl == null || url == null) return
+            val stageKey = "${url.host}|${url.encodedPath.substringBefore(';')}|${url.fragment.orEmpty()}"
+            if (stageKey != lastStageKey) {
+                lastStageKey = stageKey
+                urlStuckSince = now
+            }
+            val reachedEamsApp = url.host in EAMS_HOSTS && url.encodedPath.startsWith("/eams/") &&
+                !eamsLanding && !isEamsSsoRedirect && url.queryParameter("ticket") == null
+            if (!manual && revealed) {
+                val shouldConceal = (!revealedForStall && !casLogin) || (revealedForStall && reachedEamsApp)
+                if (shouldConceal) {
+                    revealed = false
+                    revealedForStall = false
+                    urlStuckSince = now
+                    startedAt = now
+                    deadline = now + AUTOMATION_TIMEOUT_MS
+                    onReveal(false)
+                }
+            }
+            val stuckOnPage = now - urlStuckSince >= STALL_REVEAL_MS
+            val totalTooLong = now - startedAt >= TOTAL_STALL_REVEAL_MS
+            if (!silentOnly && !manual && !revealed && !(reachedEamsApp && view.progress < 100) &&
+                (stuckOnPage || totalTooLong)
+            ) {
+                revealedForStall = true
+                requestVerification(view, statusMessage = "请完成校园认证")
+                return
             }
             when {
                 url.host in GATEWAY_HOSTS -> status("正在通过校园网关安全校验…")
@@ -264,10 +315,10 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
                     if (manual) return
                     if (!revealed) status("正在自动认证统一身份…")
                     val casKey = "${url.host}|${url.queryParameter("service").orEmpty()}"
-                    if (idToken != null && tokenTriedKeys.size < 2 && tokenTriedKeys.add(casKey)) {
+                    if (!revealed && idToken != null && tokenTriedKeys.size < 2 && tokenTriedKeys.add(casKey)) {
                         retryAt = now + 2_200
                         view.loadUrl(currentUrl, mapOf("X-Id-Token" to idToken))
-                    } else if (tokenTriedKeys.contains(casKey) && attempts == 0 && now < retryAt) {
+                    } else if (!revealed && tokenTriedKeys.contains(casKey) && attempts == 0 && now < retryAt) {
                         return
                     } else {
                         evaluate(view, CAS_PAGE_JS) { state ->
@@ -277,9 +328,18 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
                 }
                 url.host in EAMS_HOSTS && url.encodedPath.startsWith("/eams/") -> {
                     status("正在进入教务系统…")
-                    if (EAMS_LANDING.containsMatchIn(url.encodedPath)) {
-                        evaluate(view, LANDING_CLICK_JS) { }
-                    } else if (url.queryParameter("ticket") == null) {
+                    if (eamsLanding) {
+                        if (!manual && !revealed && now - lastLandingActionAt >= 1_800L) {
+                            lastLandingActionAt = now
+                            landingAttempts++
+                            if (landingAttempts == 1) {
+                                evaluate(view, LANDING_CLICK_JS) { }
+                            } else {
+                                val ssoUrl = "https://${url.host}/eams/sso/login.action"
+                                if (router.isAllowedAuthUrl(ssoUrl)) view.loadUrl(ssoUrl)
+                            }
+                        }
+                    } else if (!isEamsSsoRedirect && (url.queryParameter("ticket") == null || view.progress == 100)) {
                         evaluate(view, LOGGED_IN_JS) { state ->
                             if (state == "logged-in") finish(SchoolAuthResult.Completed(currentUrl))
                         }
@@ -318,16 +378,18 @@ class SchoolAuthWebViewController(private val router: WebVpnRouter, private val 
             }
         }
 
-        private fun requestVerification(view: WebView) {
+        private fun requestVerification(view: WebView, statusMessage: String = "请完成安全验证") {
             if (silentOnly) {
                 finish(SchoolAuthResult.Cancelled)
                 return
             }
             revealed = true
             deadline = SystemClock.elapsedRealtime() + VERIFICATION_TIMEOUT_MS
-            status("请完成安全验证")
+            status(statusMessage)
             // Leave the challenge for the user and fill any visible CAS credentials first.
-            if (credentials != null) evaluate(view, casPageJs(credentials, submit = false)) { }
+            if (credentials != null && view.url?.toHttpUrlOrNull()?.isCasLogin() == true) {
+                evaluate(view, casPageJs(credentials, submit = false)) { }
+            }
             onReveal(true)
         }
 
@@ -495,11 +557,17 @@ fun SchoolAuthWebViewHost(
 
     val cancel = { session.finish(SchoolAuthResult.Cancelled) }
     if (revealed) {
-        Dialog(onDismissRequest = cancel) {
-            Surface(shape = MaterialTheme.shapes.large) {
-                Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f)) {
+        Dialog(
+            onDismissRequest = cancel,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(0.95f).fillMaxHeight(0.90f),
+                shape = MaterialTheme.shapes.large,
+            ) {
+                Column(Modifier.fillMaxWidth().fillMaxHeight()) {
                     Text(
-                        if (manual) "手动统一认证" else "请完成安全验证",
+                        if (manual) "手动统一认证" else "请完成校园认证",
                         Modifier.padding(16.dp),
                         style = MaterialTheme.typography.titleLarge,
                     )
@@ -512,15 +580,12 @@ fun SchoolAuthWebViewHost(
             }
         }
     } else {
-        Box(
-            Modifier.fillMaxSize().graphicsLayer {
-                alpha = 0f
-                translationX = 100_000f
-            },
-        ) {
+        Box(Modifier.fillMaxSize()) {
             AndroidView(
                 factory = { context ->
                     FrameLayout(context).apply {
+                        visibility = View.INVISIBLE
+                        alpha = 0f
                         isClickable = false
                         isFocusable = false
                         session.attach(this, hidden = true)
@@ -534,13 +599,14 @@ fun SchoolAuthWebViewHost(
 
 private const val AUTOMATION_TIMEOUT_MS = 50_000L
 private const val VERIFICATION_TIMEOUT_MS = 120_000L
+private const val STALL_REVEAL_MS = 12_000L
+private const val TOTAL_STALL_REVEAL_MS = 18_000L
 private const val MAX_ATTEMPTS = 2
 private val CAS_HOSTS = setOf(CampusService.CAS.directHost, CampusService.CAS.webVpnHost)
 private val EAMS_HOSTS = setOf(CampusService.EAMS.directHost, CampusService.EAMS.webVpnHost)
 private val GATEWAY_HOSTS = setOf("vpn.haust.edu.cn", "webvpn.haust.edu.cn")
-private val EAMS_LANDING = Regex("^/eams/(?:loginExt|.*login[^/]*\\.action)", RegexOption.IGNORE_CASE)
 
-private fun HttpUrl.isCasLogin(): Boolean = host in CAS_HOSTS && encodedPath.trimEnd('/') == "/cas/login"
+private fun HttpUrl.isCasLogin(): Boolean = host in CAS_HOSTS && isCasLoginPath(encodedPath)
 
 private fun Set<String>.jsHosts(): String = joinToString(prefix = "[", postfix = "]") { JSONObject.quote(it) }
 
@@ -552,7 +618,7 @@ private val EAMS_ORIGIN_CHECK = """
 private val LOGGED_IN_JS = """
     (() => {
       $EAMS_ORIGIN_CHECK
-      if (/^\/eams\/(?:loginExt|.*login[^/]*\.action)/i.test(location.pathname)) return null;
+      if (/^\/eams\/(?:loginExt|login|sso\/login|.*login[^/]*\.action)/i.test(location.pathname)) return null;
       const collectText = (doc) => {
         if (!doc || !doc.body) return '';
         let out = (doc.body.innerText || '') + '\n' + (doc.body.textContent || '');
@@ -575,26 +641,31 @@ private val LOGGED_IN_JS = """
       };
       const t = collectText(document);
       const innerLen = (document.body && document.body.innerText ? document.body.innerText.trim().length : 0);
+      const textLen = (document.body && document.body.textContent ? document.body.textContent.trim().length : 0);
       const hasNav = /退出|安全退出|注销|个人信息|课表查询|我的课表|考试安排|成绩查询|我的成绩|我的课程|选课|学籍|评教|教学周|学生主页/.test(t) ||
         Boolean(document.querySelector('a[href*="stdDetail"],a[href*="courseTable"],a[href*="logout"],a[href*="homeExt"],#menu,.nav_bar,.menu_list'));
-      const isHomePath = /^\/eams\/(?:home|homeExt)\.action/i.test(location.pathname || '');
+      const isHomePath = /^\/eams\/(?:home|homeExt|index|stdDetail|courseTableForStd|security\/my)\.action/i.test(location.pathname || '');
       const hasLogin = visiblePwd(document) || (!hasNav && /统一身份认证|用户登录|用户名|忘记密码|已在其他(?:地方|设备|处)登录|异地登录|被迫下线|强制下线|会话已(?:过期|失效)/.test(t));
-      return !hasLogin && (hasNav || (isHomePath && innerLen >= 60)) ? 'logged-in' : null;
+      return !hasLogin && (hasNav || (isHomePath && Math.max(innerLen, textLen) >= 60)) ? 'logged-in' : null;
     })()
 """.trimIndent()
 
 private val LANDING_CLICK_JS = """
     (() => {
       $EAMS_ORIGIN_CHECK
-      if (!/^\/eams\/(?:loginExt|.*login[^/]*\.action)/i.test(location.pathname)) return null;
+      if (!/^\/eams\/(?:loginExt|login)(?:\.action)?(?:;[^/?#]*)?$/i.test(location.pathname)) return null;
       const root = document.documentElement;
-      if (!root || root.dataset.schoolAuthLandingClicked) return null;
+      if (!root) return null;
+      const prev = Number(root.dataset.schoolAuthLandingAt || '0');
+      if (Date.now() - prev < 2200) return null;
+      const directLink = document.querySelector('button[onclick*="/eams/sso/login"],a[href*="/eams/sso/login"],a[href*="/cas/login"],a[href*="casLogin"],a[href*="ssoLogin"]');
       const matches = el => el.offsetParent !== null && !el.disabled &&
-        /^(?:登录|统一身份认证登录|立即登录)$/.test((el.innerText || el.value || '').replace(/\s+/g, ''));
-      const button = [...document.querySelectorAll('button,a,input[type=submit],input[type=button],.el-button,[role=button]')]
-        .find(matches) || [...document.querySelectorAll('div,span')].filter(matches).pop();
+        /(?:统一身份认证|统一认证|师生登录|教务登录|立即登录|^登录$)/.test((el.innerText || el.value || '').replace(/\s+/g, ''));
+      const button = (directLink && directLink.offsetParent !== null ? directLink : null) ||
+        [...document.querySelectorAll('button,a,input[type=submit],input[type=button],.el-button,[role=button]')]
+          .find(matches) || [...document.querySelectorAll('div,span')].filter(matches).pop();
       if (!button) return null;
-      root.dataset.schoolAuthLandingClicked = 'true';
+      root.dataset.schoolAuthLandingAt = String(Date.now());
       button.click();
       return 'clicked';
     })()
@@ -606,7 +677,7 @@ private fun casPageJs(credentials: SavedCredentials? = null, submit: Boolean = f
     (() => {
       const casHosts = ${CAS_HOSTS.jsHosts()};
       if (location.protocol !== 'https:' || location.port || !casHosts.includes(location.hostname) ||
-          !/^\/cas\/login\/?$/.test(location.pathname) || document.readyState === 'loading') return null;
+          !/^\/(?:cas|authserver)\/login(?:;[^/]*)?\/?$/i.test(location.pathname) || document.readyState === 'loading') return null;
       const visible = el => !!el && el.getClientRects().length > 0 &&
         getComputedStyle(el).visibility === 'visible' && !el.closest('[hidden],[aria-hidden="true"]');
       const all = selector => [...document.querySelectorAll(selector)].filter(visible);
