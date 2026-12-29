@@ -7,6 +7,9 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -68,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import cn.edu.haust.campusassistant.core.designsystem.HapticKind
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
@@ -76,6 +80,8 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
+import cn.edu.haust.campusassistant.core.designsystem.PredictiveBackContainer
+import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.scraper.chargers.ChargerConnector
 import cn.edu.haust.scraper.chargers.ChargerCore
 import cn.edu.haust.scraper.chargers.ChargerSiteContentItem
@@ -84,7 +90,7 @@ import cn.edu.haust.scraper.chargers.ChargerSiteRow
 import cn.edu.haust.scraper.chargers.ChargerStationItem
 import com.itos.coui.shape.CouiShape
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun ChargerSiteDetailScreen(
     row: ChargerSiteRow,
@@ -98,6 +104,8 @@ internal fun ChargerSiteDetailScreen(
     siteNoticeText: String? = null,
     siteContent: ChargerSiteContentItem? = null,
     bottomPadding: Dp = 16.dp,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onToggleFavorite: () -> Unit,
     onToggleWatch: () -> Unit,
     onLocateMap: () -> Unit,
@@ -112,14 +120,13 @@ internal fun ChargerSiteDetailScreen(
     val busy = chargerBusyInk()
     val muted = Color(0xFF8E8E93)
     val context = LocalContext.current
+    val haptics = rememberNativeHaptics()
     var zone by rememberSaveable(row.key) { mutableStateOf("all") }
     var zoomedNoticeImage by remember { mutableStateOf<ImageBitmap?>(null) }
     val activeLive by ChargeLiveIslandController.activeTarget.collectAsStateWithLifecycle()
     LaunchedEffect(context) { ChargeLiveIslandController.loadTarget(context) }
 
-    BackHandler(onBack = {
-        if (zoomedNoticeImage != null) zoomedNoticeImage = null else onBack()
-    })
+    BackHandler(enabled = zoomedNoticeImage != null) { zoomedNoticeImage = null }
 
     val allConnectors = remember(detail) { detail?.devices?.flatMap { it.connectors.orEmpty() }.orEmpty() }
     val totalCount = detail?.totalPorts ?: row.totalPorts
@@ -166,7 +173,20 @@ internal fun ChargerSiteDetailScreen(
         row.distanceMeters?.let { ChargerCore.shortDistanceLabel(it) },
     ).joinToString(" · ")
 
-    Box(Modifier.fillMaxSize().background(iris.ground)) {
+    val siteCardSharedMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
+            Modifier.sharedBounds(
+                sharedContentState = rememberSharedContentState(key = "charger_site_card_${row.key}"),
+                animatedVisibilityScope = animatedVisibilityScope,
+            )
+        }
+    } else Modifier
+
+    PredictiveBackContainer(
+        enabled = zoomedNoticeImage == null,
+        onBack = onBack,
+        modifier = Modifier.fillMaxSize().background(iris.ground),
+    ) { _ ->
         LiquidDetailScaffold(
             title = row.name,
             subtitle = subtitleText,
@@ -198,7 +218,7 @@ internal fun ChargerSiteDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item(key = "site_summary") {
-                    IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(20.dp, 2.5f)) {
+                    IrisCard(Modifier.fillMaxWidth().then(siteCardSharedMod), shape = CouiShape(20.dp, 2.5f)) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -333,6 +353,7 @@ internal fun ChargerSiteDetailScreen(
                                 }
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                 cm?.setPrimaryClip(ClipData.newPlainText("充电站信息", text))
+                                haptics.perform(HapticKind.CONFIRM)
                                 Toast.makeText(context, "已复制楼栋与设备号", Toast.LENGTH_SHORT).show()
                             },
                         )
@@ -534,6 +555,8 @@ internal fun ChargerSiteDetailScreen(
                                 DevicePortCard(
                                     device = device,
                                     activeLive = activeLive,
+                                    sharedTransitionScope = sharedTransitionScope,
+                                    animatedVisibilityScope = animatedVisibilityScope,
                                     onToggleSocketLive = { connector ->
                                         onOpenPort(device, connector)
                                     },

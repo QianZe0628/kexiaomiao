@@ -1,7 +1,8 @@
 package cn.edu.haust.campusassistant.core.designsystem
 
 import android.os.Build
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import kotlinx.coroutines.CancellationException
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.Spring
@@ -286,6 +287,7 @@ internal fun LiquidSelectionTrack(
     val indicatorBackdrop = dockSurfaceBackdrop
     val spotlight = if (mode == VisualEffectMode.COUI_GLOW) rememberOpticalPress() else null
     val haptics = LocalHapticFeedback.current
+    val nativeHaptics = rememberNativeHaptics()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val inset = 4.dp
 
@@ -513,7 +515,7 @@ internal fun LiquidSelectionTrack(
                                         val fromStart = if (rtl) size.width - x else x
                                         val slot = fromStart * labels.size / size.width.coerceAtLeast(1) - 0.5f
                                         val next = slot.roundToInt().coerceIn(0, lastIndex)
-                                        if (next != preview) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (next != preview) nativeHaptics.perform(HapticKind.TICK)
                                         preview = next
                                         animation.updateValue(applyDockOverscroll(dragRaw, lastIndex))
                                         scope.launch { offsetAnimation.snapTo(offsetAnimation.value + deltaX) }
@@ -551,7 +553,7 @@ internal fun LiquidSelectionTrack(
                                 if (index != selectedIndex) {
                                     if (hasPager) pendingPage = index
                                     animation.animateToValue(index.toFloat())
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    nativeHaptics.perform(HapticKind.CLICK)
                                     onSelect(index)
                                 } else {
                                     animation.press()
@@ -787,9 +789,20 @@ fun LiquidExpandableSearchBar(
         focusManager.clearFocus()
         setExpanded(false)
     }
-    BackHandler(enabled = isExpanded, onBack = collapse)
+    var backScale by remember { mutableStateOf(1f) }
+    PredictiveBackHandler(enabled = isExpanded) { progressFlow ->
+        try {
+            progressFlow.collect { event ->
+                backScale = (1f - event.progress.coerceIn(0f, 1f) * 0.06f)
+            }
+            backScale = 1f
+            collapse()
+        } catch (_: CancellationException) {
+            backScale = 1f
+        }
+    }
 
-    BoxWithConstraints(modifier) {
+    BoxWithConstraints(modifier.graphicsLayer { scaleX = backScale; scaleY = backScale }) {
         val expandedWidth = if (maxWidth == Dp.Infinity) 320.dp else maxWidth
         val width by animateDpAsState(
             targetValue = if (isExpanded) expandedWidth else minOf(42.dp, expandedWidth),

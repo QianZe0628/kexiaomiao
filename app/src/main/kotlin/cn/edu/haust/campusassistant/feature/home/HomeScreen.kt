@@ -7,8 +7,11 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import cn.edu.haust.campusassistant.core.designsystem.HapticKind
+import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
+import kotlinx.coroutines.CancellationException
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -312,14 +315,6 @@ fun HomeScreen(
         }
     }
 
-    BackHandler(enabled = backHandlerEnabled && (sheetOpen || selectedPoi != null || expandedPoiCategory != null)) {
-        when {
-            sheetOpen -> sheetOpen = false
-            selectedPoi != null -> selectedPoi = null
-            expandedPoiCategory != null -> expandedPoiCategory = null
-        }
-    }
-
     val searchMatches = remember(loadedMap, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) emptyList()
@@ -356,6 +351,32 @@ fun HomeScreen(
                     animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
                     initialVelocity = initialVelocity,
                 )
+            }
+        }
+
+        val homeHaptics = rememberNativeHaptics()
+        PredictiveBackHandler(enabled = backHandlerEnabled && (sheetOpen || selectedPoi != null || expandedPoiCategory != null)) { progressFlow ->
+            val closingSheet = sheetOpen
+            var ticked = false
+            try {
+                progressFlow.collect { event ->
+                    val p = event.progress.coerceIn(0f, 1f)
+                    if (!ticked && p >= 0.25f) {
+                        ticked = true
+                        homeHaptics.perform(HapticKind.TICK)
+                    }
+                    if (closingSheet) {
+                        scope.launch { sheetOffset.snapTo((p * totalHeightPx * 0.45f).coerceIn(0f, closedTopPx)) }
+                    }
+                }
+                homeHaptics.perform(HapticKind.TICK)
+                when {
+                    closingSheet -> settleSheet(open = false)
+                    selectedPoi != null -> selectedPoi = null
+                    expandedPoiCategory != null -> expandedPoiCategory = null
+                }
+            } catch (_: CancellationException) {
+                if (closingSheet) settleSheet(open = true)
             }
         }
 

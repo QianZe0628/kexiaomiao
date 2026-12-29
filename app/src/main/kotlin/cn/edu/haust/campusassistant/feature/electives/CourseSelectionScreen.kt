@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -76,7 +77,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import cn.edu.haust.campusassistant.core.designsystem.HapticKind
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
+import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
@@ -202,6 +205,7 @@ fun CourseSelectionScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val haptics = rememberNativeHaptics()
     val scope = rememberCoroutineScope()
     val signedIn = data.username.isNotBlank()
     val roundElected by ElectiveSessionStore.roundElectedCourses.collectAsStateWithLifecycle()
@@ -380,6 +384,7 @@ fun CourseSelectionScreen(
             val res = EamsElectivesClient.operateCourse(prof.id, lessonId, elect)
             operatingId = null
             if (res.ok) {
+                haptics.perform(if (elect) HapticKind.CONFIRM else HapticKind.HEAVY)
                 Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
                 courses = courses.map {
                     if (it.lessonId == lessonId) {
@@ -393,8 +398,10 @@ fun CourseSelectionScreen(
                     applyCourseResponse(prof, refreshed)
                 }
             } else if (res.captchaRequired) {
+                haptics.perform(HapticKind.REJECT)
                 pendingDialog = PendingElectiveDialog.Captcha(res.message, prof.enterUrl)
             } else if (res.authRequired) {
+                haptics.perform(HapticKind.REJECT)
                 profilesStatus = "auth_required"
                 banner = ElectiveBannerUi(
                     isError = true,
@@ -423,6 +430,7 @@ fun CourseSelectionScreen(
                     onAction = { officialWebUrl = prof.enterUrl },
                 )
             } else {
+                haptics.perform(HapticKind.REJECT)
                 banner = ElectiveBannerUi(
                     isError = true,
                     text = res.message.ifBlank { "教务拒绝了本次操作" },
@@ -686,6 +694,7 @@ fun CourseSelectionContent(
     onBack: () -> Unit = {},
 ) {
     val iris = IrisKeepsake.palette
+    val haptics = rememberNativeHaptics()
     val dark = LocalIsDarkTheme.current
     val okGreen = if (dark) Color(0xFF4ADE80) else Color(0xFF188C54)
     val warnInk = if (dark) Color(0xFFFBBF24) else Color(0xFFB45309)
@@ -813,7 +822,7 @@ fun CourseSelectionContent(
         },
     ) { insets ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().imePadding(),
             contentPadding = PaddingValues(
                 start = IrisDimens.SidePadding,
                 top = insets.calculateTopPadding() + 8.dp,
@@ -917,7 +926,10 @@ fun CourseSelectionContent(
                                 ),
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable { onSelectProfile(prof) },
+                                    .clickable {
+                                        haptics.perform(HapticKind.CLICK)
+                                        onSelectProfile(prof)
+                                    },
                             ) {
                                 Text(
                                     text = label,

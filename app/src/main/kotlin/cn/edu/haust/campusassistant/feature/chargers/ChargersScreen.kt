@@ -13,6 +13,15 @@ import android.util.LruCache
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,11 +37,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -101,6 +112,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import cn.edu.haust.campusassistant.core.designsystem.HapticKind
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
@@ -109,6 +121,7 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.data.ChargeAdStage
 import cn.edu.haust.campusassistant.data.ChargeTrackEventName
 import cn.edu.haust.campusassistant.data.ChargerAnnouncement
@@ -366,6 +379,16 @@ fun ChargersContent(
     )
 }
 
+private sealed interface ChargerNavKey {
+    val key: String
+    data object List : ChargerNavKey { override val key = "list" }
+    data class Site(val siteKey: String) : ChargerNavKey { override val key = "site:$siteKey" }
+    data class Port(val siteKey: String, val stationId: String, val connectorId: String) : ChargerNavKey {
+        override val key = "port:$siteKey:$stationId:$connectorId"
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun ChargersPage(
     state: ChargersUiState,
@@ -397,6 +420,8 @@ private fun ChargersPage(
     val idle = chargerIdleInk()
     val busy = chargerBusyInk()
     val context = LocalContext.current
+    val haptics = rememberNativeHaptics()
+    val listState = rememberLazyListState()
     val preferences = remember(context) { context.getSharedPreferences("haust_charger_ui", Context.MODE_PRIVATE) }
     var campus by rememberSaveable {
         val saved = preferences.getString("campus", null)
@@ -459,7 +484,114 @@ private fun ChargersPage(
     }
 
     val updatedClock = remember(snap.syncedAt) { formatChargerClock(snap.syncedAt) }
+    val activeSite = state.selectedSite
+    val activePortSnapshot = remember(selectedPort, state.siteDetail) {
+        val cur = selectedPort ?: return@remember null
+        val freshDevice = state.siteDetail?.devices?.firstOrNull { it.stationId == cur.first.stationId }
+        val freshConnector = freshDevice?.connectors?.firstOrNull { it.connectorId == cur.second.connectorId }
+        if (freshDevice != null && freshConnector != null) freshDevice to freshConnector else cur
+    }
+    val navKey: ChargerNavKey = when {
+        activeSite != null && activePortSnapshot != null -> ChargerNavKey.Port(
+            activeSite.key,
+            activePortSnapshot.first.stationId,
+            activePortSnapshot.second.connectorId.trim(),
+        )
+        activeSite != null -> ChargerNavKey.Site(activeSite.key)
+        else -> ChargerNavKey.List
+    }
 
+    SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = navKey,
+            contentKey = { it.key },
+            transitionSpec = {
+                fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+            },
+            label = "Chargers shared transition",
+        ) { currentKey ->
+            when (currentKey) {
+                is ChargerNavKey.Port -> {
+                    if (activeSite != null && activePortSnapshot != null) {
+                        val portKey = ChargerCore.notifyPortKeyOf(
+                            activeSite.provider,
+                            activePortSnapshot.first.stationId,
+                            activePortSnapshot.second.connectorId,
+                        )
+                        ChargerPortDetailScreen(
+                            row = activeSite,
+                            device = activePortSnapshot.first,
+                            connector = activePortSnapshot.second,
+                            portWatched = portKey in state.watched,
+                            watchBusy = state.watchBusyKey == portKey,
+                            bottomPadding = bottomPadding,
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            onRefresh = {
+                                haptics.perform(HapticKind.TICK)
+                                onRefreshSite()
+                            },
+                            onTogglePortWatch = onTogglePortWatch?.let { toggle ->
+                                {
+                                    haptics.perform(HapticKind.CONFIRM)
+                                    toggle(activeSite, activePortSnapshot.first.stationId, activePortSnapshot.second.connectorId)
+                                }
+                            },
+                            onJumpMiniProgram = { onTrackProviderJump?.invoke(activeSite, activePortSnapshot.first.stationId) },
+                            onBack = { selectedPort = null },
+                        )
+                    }
+                }
+                is ChargerNavKey.Site -> {
+                    if (activeSite != null) {
+                        ChargerSiteDetailScreen(
+                            row = activeSite,
+                            detail = state.siteDetail,
+                            loading = state.siteDetailLoading,
+                            error = state.siteDetailError,
+                            favorited = activeSite.key in favKeys,
+                            watched = activeSite.key in state.watched,
+                            watchBusy = state.watchBusyKey != null,
+                            watchLoading = state.watchBusyKey == activeSite.key,
+                            siteNoticeText = siteNoticeText,
+                            siteContent = state.appConfig?.siteContentFor(activeSite.provider),
+                            bottomPadding = bottomPadding,
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            onToggleFavorite = {
+                                haptics.perform(HapticKind.CONFIRM)
+                                onToggleFavorite(activeSite.key)
+                            },
+                            onToggleWatch = {
+                                haptics.perform(HapticKind.CONFIRM)
+                                onToggleWatch(activeSite)
+                            },
+                            onLocateMap = {
+                                selectedPort = null
+                                onCloseSite()
+                                onLocateStation(activeSite)
+                            },
+                            onShare = { shareStation(context, activeSite, snap.localCache || snap.stale) },
+                            onRetry = {
+                                haptics.perform(HapticKind.TICK)
+                                onRefreshSite()
+                            },
+                            onOpenPort = { device, connector ->
+                                haptics.perform(HapticKind.CLICK)
+                                onTrackPortView?.invoke(activeSite, device, connector)
+                                selectedPort = device to connector
+                            },
+                            onJumpMiniProgram = {
+                                onTrackProviderJump?.invoke(activeSite, state.siteDetail?.devices?.firstOrNull()?.stationId)
+                            },
+                            onBack = {
+                                selectedPort = null
+                                onCloseSite()
+                            },
+                        )
+                    }
+                }
+                ChargerNavKey.List -> {
     LiquidDetailScaffold(
         title = "充电桩",
         subtitle = if (snap.error != null && snap.rows.isEmpty()) "暂未取得站点数据 · 由 谴责 维护"
@@ -478,7 +610,12 @@ private fun ChargersPage(
                 Icon(Icons.Outlined.Map, null, Modifier.align(Alignment.Center).size(18.dp), tint = iris.iris)
             }
             LiquidCircleButton(
-                onClick = { if (!state.refreshing) onRefresh() },
+                onClick = {
+                    if (!state.refreshing) {
+                        haptics.perform(HapticKind.TICK)
+                        onRefresh()
+                    }
+                },
                 contentDescription = "刷新充电桩",
                 size = 38.dp,
             ) {
@@ -499,7 +636,8 @@ private fun ChargersPage(
         },
     ) { insets ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            state = listState,
+            modifier = Modifier.fillMaxSize().imePadding(),
             contentPadding = PaddingValues(
                 start = IrisDimens.SidePadding,
                 end = IrisDimens.SidePadding,
@@ -731,25 +869,37 @@ private fun ChargersPage(
                             leadingIcon = if (favSelected) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                             badgeCount = favKeys.size.takeIf { it > 0 },
                             isFavStyle = true,
-                            onClick = { filter = "fav" },
-                        )
+                            onClick = {
+                            haptics.perform(HapticKind.CLICK)
+                            filter = "fav"
+                        },
+                    )
                         ChargerFilterChip(
                             label = "全部",
                             selected = filter == "all",
-                            onClick = { filter = "all" },
+                            onClick = {
+                                haptics.perform(HapticKind.CLICK)
+                                filter = "all"
+                            },
                         )
                         ChargerFilterChip(
                             label = "有空闲",
                             selected = filter == "free",
                             badgeCount = freeStationCount.takeIf { it > 0 },
-                            onClick = { filter = "free" },
+                            onClick = {
+                                haptics.perform(HapticKind.CLICK)
+                                filter = "free"
+                            },
                         )
                         ChargerCore.PROVIDER_ORDER.forEach { provider ->
                             ChargerFilterChip(
                                 label = ChargerCore.providerLabel(provider),
                                 selected = filter == provider,
                                 dotColor = chargerProviderColor(provider),
-                                onClick = { filter = provider },
+                                onClick = {
+                                    haptics.perform(HapticKind.CLICK)
+                                    filter = provider
+                                },
                             )
                         }
                     }
@@ -827,12 +977,21 @@ private fun ChargersPage(
                         favorited = row.key in favKeys,
                         watched = row.key in state.watched,
                         watchBusyKey = state.watchBusyKey,
+                        sharedTransitionScope = this@SharedTransitionLayout,
+                        animatedVisibilityScope = this@AnimatedContent,
                         onClick = {
+                            haptics.perform(HapticKind.CLICK)
                             selectedPort = null
                             onOpenSite(row)
                         },
-                        onToggleFavorite = { onToggleFavorite(row.key) },
-                        onToggleWatch = { onToggleWatch(row) },
+                        onToggleFavorite = {
+                            haptics.perform(HapticKind.CONFIRM)
+                            onToggleFavorite(row.key)
+                        },
+                        onToggleWatch = {
+                            haptics.perform(HapticKind.CONFIRM)
+                            onToggleWatch(row)
+                        },
                     )
                 }
             }
@@ -848,68 +1007,9 @@ private fun ChargersPage(
             }
         }
     }
-
-    val activeSite = state.selectedSite
-    val activePortSnapshot = remember(selectedPort, state.siteDetail) {
-        val cur = selectedPort ?: return@remember null
-        val freshDevice = state.siteDetail?.devices?.firstOrNull { it.stationId == cur.first.stationId }
-        val freshConnector = freshDevice?.connectors?.firstOrNull { it.connectorId == cur.second.connectorId }
-        if (freshDevice != null && freshConnector != null) freshDevice to freshConnector else cur
-    }
-    if (activeSite != null && activePortSnapshot != null) {
-        val portKey = ChargerCore.notifyPortKeyOf(
-            activeSite.provider,
-            activePortSnapshot.first.stationId,
-            activePortSnapshot.second.connectorId,
-        )
-        ChargerPortDetailScreen(
-            row = activeSite,
-            device = activePortSnapshot.first,
-            connector = activePortSnapshot.second,
-            portWatched = portKey in state.watched,
-            watchBusy = state.watchBusyKey == portKey,
-            bottomPadding = bottomPadding,
-            onRefresh = onRefreshSite,
-            onTogglePortWatch = onTogglePortWatch?.let { toggle ->
-                { toggle(activeSite, activePortSnapshot.first.stationId, activePortSnapshot.second.connectorId) }
-            },
-            onJumpMiniProgram = { onTrackProviderJump?.invoke(activeSite, activePortSnapshot.first.stationId) },
-            onBack = { selectedPort = null },
-        )
-    } else if (activeSite != null) {
-        ChargerSiteDetailScreen(
-            row = activeSite,
-            detail = state.siteDetail,
-            loading = state.siteDetailLoading,
-            error = state.siteDetailError,
-            favorited = activeSite.key in favKeys,
-            watched = activeSite.key in state.watched,
-            watchBusy = state.watchBusyKey != null,
-            watchLoading = state.watchBusyKey == activeSite.key,
-            siteNoticeText = siteNoticeText,
-            siteContent = state.appConfig?.siteContentFor(activeSite.provider),
-            bottomPadding = bottomPadding,
-            onToggleFavorite = { onToggleFavorite(activeSite.key) },
-            onToggleWatch = { onToggleWatch(activeSite) },
-            onLocateMap = {
-                selectedPort = null
-                onCloseSite()
-                onLocateStation(activeSite)
-            },
-            onShare = { shareStation(context, activeSite, snap.localCache || snap.stale) },
-            onRetry = onRefreshSite,
-            onOpenPort = { device, connector ->
-                onTrackPortView?.invoke(activeSite, device, connector)
-                selectedPort = device to connector
-            },
-            onJumpMiniProgram = {
-                onTrackProviderJump?.invoke(activeSite, state.siteDetail?.devices?.firstOrNull()?.stationId)
-            },
-            onBack = {
-                selectedPort = null
-                onCloseSite()
-            },
-        )
+                }
+            }
+        }
     }
 
     val activeGuide = state.guideModal ?: localGuide
@@ -1256,12 +1356,15 @@ internal fun ProviderTag(provider: String, providerName: String) {
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun StationCard(
     row: ChargerSiteRow,
     favorited: Boolean,
     watched: Boolean,
     watchBusyKey: String?,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleWatch: () -> Unit,
@@ -1281,8 +1384,16 @@ private fun StationCard(
     val orange = Color(0xFFFF9500)
     val shape = CouiShape(20.dp, 2.5f)
     val watchLoading = watchBusyKey == row.key
+    val sharedMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
+            Modifier.sharedBounds(
+                sharedContentState = rememberSharedContentState(key = "charger_site_card_${row.key}"),
+                animatedVisibilityScope = animatedVisibilityScope,
+            )
+        }
+    } else Modifier
 
-    IrisCard(modifier = Modifier.fillMaxWidth(), shape = shape) {
+    IrisCard(modifier = Modifier.fillMaxWidth().then(sharedMod), shape = shape) {
         Column(Modifier.fillMaxWidth().clip(shape)) {
             // Main clickable area
             Column(
@@ -1579,10 +1690,13 @@ internal fun shareStation(context: Context, row: ChargerSiteRow, cached: Boolean
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun DevicePortCard(
     device: ChargerStationItem,
     activeLive: ChargeLiveIslandController.LiveTarget? = null,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onToggleSocketLive: (ChargerConnector) -> Unit = {},
 ) {
     val iris = IrisKeepsake.palette
@@ -1697,9 +1811,20 @@ internal fun DevicePortCard(
                                         "OFFLINE" -> "离线"
                                         else -> "状态未知"
                                     }
+                                    val portSharedMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+                                        with(sharedTransitionScope) {
+                                            Modifier.sharedBounds(
+                                                sharedContentState = rememberSharedContentState(
+                                                    key = "charger_port_${device.stationId}_${c.connectorId.trim()}",
+                                                ),
+                                                animatedVisibilityScope = animatedVisibilityScope,
+                                            )
+                                        }
+                                    } else Modifier
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
+                                            .then(portSharedMod)
                                             .clip(RoundedCornerShape(6.dp))
                                             .clickable(role = Role.Button) { onToggleSocketLive(c) }
                                             .padding(vertical = 2.dp)
