@@ -124,6 +124,7 @@ object ChargeLiveIslandController {
     private fun stagePrefs(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(STAGE3_PREFS, Context.MODE_PRIVATE)
 
+    @Synchronized
     fun loadTarget(ctx: Context): LiveTarget? {
         val t = LiveTarget.fromJson(stagePrefs(ctx).getString(KEY_LIVE_TARGET, null))
         if (t == null) {
@@ -170,9 +171,19 @@ object ChargeLiveIslandController {
         _activeTarget.value = null
     }
 
+    @Synchronized
+    internal fun completeIfCurrent(ctx: Context, expectedGeneration: Long): Boolean {
+        val prefs = stagePrefs(ctx)
+        if (prefs.getLong(KEY_LIVE_GENERATION, 0L) != expectedGeneration || !prefs.contains(KEY_LIVE_TARGET)) return false
+        clearTarget(ctx)
+        return true
+    }
+
+    @Synchronized
     fun startOrUpdate(ctx: Context, target: LiveTarget): Boolean {
-        if (!target.isValid) return false
+        if (!target.isValid || !NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return false
         PushNotifications.ensureChannels(ctx)
+        val previous = loadTarget(ctx)
         saveTarget(ctx, target)
         val svc = Intent(ctx, ChargeLiveIslandService::class.java)
             .setAction(ChargeLiveIslandService.ACTION_START_OR_UPDATE)
@@ -180,7 +191,8 @@ object ChargeLiveIslandController {
             ContextCompat.startForegroundService(ctx, svc)
             true
         }.onFailure {
-            Log.w(TAG, "startForegroundService failed: ${it.message}")
+            saveTarget(ctx, previous)
+            Log.w(TAG, "startForegroundService failed: ${it.javaClass.simpleName}")
         }.getOrDefault(false)
     }
 
@@ -231,13 +243,13 @@ object ChargeLiveIslandController {
                     if (c.optString("connectorId", "").trim() != current.connectorId) continue
                     val nextStatus = c.optString("status", current.status).trim().uppercase(Locale.ROOT)
                     if (current.status == "CHARGING" && nextStatus == "AVAILABLE") {
+                        if (!completeIfCurrent(ctx, genBefore)) return@runCatching loadTarget(ctx) != null
                         val doneTitle = "${current.displayName} · ${current.connectorId} 号口已空闲"
                         val doneBody = "设备 ${current.stationId} 的 ${current.connectorId} 号口已结束充电并变为可用。"
                         postIdleAlert(ctx, DONE_ALERT_NOTIFICATION_ID, doneTitle, doneBody)
-                        clearTarget(ctx)
                         return@runCatching false
                     }
-                    val nextElapsed = if (c.isNull("elapsedMinutes")) current.baseElapsedMinutes else c.optInt("elapsedMinutes", -1)
+                    val nextElapsed = if (c.isNull("elapsedMinutes")) current.computeElapsedMinutes(now) else c.optInt("elapsedMinutes", -1)
                     val nextPower = if (c.isNull("power")) current.powerW else c.optDouble("power", -1.0).roundToInt()
                     val updated = current.copy(
                         status = nextStatus,
@@ -246,7 +258,7 @@ object ChargeLiveIslandController {
                         powerW = nextPower,
                         lastSyncAtMs = now,
                     )
-                    return@runCatching saveTargetIfGenerationMatches(ctx, genBefore, updated)
+                    return@runCatching saveTargetIfGenerationMatches(ctx, genBefore, updated) || loadTarget(ctx) != null
                 }
             }
             true

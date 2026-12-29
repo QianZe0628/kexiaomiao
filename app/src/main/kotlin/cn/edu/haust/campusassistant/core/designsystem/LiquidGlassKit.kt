@@ -220,7 +220,7 @@ fun LiquidSegmentedControl(
     ) { index ->
         Text(
             text = items[index],
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier.padding(horizontal = if (items.size >= 4) 2.dp else 8.dp),
             color = iris.body,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = if (index == selectedIndex) FontWeight.SemiBold else FontWeight.Medium,

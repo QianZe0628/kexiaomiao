@@ -5,27 +5,18 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
-import okhttp3.CookieJar
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.IOException
-import java.io.InputStreamReader
+import cn.edu.haust.campusassistant.core.network.recoverable
 import java.security.KeyStore
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.CookieJar
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 
 internal data class ByokPreset(
     val id: String,
@@ -83,8 +74,7 @@ internal object ByokAiStore {
             .build()
     }
 
-    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
-
+    @Synchronized
     fun readConfig(context: Context): ByokConfig {
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val hasKey = !p.getString(KEY_API_CT, null).isNullOrBlank() &&
@@ -99,15 +89,17 @@ internal object ByokAiStore {
     }
 
     fun normalizeEndpoint(rawUrl: String): String? {
-        val trimmed = rawUrl.trim().trimEnd('/')
-        if (trimmed.isBlank()) return null
-        val parsed = trimmed.toHttpUrlOrNull() ?: return null
-        val isLocal = parsed.host == "127.0.0.1" || parsed.host == "localhost" ||
-            parsed.host.startsWith("192.168.") || parsed.host.startsWith("10.")
-        if (!parsed.isHttps && !isLocal) return null
-        return if (trimmed.endsWith("/chat/completions")) trimmed else "$trimmed/chat/completions"
+        val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return null
+        // Keep the same loopback exception as the Android network security configuration.
+        if (!parsed.isHttps && parsed.host != "127.0.0.1" && parsed.host != "localhost") return null
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty() || parsed.query != null ||
+            parsed.fragment != null
+        ) return null
+        val base = parsed.toString().trimEnd('/')
+        return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
     }
 
+    @Synchronized
     fun saveConfig(
         context: Context,
         presetId: String,
@@ -115,34 +107,32 @@ internal object ByokAiStore {
         baseUrl: String,
         model: String,
         newApiKey: String?,
-    ): Result<ByokConfig> = runCatching {
-        val cleanUrl = baseUrl.trim().trimEnd('/')
-        require(normalizeEndpoint(cleanUrl) != null) { "请填写合法的 HTTPS 接口地址（或本机/局域网地址）" }
+    ): Result<ByokConfig> = recoverable {
+        val endpoint = normalizeEndpoint(baseUrl)
+            ?: throw ModelProblem("请填写 HTTPS 接口地址。仅本机可使用 HTTP，请勿在地址中放入密钥。")
         val cleanModel = model.trim()
-        require(cleanModel.isNotEmpty()) { "请填写模型名称" }
-        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (cleanModel.isEmpty()) throw ModelProblem("请填写模型名称")
+        val old = readConfig(context)
         val keyToStore = newApiKey?.trim().orEmpty()
+        if (keyToStore.isBlank() && old.hasApiKey && endpoint != normalizeEndpoint(old.baseUrl)) {
+            throw ModelProblem("接口地址已改变，请填写新密钥或先清除旧密钥。")
+        }
+        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val edit = p.edit()
+            .putString(KEY_PRESET, presetId)
+            .putString(KEY_NAME, name.trim().ifBlank { "自定义模型" })
+            .putString(KEY_URL, baseUrl.trim().trimEnd('/'))
+            .putString(KEY_MODEL, cleanModel)
         if (keyToStore.isNotEmpty()) {
             val (ct, iv) = encryptKey(keyToStore)
-            p.edit(commit = true) {
-                putString(KEY_PRESET, presetId)
-                putString(KEY_NAME, name.trim().ifBlank { "自定义模型" })
-                putString(KEY_URL, cleanUrl)
-                putString(KEY_MODEL, cleanModel)
-                putString(KEY_API_CT, Base64.encodeToString(ct, Base64.NO_WRAP))
-                putString(KEY_API_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
-            }
-        } else {
-            p.edit(commit = true) {
-                putString(KEY_PRESET, presetId)
-                putString(KEY_NAME, name.trim().ifBlank { "自定义模型" })
-                putString(KEY_URL, cleanUrl)
-                putString(KEY_MODEL, cleanModel)
-            }
+            edit.putString(KEY_API_CT, Base64.encodeToString(ct, Base64.NO_WRAP))
+            edit.putString(KEY_API_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
         }
+        if (!edit.commit()) throw ModelProblem("保存未完成，请检查设备可用空间。")
         readConfig(context)
     }
 
+    @Synchronized
     fun clearApiKey(context: Context) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = true) {
             remove(KEY_API_CT)
@@ -198,119 +188,38 @@ internal object ByokAiStore {
     }
 
     /** 严格脱敏，抹除学号、姓名、令牌、Cookie、密钥、邮箱、链接与长数字编号。 */
-    fun redactForAi(text: String, studentName: String = ""): String {
+    private val sensitiveField = Regex(
+        """["']?(?:authorization|set-cookie|cookie|password|passwd|access[_-]?token|token|api[_-]?key|stuenc|ticket|jsessionid|密钥|密码|学号|姓名|身份证号?)["']?\s*(?:[:=：]|是|为|\s)\s*[^\n]+""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val jwt = Regex("""eyJ[\w-]+\.[\w-]+\.[\w-]+""")
+    private val link = Regex("""https?://[^\s]+""", RegexOption.IGNORE_CASE)
+    private val secret = Regex("""(?:bearer\s+|sk-|sk_|AIza)[\w./+=-]+""", RegexOption.IGNORE_CASE)
+    private val email = Regex("""[\w.+-]+@[\w.-]+\.\w+""")
+    private val identifier = Regex("""\d{6,}X?""", RegexOption.IGNORE_CASE)
+
+    fun redactForAi(text: String, studentName: String = "", username: String = ""): String {
         var clean = text
-        val trimmedName = studentName.trim()
-        if (trimmedName.isNotEmpty()) clean = clean.replace(trimmedName, "[姓名]")
-        return clean
-            .replace(Regex("""\beyJ[\w-]+\.[\w-]+\.[\w-]+"""), "[令牌]")
-            .replace(Regex("""https?://[^\s]+""", RegexOption.IGNORE_CASE), "[链接]")
-            .replace(
-                Regex(
-                    """(?:authorization|cookie|password|passwd|access[_-]?token|token|api[_-]?key|stuenc|ticket|jsessionid|密钥|密码|学号|姓名|身份证号?)\s*[:=：]\s*[^\n]+""",
-                    RegexOption.IGNORE_CASE,
-                ),
-                "[敏感信息]",
-            )
-            .replace(Regex("""(?:bearer\s+|sk-|sk_|AIza)[\w./+=-]+""", RegexOption.IGNORE_CASE), "[密钥]")
-            .replace(Regex("""[\w.+-]+@[\w.-]+\.\w+"""), "[邮箱]")
-            .replace(Regex("""\d{6,}X?""", RegexOption.IGNORE_CASE), "[编号]")
+        if (studentName.isNotBlank()) clean = clean.replace(studentName.trim(), "[姓名]")
+        if (username.isNotBlank()) clean = clean.replace(username.trim(), "[账号]", ignoreCase = true)
+        return clean.replace(sensitiveField, "[敏感信息]")
+            .replace(jwt, "[令牌]").replace(link, "[链接]")
+            .replace(secret, "[密钥]").replace(email, "[邮箱]").replace(identifier, "[编号]")
     }
 
     suspend fun streamChat(
         context: Context,
+        config: ByokConfig,
         userPrompt: String,
-        redactedCampusContext: String?,
-        onDelta: (String) -> Unit,
+        counts: AssistantCounts?,
+        onSnapshot: (String) -> Unit,
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cfg = readConfig(context)
-            val endpoint = normalizeEndpoint(cfg.baseUrl)
-                ?: throw IOException("AI 接口地址无效，请先在模型配置中检查")
-            val apiKey = readDecryptedApiKey(context)
-            if (apiKey.isNullOrBlank() && !endpoint.startsWith("http://")) {
-                throw IOException("尚未配置 API Key，请先点击「配置模型」填写")
+        recoverable {
+            val key = synchronized(this@ByokAiStore) {
+                if (readConfig(context) != config) throw ModelProblem("模型配置已变化，请确认后重试。")
+                readDecryptedApiKey(context)
             }
-
-            val messages = JSONArray()
-            val systemPrompt = buildString {
-                append("你是河南科技大学校园助手「科小喵」的 AI 问答伙伴，请用简洁、准确的中文回答学生问题。")
-                if (!redactedCampusContext.isNullOrBlank()) {
-                    append("\n以下是用户主动同意附带的已脱敏校园摘要（不含学号和隐私）：\n")
-                    append(redactedCampusContext)
-                }
-            }
-            messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
-            messages.put(JSONObject().put("role", "user").put("content", userPrompt))
-
-            val bodyJson = JSONObject()
-                .put("model", cfg.model)
-                .put("messages", messages)
-                .put("stream", true)
-                .toString()
-
-            val reqBuilder = Request.Builder()
-                .url(endpoint)
-                .header("Accept", "text/event-stream, application/json")
-                .header("Content-Type", "application/json")
-                .post(bodyJson.toRequestBody(jsonMedia))
-            if (!apiKey.isNullOrBlank()) {
-                reqBuilder.header("Authorization", "Bearer $apiKey")
-            }
-
-            val accumulated = StringBuilder()
-            client.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val errText = runCatching { resp.body?.string()?.take(200) }.getOrNull().orEmpty()
-                    throw IOException("模型接口返回 HTTP ${resp.code}${if (errText.isNotBlank()) "：$errText" else ""}")
-                }
-                val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                val body = resp.body ?: throw IOException("模型返回空响应")
-                if (contentType.contains("application/json")) {
-                    val raw = body.string()
-                    val obj = JSONObject(raw)
-                    val content = obj.optJSONArray("choices")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("message")
-                        ?.optString("content")
-                        .orEmpty()
-                    if (content.isNotBlank()) {
-                        accumulated.append(content)
-                        onDelta(content)
-                    }
-                } else {
-                    BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val line = reader.readLine() ?: break
-                            val trimmed = line.trim()
-                            if (trimmed.isEmpty() || trimmed.startsWith(":")) continue
-                            val payload = when {
-                                trimmed.startsWith("data:") -> trimmed.removePrefix("data:").trim()
-                                trimmed.startsWith("{") -> trimmed
-                                else -> continue
-                            }
-                            if (payload == "[DONE]") break
-                            val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: continue
-                            if (chunk.has("error") && !chunk.isNull("error")) {
-                                val msg = chunk.optJSONObject("error")?.optString("message")
-                                    ?: chunk.optString("error")
-                                throw IOException("模型返回错误：$msg")
-                            }
-                            val choice = chunk.optJSONArray("choices")?.optJSONObject(0) ?: continue
-                            val part = choice.optJSONObject("delta") ?: choice.optJSONObject("message") ?: continue
-                            val delta = part.optString("content").takeIf { it.isNotEmpty() && it != "null" }
-                            if (delta != null) {
-                                accumulated.append(delta)
-                                onDelta(delta)
-                            }
-                        }
-                    }
-                }
-            }
-            val result = accumulated.toString().trim()
-            if (result.isEmpty()) throw IOException("模型未返回有效文本内容")
-            result
+            requestReply(client, config, key, redactForAi(userPrompt), counts, onSnapshot)
         }
     }
 }

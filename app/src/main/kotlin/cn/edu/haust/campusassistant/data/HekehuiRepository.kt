@@ -1,6 +1,8 @@
 package cn.edu.haust.campusassistant.data
 
 import android.content.Context
+import cn.edu.haust.campusassistant.core.network.readResponse
+import cn.edu.haust.campusassistant.core.network.recoverable
 import cn.edu.haust.scraper.resources.CampusCatalog
 import cn.edu.haust.scraper.resources.GpaCourseEntry
 import cn.edu.haust.scraper.resources.HekehuiParser
@@ -9,13 +11,18 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -65,12 +72,12 @@ class HekehuiRepository @Inject constructor(
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
         try {
-            http.newCall(reqBuilder.build()).execute().use { resp ->
+            http.newCall(reqBuilder.build()).readResponse { resp ->
                 lastSyncMs = System.currentTimeMillis()
                 val nextEtag = resp.header("ETag") ?: cachedEtag
                 if (resp.code == 304) {
                     if (!nextEtag.isNullOrBlank()) prefs.edit().putString(KEY_ETAG, nextEtag).apply()
-                    return@withContext HekehuiSyncOutcome(_catalog.value, "已是最新")
+                    return@readResponse HekehuiSyncOutcome(_catalog.value, "已是最新")
                 }
                 if (resp.isSuccessful) {
                     val body = resp.body?.string().orEmpty()
@@ -81,65 +88,75 @@ class HekehuiRepository @Inject constructor(
                             .putString(KEY_CATALOG, body)
                             .apply { if (!nextEtag.isNullOrBlank()) putString(KEY_ETAG, nextEtag) }
                             .apply()
-                        return@withContext HekehuiSyncOutcome(parsed, "已同步最新")
+                        return@readResponse HekehuiSyncOutcome(parsed, "已同步最新")
                     }
                 }
                 HekehuiSyncOutcome(_catalog.value, "离线缓存", "HTTP ${resp.code}")
             }
-        } catch (e: IOException) {
-            HekehuiSyncOutcome(_catalog.value, "离线缓存", e.message ?: "网络暂不可用，已展示缓存资料")
+        } catch (_: IOException) {
+            HekehuiSyncOutcome(_catalog.value, "离线缓存", "网络暂不可用，已展示缓存资料")
         }
     }
+
+    private val documentLock = Mutex()
 
     suspend fun downloadDocumentToCache(resource: ResourceItem): Result<File> = withContext(Dispatchers.IO) {
         if (!HekehuiParser.isAllowedDocumentUrl(resource.r2Url)) {
             return@withContext Result.failure(IllegalArgumentException("不支持的文档来源地址"))
         }
-        val dir = File(context.cacheDir, "hekehui_docs").apply { mkdirs() }
-        val ext = resource.fileType.lowercase().takeIf { it == "pdf" || it == "docx" } ?: "pdf"
-        val safeId = resource.id.replace(Regex("""[^a-zA-Z0-9_-]"""), "_").ifBlank { "doc" }
-        val target = File(dir, "$safeId.$ext")
-        if (target.exists() && target.length() > 0L) {
-            return@withContext Result.success(target)
+        documentLock.withLock {
+            recoverable {
+                val dir = File(context.cacheDir, "hekehui_docs").apply { mkdirs() }
+                val ext = resource.fileType.lowercase().takeIf { it in documentExtensions } ?: "pdf"
+                // Preserve existing cache names for normal IDs. Non-Latin IDs must not collapse to the same "_".
+                val id = resource.id.takeIf { safeDocumentId.matches(it) }
+                    ?: UUID.nameUUIDFromBytes((resource.id + "\n" + resource.r2Url).toByteArray()).toString()
+                val target = File(dir, "$id.$ext")
+                if (target.isFile && target.length() in 1..MAX_DOC_BYTES) return@recoverable target
+                val req = Request.Builder().url(resource.r2Url).build()
+                val owner = currentCoroutineContext()
+                documentHttp.newCall(req).readResponse { resp ->
+                    if (!resp.isSuccessful) throw IOException("文件拉取失败（HTTP ${resp.code}）")
+                    val body = resp.body ?: throw IOException("文档内容为空")
+                    if (body.contentLength() > MAX_DOC_BYTES) throw IOException("文档体积超过 50 MB 安全限制")
+                    val tmp = File.createTempFile("doc-", ".part", dir)
+                    try {
+                        var written = 0L
+                        body.byteStream().use { input ->
+                            FileOutputStream(tmp).use { output ->
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    owner.ensureActive()
+                                    val read = input.read(buf)
+                                    if (read < 0) break
+                                    written += read
+                                    if (written > MAX_DOC_BYTES) throw IOException("文档体积超过 50 MB 安全限制")
+                                    output.write(buf, 0, read)
+                                }
+                                output.fd.sync()
+                            }
+                        }
+                        owner.ensureActive()
+                        if (written == 0L || (body.contentLength() >= 0 && body.contentLength() != written)) {
+                            throw IOException("文档下载不完整")
+                        }
+                        if (!tmp.renameTo(target)) throw IOException("无法保存文档")
+                        pruneDocumentCache(dir, keep = target)
+                        target
+                    } finally {
+                        tmp.delete()
+                    }
+                }
+            }
         }
-        val http = client.newBuilder()
+    }
+
+    private val documentHttp by lazy {
+        client.newBuilder()
             .cookieJar(CookieJar.NO_COOKIES)
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
-        runCatching {
-            val req = Request.Builder().url(resource.r2Url).build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IOException("文件拉取失败（HTTP ${resp.code}）")
-                val body = resp.body ?: throw IOException("文档内容为空")
-                val tmp = File(dir, "$safeId.$ext.tmp")
-                try {
-                    var written = 0L
-                    body.byteStream().use { input ->
-                        FileOutputStream(tmp).use { output ->
-                            val buf = ByteArray(16 * 1024)
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                written += read
-                                if (written > MAX_DOC_BYTES) throw IOException("文档体积超过 50 MB 安全限制")
-                                output.write(buf, 0, read)
-                            }
-                            output.fd.sync()
-                        }
-                    }
-                    if (!tmp.renameTo(target)) {
-                        tmp.copyTo(target, overwrite = true)
-                        tmp.delete()
-                    }
-                    pruneDocumentCache(dir, keep = target)
-                    target
-                } catch (e: Throwable) {
-                    tmp.delete()
-                    throw e
-                }
-            }
-        }
     }
 
     fun toggleFavorite(id: String) {
@@ -206,6 +223,8 @@ class HekehuiRepository @Inject constructor(
         const val KEY_FAVORITES = "favorites_json"
         const val KEY_GPA_COURSES = "gpa_courses_json"
         const val SYNC_COOLDOWN_MS = 5 * 60_000L
+        val safeDocumentId = Regex("[a-zA-Z0-9_-]{1,128}")
+        val documentExtensions = setOf("docx", "pdf", "pptx", "zip")
         const val MAX_DOC_BYTES = 50L * 1024L * 1024L
         const val MAX_CACHED_DOCS = 25
         const val MAX_CACHE_TOTAL_BYTES = 150L * 1024L * 1024L

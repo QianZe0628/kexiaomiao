@@ -1,13 +1,11 @@
 package cn.edu.haust.campusassistant.feature.assistant
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,16 +17,21 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.School
@@ -37,29 +40,17 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,35 +58,41 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
+import cn.edu.haust.campusassistant.core.designsystem.IrisIconAction
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
-import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
-import cn.edu.haust.campusassistant.core.designsystem.LiquidGlassCard
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
-import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.core.designsystem.LiquidSwitch
+import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
 import cn.edu.haust.campusassistant.core.designsystem.hapticOverscroll
+import cn.edu.haust.campusassistant.core.designsystem.irisPress
+import cn.edu.haust.campusassistant.core.designsystem.readableInk
 import cn.edu.haust.campusassistant.data.CampusData
 import cn.edu.haust.campusassistant.data.CampusSnapshot
 import cn.edu.haust.campusassistant.data.CampusZone
@@ -121,6 +118,7 @@ import java.util.Locale
 import kotlin.math.absoluteValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private val quickQuestions = listOf(
     "今天还有什么课",
@@ -142,112 +140,123 @@ fun LocalAssistantScreen(
     bottomPadding: Dp,
     modifier: Modifier = Modifier,
 ) {
+    val vm: ChaoxingViewModel = hiltViewModel()
+    val study by vm.uiState.collectAsStateWithLifecycle()
+    AssistantContent(data, study, today, week, bottomPadding, modifier)
+}
+
+@Composable
+internal fun AssistantContent(
+    data: CampusSnapshot,
+    study: ChaoxingUiState,
+    today: LocalDate,
+    week: Int?,
+    bottomPadding: Dp = 24.dp,
+    modifier: Modifier = Modifier,
+) {
+    // Dispose the whole session (including its IO scope and opt-in) on an identity boundary.
+    key(data.username, data.authExpired, study.authExpired, study.loggingOut, study.dashboard != null) {
+        AssistantSession(data, study, today, week, bottomPadding, modifier)
+    }
+}
+
+@Composable
+private fun AssistantSession(
+    data: CampusSnapshot,
+    study: ChaoxingUiState,
+    today: LocalDate,
+    week: Int?,
+    bottomPadding: Dp,
+    modifier: Modifier,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val studyViewModel: ChaoxingViewModel = hiltViewModel()
-    val study by studyViewModel.uiState.collectAsStateWithLifecycle()
+    val focus = LocalFocusManager.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var draft by remember(data.username) { mutableStateOf("") }
-    val messages = remember(data.username, study.authExpired, study.loggingOut) {
-        mutableStateListOf<AssistantMessage>()
-    }
-    var byokConfig by remember { mutableStateOf(ByokAiStore.readConfig(context)) }
-    var byokDraft by remember { mutableStateOf("") }
-    var byokAttachContext by rememberSaveable { mutableStateOf(false) }
-    var byokConfigOpen by rememberSaveable { mutableStateOf(false) }
-    var byokStreamingJob by remember { mutableStateOf<Job?>(null) }
-    val byokMessages = remember(data.username) { mutableStateListOf<AssistantMessage>() }
+    var draft by remember { mutableStateOf("") }
+    val local = remember { AssistantConversation() }
+    val online = remember { AssistantConversation() }
+    var config by remember { mutableStateOf(ByokAiStore.readConfig(context)) }
+    var prompt by remember { mutableStateOf("") }
+    var confirmRedaction by remember { mutableStateOf(false) }
+    var configOpen by remember { mutableStateOf(false) }
     val chatState = rememberLazyListState()
-    val byokListState = rememberLazyListState()
+    val remoteState = rememberLazyListState()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var now by remember(today) { mutableLongStateOf(assistantTime(today)) }
-    LaunchedEffect(today) {
-        while (true) {
-            delay(30_000L)
-            now = assistantTime(today)
+    LaunchedEffect(today, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                now = assistantTime(today)
+                delay(60_000L - now % 60_000L)
+            }
         }
     }
     val term = remember(data.account, data.courses, data.grades) { termAcademics(data) }
-    val exams = remember(data.exams, now) { examOccurrences(data.exams.items).filter { it.isUpcoming(now) } }
-    val studyTasks = remember(study.dashboard, study.settings.ignoredCourses, study.manualDone, now) {
+    val scheduled = remember(data.exams) { examOccurrences(data.exams.items) }
+    val exams = remember(scheduled, now) { scheduled.filter { it.isUpcoming(now) } }
+    val tasks = remember(study.dashboard, study.settings.ignoredCourses, study.manualDone, now) {
         localStudyTasks(study, now)
     }
-    val pages = remember(data, term, exams, study, studyTasks, week) {
-        reportPages(data, term, exams, study, studyTasks, week)
+    val pages = remember(data, term, exams, study.error, study.authExpired, tasks, week) {
+        reportPages(data, term, exams, study, tasks, week)
     }
     val pagerState = rememberPagerState { pages.size }
+    val counts = remember(data.courses, today, week, data.exams, exams, tasks, study.error, study.authExpired) {
+        AssistantCounts(
+            lessonsToday = if (week == null || !data.courses.isCurrent()) null else data.courses.items.count {
+                it.dayOfWeek == today.dayOfWeek.value && (it.weeks.isEmpty() || week in it.weeks)
+            },
+            nextExams = exams.size.takeIf { data.exams.isCurrent() },
+            pending = tasks?.pending?.size?.takeIf { study.error == null && !study.authExpired },
+        )
+    }
+    val preview = remember(counts) { counts.preview() }
+    var attach by remember(preview) { mutableStateOf(false) }
 
     fun submit(question: String) {
         val text = question.trim()
         if (text.isEmpty()) return
-        messages.add(AssistantMessage(true, text))
-        messages.add(AssistantMessage(false, answerLocally(text, data, term, exams, study, studyTasks, today, week, now)))
+        local.answer(text, answerLocally(text, data, term, exams, study, tasks, today, week, now))
+        focus.clearFocus()
     }
 
-    fun submitByok(prompt: String) {
+    fun sendOnce() {
         val text = prompt.trim()
-        if (text.isEmpty() || byokStreamingJob != null) return
-        val cfg = ByokAiStore.readConfig(context)
-        byokConfig = cfg
-        if (!cfg.hasApiKey && !cfg.baseUrl.startsWith("http://")) {
-            byokConfigOpen = true
+        if (text.isEmpty() || online.streaming) return
+        if (!config.ready) {
+            focus.clearFocus()
+            configOpen = true
+            return // Keep the draft. Saving a model never triggers a send.
+        }
+        val clean = ByokAiStore.redactForAi(text, data.account?.studentName.orEmpty(), data.username)
+        if (clean != text) {
+            prompt = clean
+            confirmRedaction = true
             return
         }
-        byokMessages.add(AssistantMessage(true, text))
-        val answerIndex = byokMessages.size
-        byokMessages.add(AssistantMessage(false, "思考中…"))
-        val redactedCtx = if (byokAttachContext) {
-            val rawCtx = buildString {
-                appendLine("今日课表摘要：${answerLocally("今天还有什么课", data, term, exams, study, studyTasks, today, week, now)}")
-                appendLine("近期考试摘要：${answerLocally("下次考试是什么时候", data, term, exams, study, studyTasks, today, week, now)}")
-                appendLine("作业摘要：${answerLocally("还有哪些未交作业", data, term, exams, study, studyTasks, today, week, now)}")
-            }
-            ByokAiStore.redactForAi(rawCtx, data.account?.studentName.orEmpty())
-        } else null
-        byokStreamingJob = scope.launch {
-            val buf = StringBuilder()
-            val result = ByokAiStore.streamChat(
-                context = context,
-                userPrompt = text,
-                redactedCampusContext = redactedCtx,
-            ) { delta ->
-                buf.append(delta)
-                val snapshot = buf.toString()
-                scope.launch(Dispatchers.Main.immediate) {
-                    if (answerIndex < byokMessages.size) {
-                        byokMessages[answerIndex] = AssistantMessage(false, snapshot)
-                    }
-                }
-            }
-            result.onSuccess { full ->
-                if (answerIndex < byokMessages.size) {
-                    byokMessages[answerIndex] = AssistantMessage(false, full)
-                }
-            }.onFailure { err ->
-                if (answerIndex < byokMessages.size) {
-                    val partial = buf.toString().trim()
-                    val msg = err.message ?: "请求失败，请检查接口地址与 API Key"
-                    byokMessages[answerIndex] = AssistantMessage(
-                        false,
-                        if (partial.isNotEmpty()) "$partial\n\n（已中断：$msg）" else "调用失败：$msg",
-                    )
-                }
-            }
-            byokStreamingJob = null
+        val selected = config
+        val summary = counts.takeIf { attach && preview.isNotBlank() }
+        online.ask(scope, clean) { onSnapshot ->
+            ByokAiStore.streamChat(context, selected, clean, summary, onSnapshot)
         }
+        attach = false
+        prompt = ""
+        confirmRedaction = false
+        focus.clearFocus()
     }
 
-    LaunchedEffect(tab, messages.size) {
-        if (tab == 0 && messages.isNotEmpty()) chatState.animateScrollToItem(messages.size)
+    LaunchedEffect(tab, local.messages.size) {
+        if (tab == 0 && local.messages.isNotEmpty()) chatState.animateScrollToItem(local.messages.size)
     }
-    LaunchedEffect(tab, byokMessages.size) {
-        if (tab == 1 && byokMessages.isNotEmpty()) byokListState.animateScrollToItem(byokMessages.size)
+    LaunchedEffect(tab, online.messages.size) {
+        if (tab == 1 && online.messages.isNotEmpty()) remoteState.animateScrollToItem(online.messages.size)
     }
-
     Column(modifier.fillMaxSize().imePadding().padding(top = 10.dp)) {
         LiquidSegmentedControl(
             items = assistantTabs,
             selectedIndex = tab,
-            onSelect = { tab = it },
+            onSelect = { focus.clearFocus(); tab = it; attach = false },
             modifier = Modifier.fillMaxWidth().padding(horizontal = IrisDimens.SidePadding),
         )
         when (tab) {
@@ -258,85 +267,52 @@ fun LocalAssistantScreen(
                     contentPadding = PaddingValues(horizontal = IrisDimens.SidePadding, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    item { QuickQuestions(onQuestion = ::submit) }
-                    items(messages) { message -> ChatBubble(message) }
+                    item(key = "questions", contentType = "questions") { QuickQuestions(onQuestion = ::submit) }
+                    items(local.messages, key = { it.id }, contentType = { it.isUser }) { message ->
+                        ChatBubble(message)
+                    }
                 }
                 AssistantInput(
                     draft = draft,
                     onDraftChange = { draft = it },
-                    onSend = {
-                        submit(draft)
-                        draft = ""
-                    },
+                    onSend = { submit(draft); draft = "" },
                     modifier = Modifier.fillMaxWidth().padding(
-                        start = IrisDimens.SidePadding,
-                        end = IrisDimens.SidePadding,
-                        bottom = bottomPadding,
+                        start = IrisDimens.SidePadding, end = IrisDimens.SidePadding, bottom = bottomPadding,
                     ),
                 )
             }
-            1 -> {
-                ByokAiChatPane(
-                    config = byokConfig,
-                    messages = byokMessages,
-                    listState = byokListState,
-                    attachContext = byokAttachContext,
-                    streaming = byokStreamingJob != null,
-                    draft = byokDraft,
-                    bottomPadding = bottomPadding,
-                    onDraftChange = { byokDraft = it },
-                    onToggleContext = { byokAttachContext = !byokAttachContext },
-                    onOpenConfig = { byokConfigOpen = true },
-                    onClearChat = {
-                        byokStreamingJob?.cancel()
-                        byokStreamingJob = null
-                        byokMessages.clear()
-                    },
-                    onStop = {
-                        byokStreamingJob?.cancel()
-                        byokStreamingJob = null
-                    },
-                    onSend = {
-                        val q = byokDraft
-                        byokDraft = ""
-                        submitByok(q)
-                    },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            }
-            else -> {
-                TermReportDeck(
-                    pages = pages,
-                    pagerState = pagerState,
-                    bottomPadding = bottomPadding,
-                )
-            }
+            1 -> ByokAiChatPane(
+                config, online, remoteState, preview, attach, confirmRedaction, prompt, bottomPadding,
+                onDraftChange = { prompt = it; confirmRedaction = false },
+                onToggleContext = { attach = !attach },
+                onOpenConfig = { focus.clearFocus(); attach = false; configOpen = true },
+                onClearChat = { online.clear(); attach = false; confirmRedaction = false; prompt = "" },
+                onSend = ::sendOnce,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+            else -> TermReportDeck(pages, pagerState, bottomPadding)
         }
     }
-
-    if (byokConfigOpen) {
+    if (configOpen) {
         ByokConfigSheet(
-            current = byokConfig,
-            onDismiss = { byokConfigOpen = false },
-            onSave = { presetId, name, url, model, apiKey ->
-                ByokAiStore.saveConfig(context, presetId, name, url, model, apiKey).onSuccess { saved ->
-                    byokConfig = saved
-                    byokConfigOpen = false
-                }
-            },
-            onClearKey = {
-                ByokAiStore.clearApiKey(context)
-                byokConfig = ByokAiStore.readConfig(context)
+            current = config,
+            onDismiss = { configOpen = false },
+            onSaved = { saved ->
+                if (saved != config) online.clear()
+                config = saved
+                configOpen = false
             },
         )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private fun CampusData<*>.isCurrent(): Boolean =
+    trust == DataTrustLevel.TRUSTED_LIVE || trust == DataTrustLevel.TRUSTED_EMPTY
+
 @Composable
 private fun QuickQuestions(onQuestion: (String) -> Unit) {
     val iris = IrisKeepsake.palette
-    LiquidGlassCard(Modifier.fillMaxWidth(), shape = reportShape) {
+    IrisCard(Modifier.fillMaxWidth(), shape = reportShape) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -347,7 +323,7 @@ private fun QuickQuestions(onQuestion: (String) -> Unit) {
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("想查点什么？", style = MaterialTheme.typography.titleMedium, color = iris.ink)
-                    Text("使用本机已同步的数据", style = MaterialTheme.typography.bodySmall, color = iris.slate)
+                    Text("只查询本机已同步的记录", style = MaterialTheme.typography.bodySmall, color = iris.grey)
                 }
             }
             FlowRow(
@@ -362,283 +338,193 @@ private fun QuickQuestions(onQuestion: (String) -> Unit) {
     }
 }
 
-private data class AssistantMessage(val isUser: Boolean, val text: String)
-
 @Composable
 private fun ChatBubble(message: AssistantMessage) {
     val iris = IrisKeepsake.palette
-    val shape = CouiShape(19.dp, 2.5f)
-    val surface = if (message.isUser) lerp(iris.card, iris.iris, 0.13f) else iris.card
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = if (message.isUser) "你" else "科小喵",
-            modifier = Modifier.padding(horizontal = 8.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (message.isUser) iris.iris else iris.slate,
-        )
-        Box(
-            Modifier.fillMaxWidth(0.9f).background(surface, shape)
-                .border(Dp.Hairline, if (message.isUser) iris.iris.copy(alpha = 0.26f) else iris.hairline, shape)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+    val shape = remember { CouiShape(19.dp, 2.5f) }
+    val surface = if (message.isUser) lerp(iris.card, iris.iris, 0.12f) else iris.card
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = if (message.isUser) Alignment.TopEnd else Alignment.TopStart) {
+        Column(
+            Modifier.widthIn(max = maxWidth * 0.93f)
+                .background(surface, shape).border(0.5.dp, iris.hairline, shape).padding(14.dp, 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Text(text = message.text, style = MaterialTheme.typography.bodyMedium, color = iris.body)
+            Text(if (message.isUser) "你" else "科小喵", style = MaterialTheme.typography.labelSmall,
+                color = if (message.isUser) iris.iris else iris.grey)
+            if (message.text.isNotBlank()) {
+                SelectionContainer {
+                    Text(message.text, style = MaterialTheme.typography.bodyMedium, color = iris.ink)
+                }
+            } else if (message.status == null) {
+                Text("正在思考…", style = MaterialTheme.typography.bodyMedium, color = iris.grey)
+            }
+            message.status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = iris.grey) }
         }
     }
 }
 
 @Composable
-private fun AssistantInput(draft: String, onDraftChange: (String) -> Unit, onSend: () -> Unit, modifier: Modifier = Modifier) {
+private fun AssistantInput(
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    onSend: () -> Unit,
+    modifier: Modifier = Modifier,
+    hint: String = "问课表、考试、绩点或作业",
+    onStop: (() -> Unit)? = null,
+) {
     val iris = IrisKeepsake.palette
     val focus = remember { FocusRequester() }
-    val canSend = draft.isNotBlank()
-    LiquidGlassCard(modifier, shape = reportShape) {
+    val canSend = draft.isNotBlank() && onStop == null
+    IrisCard(modifier, shape = reportShape) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 15.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 15.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             BasicTextField(
                 value = draft,
-                onValueChange = onDraftChange,
-                singleLine = true,
+                onValueChange = { if (it.length <= 8000) onDraftChange(it) },
+                maxLines = 4,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = iris.ink),
                 cursorBrush = SolidColor(iris.iris),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
                 modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "输入问题" },
                 decorationBox = { field ->
-                    Box(Modifier.heightIn(min = 38.dp), contentAlignment = Alignment.CenterStart) {
-                        if (draft.isEmpty()) {
-                            Text("问课表、考试、绩点或作业", style = MaterialTheme.typography.bodyMedium, color = iris.slate)
-                        }
+                    Box(Modifier.heightIn(min = 42.dp), contentAlignment = Alignment.CenterStart) {
+                        if (draft.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyMedium, color = iris.grey)
                         field()
                     }
                 },
             )
-            LiquidCircleButton(
-                onClick = { if (canSend) onSend() else focus.requestFocus() },
-                size = 42.dp,
-                contentDescription = if (canSend) "发送问题" else "开始输入",
+            val color = when {
+                onStop != null -> iris.hueRose
+                canSend -> iris.iris
+                else -> iris.chip
+            }
+            IrisIconAction(
+                onClick = { when {
+                    onStop != null -> onStop()
+                    canSend -> onSend()
+                    else -> focus.requestFocus()
+                } },
+                modifier = Modifier.background(color, CircleShape),
             ) {
                 Icon(
-                    Icons.Rounded.ArrowUpward,
-                    null,
-                    Modifier.align(Alignment.Center).size(22.dp),
-                    tint = if (canSend) iris.iris else iris.grey,
+                    if (onStop != null) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                    when {
+                        onStop != null -> "停止生成"
+                        canSend -> "发送问题"
+                        else -> "开始输入"
+                    },
+                    tint = if (onStop != null || canSend) color.readableInk() else iris.grey,
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ByokAiChatPane(
     config: ByokConfig,
-    messages: List<AssistantMessage>,
-    listState: androidx.compose.foundation.lazy.LazyListState,
-    attachContext: Boolean,
-    streaming: Boolean,
+    chat: AssistantConversation,
+    listState: LazyListState,
+    preview: String,
+    attach: Boolean,
+    confirm: Boolean,
     draft: String,
     bottomPadding: Dp,
     onDraftChange: (String) -> Unit,
     onToggleContext: () -> Unit,
     onOpenConfig: () -> Unit,
     onClearChat: () -> Unit,
-    onStop: () -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val iris = IrisKeepsake.palette
-    Column(modifier) {
+    val ready = remember(config) { config.ready }
+    val host = remember(config) { config.baseUrl.toHttpUrlOrNull()?.host }
+    var confirmClear by remember { mutableStateOf(false) }
+    val streaming = chat.streaming
+    Column(modifier.padding(horizontal = IrisDimens.SidePadding)) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = IrisDimens.SidePadding, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LiquidChip(
-                text = if (config.hasApiKey) "${config.name} · ${config.model}" else "配置模型 Key",
-                selected = config.hasApiKey,
-                onClick = onOpenConfig,
-            )
-            LiquidChip(
-                text = if (attachContext) "已附带脱敏上下文" else "仅发本次输入",
-                selected = attachContext,
-                onClick = onToggleContext,
-            )
-            if (messages.isNotEmpty()) {
-                LiquidCircleButton(onClick = onClearChat, size = 34.dp, contentDescription = "清空对话") {
-                    Icon(Icons.Rounded.DeleteOutline, null, Modifier.align(Alignment.Center).size(17.dp), tint = iris.grey)
-                }
+            Column(Modifier.weight(1f).padding(start = 2.dp)) {
+                Text(if (ready) config.name else "尚未配置模型", style = MaterialTheme.typography.titleSmall,
+                    color = iris.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (ready) host.orEmpty() else "不会自动联网", style = MaterialTheme.typography.labelMedium,
+                    color = iris.grey, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (chat.messages.isNotEmpty()) IrisIconAction({ confirmClear = true }) {
+                Icon(Icons.Rounded.DeleteOutline, "清空对话", Modifier.size(21.dp), tint = iris.grey)
+            }
+            LiquidButton(
+                text = if (ready) "设置" else "配置模型", onClick = onOpenConfig,
+                primary = !ready, height = 42.dp, enabled = !streaming,
+                contentPadding = PaddingValues(horizontal = 13.dp),
+            )
         }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth().hapticOverscroll(),
             state = listState,
-            contentPadding = PaddingValues(horizontal = IrisDimens.SidePadding, vertical = 8.dp),
+            contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item {
-                LiquidGlassCard(Modifier.fillMaxWidth(), shape = reportShape) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "privacy", contentType = "info") {
+                IrisCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(Modifier.size(36.dp).background(iris.irisTint, CircleShape), contentAlignment = Alignment.Center) {
                                 Icon(Icons.Rounded.Key, null, Modifier.size(18.dp), tint = iris.iris)
                             }
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("自配 AI 模型（BYOK）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = iris.ink)
-                                Text(
-                                    "Key 使用 AndroidKeyStore 本机加密直连，默认仅发送本次输入，不经过任何中转服务器。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = iris.slate,
-                                )
-                            }
-                        }
-                        if (!config.hasApiKey) {
-                            LiquidButton(
-                                text = "立即配置 API Key（支持 DeepSeek / 硅基流动 / 通义等）",
-                                onClick = onOpenConfig,
-                                modifier = Modifier.fillMaxWidth(),
-                                height = 40.dp,
-                                leadingIcon = Icons.Rounded.Settings,
+                            Text(
+                                if (ready) config.model else "用自己的模型提问",
+                                style = MaterialTheme.typography.titleSmall, color = iris.ink,
                             )
                         }
+                        Text("默认只发本次问题，不附带聊天记录。密钥加密保存在本机。",
+                            style = MaterialTheme.typography.bodyMedium, color = iris.body)
+                        Text("查询课表、绩点和作业可直接用离线问答。请勿输入学校密码。",
+                            style = MaterialTheme.typography.bodySmall, color = iris.grey)
                     }
                 }
             }
-            items(messages) { message -> ChatBubble(message) }
+            items(chat.messages, key = { it.id }, contentType = { it.isUser }) { message -> ChatBubble(message) }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = IrisDimens.SidePadding, end = IrisDimens.SidePadding, bottom = bottomPadding),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AssistantInput(
-                draft = draft,
-                onDraftChange = onDraftChange,
-                onSend = { if (!streaming) onSend() },
-                modifier = Modifier.weight(1f),
-            )
-            if (streaming) {
-                LiquidCircleButton(onClick = onStop, size = 46.dp, contentDescription = "停止生成") {
-                    Icon(Icons.Rounded.Stop, null, Modifier.align(Alignment.Center).size(20.dp), tint = iris.hueRose)
+        if (preview.isNotBlank() && !streaming) {
+            Row(Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f).irisPress(onToggleContext).padding(vertical = 6.dp)) {
+                    Text("仅本次附带统计", style = MaterialTheme.typography.labelLarge, color = iris.ink)
+                    Text(preview, style = MaterialTheme.typography.labelSmall, color = iris.grey)
                 }
+                LiquidSwitch(attach, { onToggleContext() }, Modifier.semantics { contentDescription = "附带本次统计数据" })
             }
         }
+        if (confirm) Text(
+            "已隐藏可能的个人信息。请核对后再发送。", Modifier.padding(vertical = 6.dp),
+            style = MaterialTheme.typography.bodySmall, color = iris.iris,
+        )
+        AssistantInput(
+            draft, onDraftChange, onSend,
+            Modifier.fillMaxWidth().padding(top = 5.dp, bottom = bottomPadding),
+            hint = "输入本次问题", onStop = if (streaming) chat::stop else null,
+        )
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-private fun ByokConfigSheet(
-    current: ByokConfig,
-    onDismiss: () -> Unit,
-    onSave: (presetId: String, name: String, url: String, model: String, apiKey: String?) -> Result<ByokConfig>,
-    onClearKey: () -> Unit,
-) {
-    val iris = IrisKeepsake.palette
-    var presetId by remember { mutableStateOf(current.presetId) }
-    var name by remember { mutableStateOf(current.name) }
-    var baseUrl by remember { mutableStateOf(current.baseUrl) }
-    var model by remember { mutableStateOf(current.model) }
-    var apiKey by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = CouiShape(30.dp, 2.5f),
-        containerColor = iris.card,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, bottom = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("配置自配 AI 模型", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = iris.ink)
-            Text(
-                "支持任意 OpenAI 兼容接口。API Key 仅以 AndroidKeyStore AES-GCM 加密保存在本机。",
-                style = MaterialTheme.typography.bodySmall,
-                color = iris.slate,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                byokPresets.forEach { preset ->
-                    LiquidChip(
-                        text = preset.name,
-                        selected = presetId == preset.id,
-                        onClick = {
-                            presetId = preset.id
-                            name = preset.name
-                            if (preset.baseUrl.isNotEmpty()) baseUrl = preset.baseUrl
-                            if (preset.defaultModel.isNotEmpty()) model = preset.defaultModel
-                            error = null
-                        },
-                    )
-                }
-            }
-            OutlinedTextField(
-                value = baseUrl,
-                onValueChange = { baseUrl = it; error = null },
-                label = { Text("接口 Base URL（HTTPS）") },
-                placeholder = { Text("https://api.deepseek.com/v1") },
-                singleLine = true,
-                shape = CouiShape(14.dp, 2.5f),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = model,
-                onValueChange = { model = it; error = null },
-                label = { Text("模型名称") },
-                placeholder = { Text("deepseek-chat / qwen-plus / gpt-4.1-mini") },
-                singleLine = true,
-                shape = CouiShape(14.dp, 2.5f),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = { apiKey = it; error = null },
-                label = { Text(if (current.hasApiKey) "API Key（已加密保存，留空保持不变）" else "API Key") },
-                placeholder = { Text("sk-...") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                shape = CouiShape(14.dp, 2.5f),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            error?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                LiquidButton(
-                    text = "保存配置",
-                    onClick = {
-                        onSave(presetId, name, baseUrl, model, apiKey.takeIf { it.isNotBlank() }).onFailure {
-                            error = it.message ?: "保存失败"
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                if (current.hasApiKey) {
-                    LiquidButton(
-                        text = "清除 Key",
-                        onClick = onClearKey,
-                        primary = false,
-                        accentColor = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f),
-                    )
+    if (confirmClear) {
+        Dialog(onDismissRequest = { confirmClear = false }) {
+            IrisCard {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("清空本次对话？", style = MaterialTheme.typography.titleMedium)
+                    Text("当前回复会停止，问题、草稿和回答都会移除。", style = MaterialTheme.typography.bodyMedium, color = iris.grey)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiquidButton("取消", { confirmClear = false }, Modifier.weight(1f), primary = false)
+                        LiquidButton("清空", { onClearChat(); confirmClear = false }, Modifier.weight(1f), accentColor = iris.hueRose)
+                    }
                 }
             }
         }
@@ -791,7 +677,7 @@ private fun answerLocally(
                 withSnapshotNote(response, note)
             }
         }
-        examQuestion.containsMatchIn(query) -> {
+        examQuestion.containsMatchIn(query) && !gradeQuestion.containsMatchIn(query) -> {
             data.exams.unavailable("考表")?.let { return it }
             val next = exams.firstOrNull()
             val answer = when {
@@ -909,7 +795,7 @@ private fun reportPages(
             value = busiest?.let { weekdays[it] } ?: "—",
             unit = if (busiest == null) "" else "最忙",
             detail = courseData ?: if (busiest == null) "课表暂无固定排课" else "课表按星期统计，共 ${term.weekdayPeriods.sum()} 节",
-            footnote = term.topVenue?.let { "最常打卡 · $it" } ?: data.courses.snapshotNote(),
+            footnote = term.topVenue?.let { "常用教学地点 · $it" } ?: data.courses.snapshotNote(),
             periods = term.weekdayPeriods.takeIf { busiest != null }.orEmpty(),
         ),
         ReportPage(
@@ -952,173 +838,112 @@ private fun reportPages(
 private fun TermReportDeck(pages: List<ReportPage>, pagerState: PagerState, bottomPadding: Dp) {
     val iris = IrisKeepsake.palette
     val scope = rememberCoroutineScope()
-    val currentPage = pagerState.currentPage
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().hapticOverscroll(),
-        contentPadding = PaddingValues(top = 15.dp, bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+    val current = pagerState.currentPage
+    fun turn(to: Int) {
+        if (pagerState.isScrollInProgress) return
+        scope.launch { pagerState.animateScrollToPage(to, animationSpec = SleepDownMotionSpecs.spatialSpring) }
+    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 18.dp, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 22.dp),
-                pageSpacing = 12.dp,
-            ) { index ->
-                TermReportCard(
-                    page = pages[index],
-                    modifier = Modifier.fillMaxWidth().graphicsLayer {
-                        val distance = ((pagerState.currentPage - index) + pagerState.currentPageOffsetFraction)
-                            .absoluteValue.coerceIn(0f, 1f)
-                        scaleX = 1f - distance * 0.035f
-                        scaleY = scaleX
-                        alpha = 1f - distance * 0.14f
-                    },
-                )
-            }
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxWidth(),
+            key = { it },
+            contentPadding = PaddingValues(horizontal = IrisDimens.SidePadding),
+            pageSpacing = 10.dp,
+            beyondViewportPageCount = 1,
+        ) { index ->
+            TermReportCard(
+                page = pages[index],
+                modifier = Modifier.fillMaxWidth().graphicsLayer {
+                    val distance = ((pagerState.currentPage - index) + pagerState.currentPageOffsetFraction)
+                        .absoluteValue.coerceIn(0f, 1f)
+                    scaleX = 1f - distance * 0.035f
+                    scaleY = scaleX
+                    alpha = 1f - distance * 0.14f
+                },
+            )
         }
-        item {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = IrisDimens.SidePadding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.semantics { contentDescription = "第 ${currentPage + 1} 张，共 ${pages.size} 张" },
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    pages.indices.forEach { index ->
-                        val selected = currentPage == index
-                        val width by animateDpAsState(if (selected) 20.dp else 6.dp, label = "Report indicator")
-                        Box(Modifier.size(width, 6.dp).background(if (selected) iris.iris else iris.outline, CircleShape))
-                    }
-                }
-                LiquidButton(
-                    text = if (currentPage == pages.lastIndex) "回到开篇" else "下一张",
-                    onClick = {
-                        scope.launch {
-                            pagerState.animateScrollToPage(if (currentPage == pages.lastIndex) 0 else currentPage + 1)
-                        }
-                    },
-                    primary = false,
-                    height = 38.dp,
-                )
-                if (currentPage == pages.lastIndex) {
-                    Text(
-                        "愿新的一年，作业零逾期，考场全会写。",
-                        color = iris.slate,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = IrisDimens.SidePadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            LiquidButton("上一张", { turn(current - 1) }, Modifier.weight(1f), enabled = current > 0,
+                primary = false, contentPadding = PaddingValues(horizontal = 4.dp))
+            Text(
+                "${current + 1} / ${pages.size}",
+                Modifier.semantics { contentDescription = "第 ${current + 1} 张，共 ${pages.size} 张" },
+                style = MaterialTheme.typography.labelLarge, color = iris.grey,
+            )
+            LiquidButton(
+                if (current == pages.lastIndex) "回到开篇" else "下一张",
+                { turn(if (current == pages.lastIndex) 0 else current + 1) },
+                Modifier.weight(1f), primary = false, contentPadding = PaddingValues(horizontal = 4.dp),
+            )
         }
+        Text(
+            "回顾由本机记录生成。成绩和考试安排以学校公布为准。",
+            modifier = Modifier.padding(horizontal = 22.dp), color = iris.grey, style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 
 @Composable
 private fun TermReportCard(page: ReportPage, modifier: Modifier = Modifier) {
     val iris = IrisKeepsake.palette
-    val dark = LocalIsDarkTheme.current
-    val colors = when (page.tone) {
-        ReportTone.IRIS -> listOf(iris.washTop, iris.washBottom, if (dark) Color(0xFF302450) else Color(0xFF4436A1))
-        ReportTone.TEAL -> if (dark) listOf(iris.powerFrom, Color(0xFF17686D), Color(0xFF153843))
-            else listOf(Color(0xFF205A69), Color(0xFF12767B), Color(0xFF20505F))
-        ReportTone.AMBER -> if (dark) listOf(Color(0xFF714011), Color(0xFF8D4B16), Color(0xFF4B2C20))
-            else listOf(Color(0xFF864623), Color(0xFFA1501D), Color(0xFF6F3B28))
+    val accent = when (page.tone) {
+        ReportTone.IRIS -> iris.iris
+        ReportTone.TEAL -> iris.hueTeal
+        ReportTone.AMBER -> iris.hueApricot
     }
-    val subtext = Color.White.copy(alpha = 0.9f)
-    Box(
-        modifier.heightIn(min = 274.dp).clip(reportShape)
-            .background(Brush.linearGradient(colors))
-            .border(Dp.Hairline, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.56f), Color.White.copy(alpha = 0.12f))), reportShape),
-    ) {
-        Canvas(Modifier.matchParentSize()) {
-            val glow = Offset(size.width * 0.23f, 0f)
-            val radius = size.maxDimension * 0.68f
-            drawCircle(
-                brush = Brush.radialGradient(listOf(Color.White.copy(alpha = 0.19f), Color.Transparent), glow, radius),
-                radius = radius,
-                center = glow,
-            )
-            val center = Offset(size.width * 0.97f, size.height * 0.82f)
-            for (ring in 1..4) {
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.15f - ring * 0.022f),
-                    radius = size.width * (0.14f + ring * 0.09f),
-                    center = center,
-                    style = Stroke(1.dp.toPx()),
-                )
-            }
-        }
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                Box(
-                    Modifier.size(36.dp).background(Color.White.copy(alpha = 0.15f), CircleShape)
-                        .border(Dp.Hairline, Color.White.copy(alpha = 0.32f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(page.icon, null, Modifier.size(19.dp), tint = Color.White)
+    IrisCard(modifier, shape = reportShape) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(min = 312.dp).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.size(40.dp).background(accent.copy(alpha = 0.12f), CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(page.icon, null, Modifier.size(21.dp), tint = accent)
                 }
-                Text(
-                    page.title,
-                    Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                )
+                Text(page.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = iris.ink)
             }
-            Row(
-                modifier = Modifier.padding(top = 4.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Text(
-                    page.value,
-                    style = MaterialTheme.typography.displayMedium.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                )
-                if (page.unit.isNotEmpty()) {
-                    Text(page.unit, Modifier.padding(bottom = 7.dp), style = MaterialTheme.typography.labelLarge, color = subtext)
-                }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text(page.value, Modifier.alignByBaseline(), style = MaterialTheme.typography.displayMedium, color = iris.ink)
+                if (page.unit.isNotEmpty()) Text(page.unit, Modifier.alignByBaseline(), style = MaterialTheme.typography.labelLarge,
+                    color = iris.grey)
             }
-            Text(
-                page.detail,
-                style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-            )
-            if (page.periods.isNotEmpty()) WeekdayChart(page.periods)
+            Text(page.detail, style = MaterialTheme.typography.bodyLarge, color = iris.body)
+            if (page.periods.isNotEmpty()) WeekdayChart(page.periods, accent)
             page.footnote?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = subtext)
+                Box(Modifier.fillMaxWidth().height(0.5.dp).background(iris.hairline))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = iris.grey)
             }
         }
     }
 }
 
 @Composable
-private fun WeekdayChart(periods: List<Int>) {
-    val busiest = periods.busiestDay()
-    val max = periods.maxOrNull()?.coerceAtLeast(1) ?: 1
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+private fun WeekdayChart(periods: List<Int>, accent: Color) {
+    val iris = IrisKeepsake.palette
+    val busiest = remember(periods) { periods.busiestDay() }
+    val max = remember(periods) { periods.maxOrNull()?.coerceAtLeast(1) ?: 1 }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         periods.forEachIndexed { index, count ->
             Column(
-                modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {
-                    contentDescription = "${weekdays[index]} $count 节"
-                },
+                modifier = Modifier.weight(1f).clearAndSetSemantics { contentDescription = "${weekdays[index]} $count 节" },
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(Modifier.height(34.dp), contentAlignment = Alignment.BottomCenter) {
-                    Box(
-                        Modifier.width(12.dp).height((3f + 31f * count / max).dp)
-                            .background(Color.White.copy(alpha = if (index == busiest) 0.96f else 0.44f), CircleShape),
-                    )
+                Text(count.toString(), color = iris.ink, style = MaterialTheme.typography.labelSmall)
+                Box(Modifier.height(52.dp), contentAlignment = Alignment.BottomCenter) {
+                    Box(Modifier.width(14.dp).height(52.dp).background(iris.chip, CircleShape))
+                    if (count > 0) Box(Modifier.width(14.dp).height((52f * count / max).dp)
+                        .background(accent.copy(alpha = if (index == busiest) 1f else 0.58f), CircleShape))
                 }
-                Text(weekdays[index].takeLast(1), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                Text(weekdays[index].takeLast(1), style = MaterialTheme.typography.labelSmall, color = iris.grey)
             }
         }
     }

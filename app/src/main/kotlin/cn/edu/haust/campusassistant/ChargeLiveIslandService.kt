@@ -102,7 +102,7 @@ class ChargeLiveIslandService : Service() {
         if (shouldSync && !syncing) {
             syncing = true
             syncExecutor.execute {
-                val keepRunning = try {
+                try {
                     ChargeLiveIslandController.syncTargetFromBackend(applicationContext)
                 } finally {
                     syncing = false
@@ -110,24 +110,19 @@ class ChargeLiveIslandService : Service() {
                 if (destroyed) return@execute
                 handler.post {
                     if (destroyed) return@post
-                    if (!keepRunning) {
+                    // Always read back the live target. A previous request may have completed after a new pin.
+                    val updated = ChargeLiveIslandController.loadTarget(this)
+                    if (updated == null) {
                         stopAndClear()
-                    } else {
-                        val updated = ChargeLiveIslandController.loadTarget(this)
-                        if (updated == null) {
-                            stopAndClear()
-                            return@post
-                        }
-                        if (NotificationManagerCompat.from(this).areNotificationsEnabled()) {
-                            val next = ChargeLiveIslandController.buildLiveNotification(
-                                this,
-                                updated,
-                                System.currentTimeMillis(),
-                            )
-                            runCatching {
-                                NotificationManagerCompat.from(this)
-                                    .notify(ChargeLiveIslandController.LIVE_NOTIFICATION_ID, next)
-                            }
+                        return@post
+                    }
+                    if (NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+                        val next = ChargeLiveIslandController.buildLiveNotification(
+                            this, updated, System.currentTimeMillis(),
+                        )
+                        runCatching {
+                            NotificationManagerCompat.from(this)
+                                .notify(ChargeLiveIslandController.LIVE_NOTIFICATION_ID, next)
                         }
                     }
                 }

@@ -3,32 +3,38 @@ package cn.edu.haust.campusassistant.data
 import android.content.Context
 import android.os.Build
 import cn.edu.haust.campusassistant.BuildConfig
+import cn.edu.haust.campusassistant.core.network.readResponse
+import cn.edu.haust.campusassistant.core.network.recoverable
 import cn.edu.haust.scraper.chargers.ChargerCore
 import cn.edu.haust.scraper.chargers.ChargerSiteDetailResponse
 import cn.edu.haust.scraper.chargers.ChargerSiteRow
 import cn.edu.haust.scraper.chargers.ChargerStationListResponse
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.CookieJar
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -90,6 +96,11 @@ class ChargerRepository @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val authLock = Mutex()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val http by lazy { buildHttp() }
+    private val siteCache by lazy { ChargerSiteCache(File(context.cacheDir, "charge_sites")) }
+
+    internal suspend fun cachedSite(rawName: String, provider: String): ChargerSiteDetailResponse? =
+        withContext(Dispatchers.IO) { siteCache.read(provider, rawName) }
 
     private val _snapshot = MutableStateFlow(loadCachedSnapshot())
     val snapshot: StateFlow<ChargerSnapshot> = _snapshot.asStateFlow()
@@ -116,26 +127,39 @@ class ChargerRepository @Inject constructor(
     ): ChargerSnapshot = withContext(Dispatchers.IO) {
         if (prefs.getBoolean(KEY_REVOKED, false)) {
             return@withContext _snapshot.value.copy(localCache = true, error = "设备授权已被吊销")
+                .also { _snapshot.value = it }
         }
         try {
-            val raw = fetchDistributedStationsRaw(poll = poll) ?: run {
+            val distributed = fetchDistributedStationsRaw(poll = poll)
+            val (raw, parsed) = distributed ?: run {
                 val path = if (poll) "/stations?slim=1&poll=1" else "/stations?slim=1"
-                authedGet(path, poll = poll)
+                val source = authedGet(path, poll = poll)
+                source to (stationList(source) ?: throw IOException("充电站数据格式异常"))
             }
-            val parsed = ChargerCore.parseStationListJson(raw)
-                ?: throw IOException("充电站数据格式异常")
             val snap = toSnapshot(parsed, userLat, userLng, localCache = false)
+            if (parsed.items.isNotEmpty() && snap.rows.isEmpty()) throw IOException("站点不可用")
+            currentCoroutineContext().ensureActive()
             _snapshot.value = snap
             prefs.edit().putString(KEY_LAST_STATIONS_JSON, raw).apply()
             snap
-        } catch (e: Exception) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
             val fallback = _snapshot.value.copy(
                 localCache = true,
-                error = e.message ?: "充电桩刷新失败，当前显示本地缓存",
+                error = if (prefs.getBoolean(KEY_REVOKED, false)) "设备授权已被吊销" else "充电站暂时无法更新",
             )
             _snapshot.value = fallback
             fallback
         }
+    }
+
+    /** Keep valid zero counts. A missing response body is not evidence that all sites closed. */
+    private fun stationList(raw: String): ChargerStationListResponse? {
+        val parsed = ChargerCore.parseStationListJson(raw) ?: return null
+        if (parsed.items.isEmpty() && (parsed.total > 0 || org.json.JSONObject(raw).optJSONArray("items") == null)) return null
+        return parsed
     }
 
     suspend fun fetchSiteDetail(rawName: String, provider: String): Result<ChargerSiteDetailResponse> =
@@ -143,17 +167,23 @@ class ChargerRepository @Inject constructor(
             if (prefs.getBoolean(KEY_REVOKED, false)) {
                 return@withContext Result.failure(IOException("设备授权已被吊销"))
             }
-            runCatching {
+            recoverable {
                 val encName = URLEncoder.encode(rawName, "UTF-8")
                 val encProv = URLEncoder.encode(provider, "UTF-8")
                 val raw = authedGet("/site?name=$encName&provider=$encProv", poll = false)
-                ChargerCore.parseSiteDetailJson(raw) ?: throw IOException("站点详情解析失败")
+                val detail = ChargerCore.parseSiteDetailJson(raw) ?: throw IOException("站点详情解析失败")
+                if (detail.devices.isEmpty() && org.json.JSONObject(raw).optJSONArray("devices") == null) {
+                    throw IOException("未返回站点明细")
+                }
+                currentCoroutineContext().ensureActive()
+                siteCache.write(provider, rawName, detail)
+                detail
             }
         }
 
     suspend fun fetchAnnouncements(): List<ChargerAnnouncement> = withContext(Dispatchers.IO) {
         if (prefs.getBoolean(KEY_REVOKED, false)) return@withContext _announcements.value
-        runCatching {
+        recoverable {
             val raw = authedGet("/app/config", poll = false)
             val items = parseAnnouncements(raw)
             _announcements.value = items
@@ -162,8 +192,8 @@ class ChargerRepository @Inject constructor(
         }.getOrElse { _announcements.value }
     }
 
-    private suspend fun fetchDistributedStationsRaw(poll: Boolean): String? {
-        return runCatching {
+    private suspend fun fetchDistributedStationsRaw(poll: Boolean): Pair<String, ChargerStationListResponse>? {
+        return recoverable {
             val routeRaw = authedGet("/station-read/route?slim=1", poll = poll)
             val obj = org.json.JSONObject(routeRaw)
             val url = obj.optString("url").trim()
@@ -181,18 +211,18 @@ class ChargerRepository @Inject constructor(
                 .header("X-Station-Read-Grant", ticket)
                 .get()
                 .build()
-            edgeHttp.newCall(req).execute().use { resp ->
-                if (resp.code != 200) return null
+            edgeHttp.newCall(req).readResponse { resp ->
+                if (resp.code != 200) return@readResponse null
                 val body = resp.body?.string().orEmpty()
                 val ageSec = runCatching { org.json.JSONObject(body).optInt("ageSec", -1) }.getOrDefault(-1)
-                if (ageSec < 0 || ageSec >= STATION_READ_MAX_AGE_SEC) return null
-                body
+                if (ageSec < 0 || ageSec >= STATION_READ_MAX_AGE_SEC) return@readResponse null
+                stationList(body)?.let { body to it }
             }
         }.getOrNull()
     }
 
     private fun parseAnnouncements(raw: String): List<ChargerAnnouncement> {
-        val root = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return emptyList()
+        val root = org.json.JSONObject(raw)
         val out = mutableListOf<ChargerAnnouncement>()
         val carousel = root.optJSONObject("carousel")
         if (carousel?.optBoolean("enabled", false) == true) {
@@ -232,12 +262,12 @@ class ChargerRepository @Inject constructor(
     }.getOrNull().orEmpty()
 
     internal suspend fun watchedStationKeys(): Result<Set<String>> = withContext(Dispatchers.IO) {
-        runCatching { readWatchKeys() }
+        recoverable { readWatchKeys() }
     }
 
     internal suspend fun setStationWatch(row: ChargerSiteRow, enable: Boolean): Result<Set<String>> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            recoverable {
                 if (ChargerCore.favKeyOf(row.provider, row.rawName, row.areaId).isEmpty() || row.key.length > 255) {
                     throw IOException("该站点缺少有效标识，无法订阅提醒")
                 }
@@ -278,7 +308,6 @@ class ChargerRepository @Inject constructor(
     ): String {
         if (prefs.getBoolean(KEY_REVOKED, false)) throw IOException("设备授权已被吊销")
         val token = ensureToken()
-        val http = buildHttp()
         val req = Request.Builder()
             .url("${ChargerCore.API_BASE}$path")
             .header("Accept", "application/json")
@@ -288,26 +317,24 @@ class ChargerRepository @Inject constructor(
             .method(method, payload)
             .apply { if (poll) header("X-Poll", "1") }
             .build()
-        http.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (resp.isSuccessful) return body
-            val code = extractErrorCode(body)
-            if ((resp.code == 401 || resp.code == 403) && code == "DEVICE_REVOKED") {
-                prefs.edit().putBoolean(KEY_REVOKED, true).remove(KEY_TOKEN).apply()
-                throw IOException("设备授权已被吊销")
-            }
-            if (!retried && resp.code == 401 && (code == "DEVICE_TOKEN_REQUIRED" || code == "DEVICE_INVALID")) {
-                authLock.withLock {
-                    val current = prefs.getString(KEY_TOKEN, null)
-                    if (current.isNullOrBlank() || current == token) {
-                        prefs.edit().remove(KEY_TOKEN).apply()
-                        registerDeviceLocked()
-                    }
-                }
-                return authedRequest(path, poll, method, payload, retried = true)
-            }
-            throw IOException("充电接口请求失败（HTTP ${resp.code}）")
+        val (status, body) = http.newCall(req).readResponse { it.code to it.body?.string().orEmpty() }
+        if (status in 200..299) return body
+        val code = extractErrorCode(body)
+        if ((status == 401 || status == 403) && code == "DEVICE_REVOKED") {
+            authLock.withLock { prefs.edit().putBoolean(KEY_REVOKED, true).remove(KEY_TOKEN).apply() }
+            throw IOException("设备授权已被吊销")
         }
+        if (!retried && status == 401 && (code == "DEVICE_TOKEN_REQUIRED" || code == "DEVICE_INVALID")) {
+            authLock.withLock {
+                val current = prefs.getString(KEY_TOKEN, null)
+                if (current.isNullOrBlank() || current == token) {
+                    prefs.edit().remove(KEY_TOKEN).apply()
+                    registerDeviceLocked()
+                }
+            }
+            return authedRequest(path, poll, method, payload, retried = true)
+        }
+        throw IOException("充电接口请求失败（HTTP $status）")
     }
 
     private suspend fun ensureToken(): String {
@@ -317,7 +344,8 @@ class ChargerRepository @Inject constructor(
         }
     }
 
-    private fun registerDeviceLocked(): String {
+    private suspend fun registerDeviceLocked(): String {
+        if (prefs.getBoolean(KEY_REVOKED, false)) throw IOException("设备授权已被吊销")
         val uid = prefs.getString(KEY_UID, null)?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString().lowercase()
         val model = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(128).ifBlank { "Android" }
         val payload = """{"deviceUid":"$uid","platform":"android","deviceModel":"${model.replace("\"", "")}","appVersion":"${BuildConfig.VERSION_NAME}"}"""
@@ -328,14 +356,15 @@ class ChargerRepository @Inject constructor(
             .header("X-Client-Source", "kexiaomiao-android")
             .post(payload.toRequestBody(jsonMedia))
             .build()
-        buildHttp().newCall(req).execute().use { resp ->
+        return http.newCall(req).readResponse { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IOException("充电设备注册失败（HTTP ${resp.code}）")
             val obj = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
             val token = (obj?.get("deviceToken") as? JsonPrimitive)?.content.orEmpty()
             if (token.isBlank()) throw IOException("充电设备凭证无效")
+            if (prefs.getBoolean(KEY_REVOKED, false)) throw IOException("设备授权已被吊销")
             prefs.edit().putString(KEY_UID, uid).putString(KEY_TOKEN, token).apply()
-            return token
+            token
         }
     }
 

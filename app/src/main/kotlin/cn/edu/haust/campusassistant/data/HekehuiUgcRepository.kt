@@ -1,6 +1,8 @@
 package cn.edu.haust.campusassistant.data
 
 import android.content.Context
+import cn.edu.haust.campusassistant.core.network.readResponse
+import cn.edu.haust.campusassistant.core.network.recoverable
 import cn.edu.haust.scraper.resources.ResourceItem
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
@@ -137,7 +139,7 @@ class HekehuiUgcRepository @Inject constructor(
 
     suspend fun syncPublished(): Boolean = withContext(Dispatchers.IO) {
         cacheLock.withLock {
-            runCatching {
+            recoverable {
                 val request = Request.Builder()
                     .url("https://files.luoyangcampus.cn/ugc-catalog.json")
                     .header("Accept", "application/json")
@@ -145,7 +147,7 @@ class HekehuiUgcRepository @Inject constructor(
                     .build()
                 val call = http.newCall(request)
                 call.timeout().timeout(8, TimeUnit.SECONDS)
-                val published = call.execute().use { response ->
+                val published = call.readResponse { response ->
                     when (response.code) {
                         200 -> json.decodeFromString<UgcCatalog>(response.body?.string().orEmpty()).resources
                         404 -> emptyList()
@@ -158,12 +160,12 @@ class HekehuiUgcRepository @Inject constructor(
     }
 
     suspend fun submit(payload: HekehuiUgcSubmission): Result<HekehuiUgcReceipt> = withContext(Dispatchers.IO) {
-        runCatching {
+        recoverable {
             val request = Request.Builder()
                 .url("https://ugc.luoyangcampus.cn/api/ugc/submit")
                 .post(json.encodeToString(payload).toRequestBody("application/json".toMediaType()))
                 .build()
-            val receipt = http.newCall(request).execute().use { response ->
+            val receipt = http.newCall(request).readResponse { response ->
                 val parsed = runCatching { json.decodeFromString<HekehuiUgcReceipt>(response.body?.string().orEmpty()) }.getOrNull()
                 if (!response.isSuccessful || parsed == null || parsed.submissionId.isBlank()) {
                     throw UgcSubmissionException(parsed?.error ?: "投稿提交失败（HTTP ${response.code}）")
@@ -205,7 +207,7 @@ class HekehuiUgcRepository @Inject constructor(
 
     suspend fun reportResource(resourceId: String, reason: String, detail: String = ""): Result<HekehuiUgcReportResult> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            recoverable {
                 val payload = UgcReportRequest(
                     resourceId = resourceId.trim(),
                     reason = reason.trim(),
@@ -215,7 +217,7 @@ class HekehuiUgcRepository @Inject constructor(
                     .url("https://ugc.luoyangcampus.cn/api/ugc/report")
                     .post(json.encodeToString(payload).toRequestBody("application/json".toMediaType()))
                     .build()
-                http.newCall(request).execute().use { response ->
+                http.newCall(request).readResponse { response ->
                     val raw = response.body?.string().orEmpty()
                     val parsed = runCatching { json.decodeFromString<HekehuiUgcReportResult>(raw) }.getOrNull()
                     if (!response.isSuccessful) {
@@ -234,7 +236,7 @@ class HekehuiUgcRepository @Inject constructor(
         contributor: String,
         aliases: List<String>,
     ): Result<ResourceItem?> = withContext(Dispatchers.IO) {
-        runCatching {
+        recoverable {
             val payload = UgcEditRequest(
                 resourceId = resourceId.trim(),
                 editToken = editToken.trim(),
@@ -247,7 +249,7 @@ class HekehuiUgcRepository @Inject constructor(
                 .url("https://ugc.luoyangcampus.cn/api/ugc/edit")
                 .post(json.encodeToString(payload).toRequestBody("application/json".toMediaType()))
                 .build()
-            val updated = http.newCall(request).execute().use { response ->
+            val updated = http.newCall(request).readResponse { response ->
                 val raw = response.body?.string().orEmpty()
                 val parsed = runCatching { json.decodeFromString<UgcEditResponse>(raw) }.getOrNull()
                 if (!response.isSuccessful || parsed?.ok == false) {

@@ -61,7 +61,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -74,13 +76,13 @@ import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import com.itos.coui.shape.CouiShape
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.URL
-import javax.net.ssl.HttpsURLConnection
-import kotlin.math.sin
 
 data class CloudSponsorEntry(
     val name: String,
@@ -472,16 +474,22 @@ fun ContributorSupportHeaderPill(
         loading = false
     }
 
-    LiquidButton(
-        text = "支持作者",
-        onClick = { open = true },
-        primary = false,
-        height = 36.dp,
-        leadingIcon = Icons.Outlined.FavoriteBorder,
-        contentPadding = PaddingValues(horizontal = 11.dp),
-        modifier = modifier,
-    )
-
+    val compact = LocalConfiguration.current.screenWidthDp < 388 * LocalDensity.current.fontScale
+    if (compact) {
+        LiquidCircleButton({ open = true }, modifier, size = 42.dp, contentDescription = "支持作者") {
+            Icon(Icons.Outlined.FavoriteBorder, null, Modifier.align(Alignment.Center).size(19.dp), tint = iris.ink)
+        }
+    } else {
+        LiquidButton(
+            text = "支持作者",
+            onClick = { open = true },
+            primary = false,
+            height = 36.dp,
+            leadingIcon = Icons.Outlined.FavoriteBorder,
+            contentPadding = PaddingValues(horizontal = 11.dp),
+            modifier = modifier,
+        )
+    }
     if (open) {
         ModalBottomSheet(
             onDismissRequest = { open = false },

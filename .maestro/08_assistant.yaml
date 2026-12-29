@@ -1,0 +1,20 @@
+appId: ${APP_ID}
+---
+- launchApp
+- tapOn: "资料"
+- tapOn: "AI 助手对话"
+- assertVisible: "科小喵助手"
+- tapOn: "今天还有什么课"
+- assertVisible: "科小喵"
+- tapOn: "AI 对话"
+- tapOn: "配置模型"
+- assertVisible: "模型设置"
+- tapOn: "关闭模型设置"
+- tapOn: "学期回顾"
+- assertVisible: "我的学期课表"
+- tapOn: "下一张"
+- assertVisible: "一周的节奏"
+- tapOn: "上一张"
+- assertVisible: "我的学期课表"
+- back
+- tapOn: "首页"

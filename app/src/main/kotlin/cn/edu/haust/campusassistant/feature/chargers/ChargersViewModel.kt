@@ -14,6 +14,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -33,6 +34,7 @@ data class ChargersUiState(
     val watched: Set<String> = emptySet(),
     val watchBusyKey: String? = null,
     val message: String? = null,
+    val siteFromCache: Boolean = false,
 )
 
 @HiltViewModel
@@ -54,7 +56,13 @@ class ChargersViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             repository.snapshot.collect { snap ->
-                _uiState.update { it.copy(snapshot = snap) }
+                _uiState.update { state ->
+                    val selected = state.selectedSite
+                    state.copy(
+                        snapshot = snap,
+                        selectedSite = selected?.let { old -> snap.rows.firstOrNull { it.key == old.key } ?: old },
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -68,16 +76,19 @@ class ChargersViewModel @Inject constructor(
             }
         }
         refresh(poll = false)
-        viewModelScope.launch { repository.fetchAnnouncements() }
     }
 
     fun refresh(poll: Boolean = false) {
         if (_uiState.value.refreshing) return
         _uiState.update { it.copy(refreshing = true) }
         viewModelScope.launch {
-            val snap = repository.fetchStations(poll = poll)
-            _uiState.update { it.copy(refreshing = false, snapshot = snap) }
-            if (!poll) repository.fetchAnnouncements()
+            if (!poll) launch { repository.fetchAnnouncements() }
+            try {
+                val snap = repository.fetchStations(poll = poll)
+                _uiState.update { it.copy(snapshot = snap) }
+            } finally {
+                _uiState.update { it.copy(refreshing = false) }
+            }
         }
     }
 
@@ -96,7 +107,8 @@ class ChargersViewModel @Inject constructor(
                         if ((row.key in saved) != enable) {
                             "提醒状态未同步，请稍后重试"
                         } else if (enable) {
-                            if (push.status().notificationPermissionGranted && push.status().notificationsEnabled) {
+                            val status = push.status()
+                            if (status.notificationPermissionGranted && status.notificationsEnabled) {
                                 "已订阅。科小喵打开时每分钟检查一次。"
                             } else {
                                 "已订阅。请开启系统通知权限以接收提醒。"
@@ -108,7 +120,7 @@ class ChargersViewModel @Inject constructor(
                         _uiState.update { it.copy(message = message) }
                     }.onFailure { failure ->
                         if (failure is CancellationException) throw failure
-                        _uiState.update { it.copy(message = failure.message ?: "提醒订阅失败") }
+                        _uiState.update { it.copy(message = "提醒设置未能同步，请稍后重试") }
                     }
                 }
             } finally {
@@ -149,32 +161,47 @@ class ChargersViewModel @Inject constructor(
 
     fun openSiteDetail(row: ChargerSiteRow) {
         detailJob?.cancel()
-        _uiState.update {
-            it.copy(
-                selectedSite = row,
-                siteDetail = null,
-                siteDetailLoading = true,
-                siteDetailError = null,
+        _uiState.update { state ->
+            val existing = state.siteDetail.takeIf { state.selectedSite?.key == row.key }
+            state.copy(
+                selectedSite = row, siteDetail = existing, siteFromCache = existing != null,
+                siteDetailLoading = true, siteDetailError = null,
             )
         }
         detailJob = viewModelScope.launch {
-            repository.fetchSiteDetail(row.rawName, row.provider)
-                .onSuccess { detail ->
-                    _uiState.update { it.copy(siteDetail = detail, siteDetailLoading = false) }
+            if (_uiState.value.siteDetail == null) {
+                val cached = repository.cachedSite(row.rawName, row.provider)
+                ensureActive()
+                if (cached != null) _uiState.update { state ->
+                    if (state.selectedSite?.key != row.key) state
+                    else state.copy(siteDetail = cached, siteFromCache = true)
                 }
-                .onFailure { err ->
-                    _uiState.update {
-                        it.copy(
-                            siteDetailLoading = false,
-                            siteDetailError = err.message ?: "无法读取站点插口明细",
-                        )
-                    }
-                }
+            }
+            val result = repository.fetchSiteDetail(row.rawName, row.provider)
+            ensureActive()
+            _uiState.update { it.receiveDetail(row.key, result) }
         }
     }
 
     fun closeSiteDetail() {
         detailJob?.cancel()
-        _uiState.update { it.copy(selectedSite = null, siteDetail = null, siteDetailLoading = false, siteDetailError = null) }
+        _uiState.update {
+            it.copy(selectedSite = null, siteDetail = null, siteDetailLoading = false, siteDetailError = null, siteFromCache = false)
+        }
     }
+}
+
+internal fun ChargersUiState.receiveDetail(key: String, result: Result<ChargerSiteDetailResponse>): ChargersUiState {
+    if (selectedSite?.key != key) return this
+    return result.fold(
+        onSuccess = { copy(siteDetail = it, siteDetailLoading = false, siteFromCache = false, siteDetailError = null) },
+        onFailure = {
+            if (it is CancellationException) throw it
+            copy(
+                siteDetailLoading = false,
+                siteFromCache = siteDetail != null,
+                siteDetailError = if (siteDetail == null) "插口详情未能更新" else "离线 · 上次保存的插口状态",
+            )
+        },
+    )
 }
