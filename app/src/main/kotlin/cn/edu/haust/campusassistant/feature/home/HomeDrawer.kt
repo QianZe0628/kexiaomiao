@@ -1,9 +1,6 @@
 package cn.edu.haust.campusassistant.feature.home
 
 import android.content.Context
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,16 +16,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.EventNote
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Bolt
@@ -37,12 +32,10 @@ import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.EvStation
 import androidx.compose.material.icons.outlined.FitnessCenter
-import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LocalLaundryService
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MeetingRoom
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.QrCode2
@@ -51,17 +44,18 @@ import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.WorkspacePremium
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,17 +64,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,14 +92,13 @@ import cn.edu.haust.campusassistant.feature.academics.ExamOccurrence
 import cn.edu.haust.campusassistant.feature.main.DataStatus
 import cn.edu.haust.campusassistant.feature.schedule.cleanCourseName
 import cn.edu.haust.scraper.eams.CourseItem
-import cn.edu.haust.scraper.eams.PeriodSchedule
 import cn.edu.haust.scraper.eams.ScheduledLiveSlot
-import cn.edu.haust.scraper.model.DataTrustLevel
 import com.kyant.backdrop.backdrops.layerBackdrop
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 
@@ -142,6 +134,7 @@ private val fullWidthModules = setOf(
 )
 private const val pinnedKey = "haust.ui.homePinnedCards.v2"
 
+@Immutable
 internal data class HomeCardData(
     val onOpen: () -> Unit,
     val primary: String,
@@ -206,7 +199,21 @@ internal fun HomeDrawerContent(
             }.filterNotNull().distinct()
         }.getOrDefault(defaultPinned))
     }
+    val haptic = LocalHapticFeedback.current
+    val largeText = LocalDensity.current.fontScale >= 1.2f
+    val heroPinned = remember(pinned) { pinned.filter { it in fullWidthModules } }
+    val bentoRows = remember(pinned, largeText) {
+        pinned.filterNot { it in fullWidthModules }.chunked(if (largeText) 1 else 2)
+    }
+    val toolColumns = if (largeText) 2 else 3
+    val toolRows = remember(pinned, toolColumns) {
+        // A card removed from 常用 must still be individually recoverable here.
+        HomeModule.entries.filterNot {
+            it in pinned && (it == HomeModule.FOCUS || it == HomeModule.CHAOXING || it == HomeModule.CHARGERS)
+        }.chunked(toolColumns)
+    }
     fun savePinned(next: List<HomeModule>) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         preferences.edit().putString(pinnedKey, JSONArray(next.map { it.key }).toString()).apply()
         pinned = next
     }
@@ -241,7 +248,11 @@ internal fun HomeDrawerContent(
             },
             if (chaoxingSummary.urgentCount > 0 && !chaoxingSummary.examSafeMode) "${chaoxingSummary.urgentCount} 项紧急" else "",
         ),
-        HomeModule.EXAM to HomeCardData(onOpenExams, nextExam?.exam?.courseName ?: "暂无可显示的倒计时",
+        HomeModule.EXAM to HomeCardData(onOpenExams, nextExam?.exam?.courseName ?: when {
+            !signedIn -> "登录后查看考试安排"
+            !data.exams.hasSnapshot -> "考试安排待同步"
+            else -> "暂无待考科目"
+        },
             nextExam?.context.orEmpty(), nextExam?.countdown(now).orEmpty()),
         HomeModule.NOTICES to HomeCardData(onOpenNotices, "教务与学院通知", "查看最新校园公告"),
         HomeModule.SCHEDULE to HomeCardData(onOpenSchedule, if (todayClasses.isNotEmpty()) "今日 ${todayClasses.size} 段课" else "完整周课表"),
@@ -283,7 +294,9 @@ internal fun HomeDrawerContent(
         CompositionLocalProvider(LocalLiquidBackdrop provides backdrop) {
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {
-                    HomeDropletSwitcher(pager.currentPage) { page -> scope.launch { pager.animateScrollToPage(page) } }
+                    HomeDropletSwitcher(pager.currentPage, pager.currentPage + pager.currentPageOffsetFraction) { page ->
+                        scope.launch { pager.animateScrollToPage(page) }
+                    }
                 }
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     HorizontalPager(
@@ -296,7 +309,7 @@ internal fun HomeDrawerContent(
                             contentPadding = PaddingValues(IrisDimens.SidePadding, 8.dp, IrisDimens.SidePadding, bottomPadding + 16.dp),
                             verticalArrangement = Arrangement.spacedBy(IrisDimens.CardGap),
                         ) {
-                        item {
+                        item(key = "header", contentType = "header") {
                             if (page == 0) {
                                 HomeDrawerHeader(today, week, canRefresh, onCloseSheet, onRefresh)
                             } else {
@@ -307,30 +320,27 @@ internal fun HomeDrawerContent(
                             }
                         }
                         if (page == 0) {
-                            item { DataStatus(data.courses, signedIn, busy || refreshing, onLogin, onRefresh) }
+                            if (signedIn || busy || refreshing || data.courses.trust != null || HomeModule.FOCUS !in pinned) {
+                                item(key = "status", contentType = "status") {
+                                    DataStatus(data.courses, signedIn, busy || refreshing, onLogin, onRefresh)
+                                }
+                            }
                             if (pinned.isEmpty()) {
-                                item {
+                                item(key = "empty", contentType = "empty") {
                                     IrisCard(Modifier.fillMaxWidth(), onClick = { scope.launch { pager.animateScrollToPage(1) } }) {
                                         Text("常用卡片为空 · 去工具页添加", Modifier.padding(16.dp))
                                     }
                                 }
                             }
-                            val heroPinned = pinned.filter { it in fullWidthModules }
-                            val bentoPinned = pinned.filterNot { it in fullWidthModules }
-                            items(heroPinned, key = { it.key }) { module ->
+                            items(heroPinned, key = { it.key }, contentType = { it }) { module ->
                                 val entry = cardData.getValue(module)
                                 val open = if (module == HomeModule.POWER) onOpenElectricity else entry.onOpen
-                                val gestures = Modifier.combinedClickable(
-                                    role = Role.Button,
-                                    onClick = open,
-                                    onLongClick = { customModule = module },
-                                    onLongClickLabel = "移到工具",
-                                )
+                                val gestures = Modifier.homeModuleGesture(open, "移到工具") { customModule = module }
                                 when (module) {
                                     HomeModule.FOCUS -> if (nextSlot != null) {
                                         IrisNextClassFocusCard(nextSlot, now, today, gestures)
                                     } else {
-                                        IrisIdleFocusCard(signedIn, todayClasses.size, onLogin, onOpenSchedule, gestures)
+                                        IrisIdleFocusCard(signedIn, data.courses.hasSnapshot, todayClasses.size, onLogin, onOpenSchedule, gestures)
                                     }
                                     HomeModule.NOTICES -> HomeNoticesPreviewCard(recentNotices, onOpenNotices, gestures)
                                     HomeModule.POWER -> HomePowerCard(powerTab, school.power(powerTab), onPowerTabChange, gestures)
@@ -338,8 +348,8 @@ internal fun HomeDrawerContent(
                                     else -> HomeInfoCard(module, entry, gestures)
                                 }
                             }
-                            if (bentoPinned.isNotEmpty()) {
-                                item(key = "bento_header") {
+                            if (bentoRows.isNotEmpty()) {
+                                item(key = "bento_header", contentType = "bento_header") {
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -352,7 +362,7 @@ internal fun HomeDrawerContent(
                                             color = iris.ink,
                                         )
                                         Text(
-                                            text = "长按自定义 · 右滑看工具 ›",
+                                            text = "长按自定义 · 左滑看工具",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Medium,
                                             color = iris.grey,
@@ -362,7 +372,7 @@ internal fun HomeDrawerContent(
                                         )
                                     }
                                 }
-                                items(bentoPinned.chunked(2), key = { "bento:${it.joinToString("-") { m -> m.key }}" }) { row ->
+                                items(bentoRows, key = { "pair-" + it.first().key }, contentType = { "pair" }) { row ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -372,12 +382,7 @@ internal fun HomeDrawerContent(
                                             val gestures = Modifier
                                                 .weight(1f)
                                                 .fillMaxHeight()
-                                                .combinedClickable(
-                                                    role = Role.Button,
-                                                    onClick = entry.onOpen,
-                                                    onLongClick = { customModule = module },
-                                                    onLongClickLabel = "移到工具",
-                                                )
+                                                .homeModuleGesture(entry.onOpen, "移到工具") { customModule = module }
                                             val quickBldgs = if (module == HomeModule.CLASSROOMS) {
                                                 if (campusShortLabel == "西苑") listOf("西苑1号楼", "西苑2号楼")
                                                 else listOf("公教1", "公教2", "工科1")
@@ -408,20 +413,12 @@ internal fun HomeDrawerContent(
                                                 },
                                             )
                                         }
-                                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                                        if (row.size == 1 && !largeText) Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
                         } else {
-                            // 校园工具箱不再重复摆放底栏已有入口（学习通/资料库/充电桩），保持 5×3 整洁网格
-                            val dockModules = setOf(
-                                HomeModule.FOCUS,
-                                HomeModule.CHAOXING,
-                                HomeModule.HEKEHUI,
-                                HomeModule.CHARGERS,
-                            )
-                            val tiles = HomeModule.entries.filterNot { it in dockModules }
-                            items(tiles.chunked(3), key = { it.first().key }) { row ->
+                            items(toolRows, key = { "tools-" + it.first().key }, contentType = { "tools" }) { row ->
                                 Row(
                                     Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -429,10 +426,10 @@ internal fun HomeDrawerContent(
                                     row.forEach { module ->
                                         HomeToolTile(module, cardData.getValue(module), Modifier.weight(1f).fillMaxHeight()) { customModule = module }
                                     }
-                                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                                    repeat(toolColumns - row.size) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
-                            if (pinned != defaultPinned) item {
+                            if (pinned != defaultPinned) item(key = "restore", contentType = "restore") {
                                 LiquidButton(text = "恢复默认卡片", onClick = { savePinned(defaultPinned) }, primary = false)
                             }
                         }
@@ -550,14 +547,7 @@ private fun IrisNextClassFocusCard(
     modifier: Modifier,
 ) {
     val ongoing = slot.startAtMs <= now
-    val date = Instant.ofEpochMilli(slot.startAtMs).atZone(CampusZone).toLocalDate()
-    val remaining = ((slot.startAtMs - now + 999) / 1_000).coerceAtLeast(0)
-    val countdownText = when {
-        ongoing -> "正在上课中"
-        remaining >= 86_400 -> "${remaining / 86_400} 天 ${remaining / 3_600 % 24} 小时后开始"
-        remaining >= 3_600 -> "${remaining / 3_600} 小时 ${remaining / 60 % 60} 分钟后开始"
-        else -> "${remaining / 60} 分 ${remaining % 60} 秒后开始"
-    }
+    val date = remember(slot.startAtMs) { Instant.ofEpochMilli(slot.startAtMs).atZone(CampusZone).toLocalDate() }
 
     IrisFocusWashCard(modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -616,19 +606,35 @@ private fun IrisNextClassFocusCard(
                 }
             }
 
-            Text(
-                text = countdownText,
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.90f),
-                fontWeight = FontWeight.Medium,
-            )
+            HomeCountdown(slot.startAtMs, now)
         }
     }
 }
 
 @Composable
+private fun HomeCountdown(start: Long, now: Long) {
+    // Only the visible countdown ticks each second. Longer intervals follow the minute clock.
+    val time by produceState(now, start, now) {
+        value = now
+        while (start - value in 1L..3_600_000L) {
+            delay(1_000)
+            value = System.currentTimeMillis()
+        }
+    }
+    val remaining = ((start - time + 999) / 1_000).coerceAtLeast(0)
+    val label = when {
+        remaining == 0L -> "正在上课"
+        remaining >= 86_400 -> "${remaining / 86_400} 天 ${remaining / 3_600 % 24} 小时后开始"
+        remaining >= 3_600 -> "${remaining / 3_600} 小时 ${remaining / 60 % 60} 分钟后开始"
+        else -> "${remaining / 60} 分 ${remaining % 60} 秒后开始"
+    }
+    Text(label, style = MaterialTheme.typography.labelMedium, color = Color.White, fontWeight = FontWeight.Medium)
+}
+
+@Composable
 private fun IrisIdleFocusCard(
     signedIn: Boolean,
+    synced: Boolean,
     todayCount: Int,
     onLogin: () -> Unit,
     onOpenSchedule: () -> Unit,
@@ -638,13 +644,22 @@ private fun IrisIdleFocusCard(
     IrisCard(modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = if (!signedIn) "登录教务，查看今天的课" else if (todayCount == 0) "今天没有课" else "今天的课都上完了",
+                text = when {
+                    !signedIn -> "登录教务，查看今天的课"
+                    !synced -> "课表待同步"
+                    todayCount == 0 -> "今天没有课"
+                    else -> "今天的课都上完了"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = iris.ink,
             )
             Text(
-                text = if (!signedIn) "课表、考试都会在登录后同步到这里。" else "好好休息，或者去自习室坐一会儿。",
+                text = when {
+                    !signedIn -> "课表、考试都会在登录后同步到这里。"
+                    !synced -> "同步课表后，这里会提醒你下一节课。"
+                    else -> "好好休息，或者去自习室坐一会儿。"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = iris.grey,
             )

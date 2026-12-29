@@ -16,14 +16,16 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,7 +34,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -51,7 +52,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -60,18 +64,16 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
-import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidExpandableSearchBar
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
-import cn.edu.haust.campusassistant.core.designsystem.rememberOpticalBackdrop
 import cn.edu.haust.scraper.campusmap.CampusBuildingPoi
 import cn.edu.haust.scraper.campusmap.CampusMapCatalog
 import cn.edu.haust.scraper.campusmap.MapCampusId
-import com.kyant.backdrop.backdrops.layerBackdrop
 import java.io.ByteArrayInputStream
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -96,7 +98,7 @@ private fun campusIdToJs(campusId: MapCampusId): String = when (campusId) {
     MapCampusId.XIYUAN -> "xiyuan"
 }
 
-private fun buildMapBridgeStateJson(
+internal fun buildMapBridgeStateJson(
     campusId: MapCampusId,
     viewTilt: Double,
     dark: Boolean,
@@ -104,6 +106,8 @@ private fun buildMapBridgeStateJson(
     focusCoord: Pair<Double, Double>?,
     focusCoordSeq: Int,
     resetSeq: Int,
+    viewport: MapViewport,
+    paused: Boolean,
 ): String {
     return JSONObject().apply {
         put("campusId", campusIdToJs(campusId))
@@ -135,7 +139,14 @@ private fun buildMapBridgeStateJson(
         }
         put("focusCoordSeq", focusCoordSeq)
         put("resetSeq", resetSeq)
-        put("bottomPaddingPx", if (focusPoi != null) 220 else 120)
+        put("topPaddingPx", viewport.top)
+        put("bottomPaddingPx", viewport.bottom)
+        put("rightPaddingPx", viewport.right)
+        put("heading", viewport.heading?.takeIf { it.isFinite() } ?: JSONObject.NULL)
+        put("focusSeq", viewport.focusSeq)
+        put("labelTop", viewport.labelTop)
+        put("labelBottom", viewport.labelBottom)
+        put("paused", paused)
     }.toString()
 }
 
@@ -182,7 +193,11 @@ private class OfflineMapAssetWebViewClient(
             return offlineErrorResponse(403, "Invalid Path")
         }
         return runCatching {
-            val stream = appContext.assets.open("$MAP_WEB_ASSET_ROOT/$relPath")
+            val asset = when (relPath) {
+                MapCampusId.KAIYUAN.assetFile, MapCampusId.XIYUAN.assetFile -> relPath
+                else -> "$MAP_WEB_ASSET_ROOT/$relPath"
+            }
+            val stream = appContext.assets.open(asset)
             val (mimeType, encoding) = mimeTypeAndEncodingForPath(relPath)
             WebResourceResponse(
                 mimeType,
@@ -204,30 +219,62 @@ private class OfflineMapAssetWebViewClient(
 private class AndroidMapJsBridge(
     private val mainHandler: Handler,
     private val onReadyCallback: () -> Unit,
+    private val onMapLoadedCallback: () -> Unit,
     private val onSelectPoiJson: (String) -> Unit,
     private val onTapEmptyCallback: () -> Unit,
 ) {
+    @Volatile private var released = false
+
+    fun release() {
+        released = true
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    private fun dispatch(action: () -> Unit) {
+        if (!released) mainHandler.post { if (!released) action() }
+    }
+
+    @JavascriptInterface
+    fun onMapLoaded() = dispatch(onMapLoadedCallback)
+
+    @JavascriptInterface
+    fun extraPlaces(campus: String): String {
+        val extras = when (campus) {
+            "kaiyuan" -> CampusMapCatalog.kaiyuanExtraPois
+            "xiyuan" -> CampusMapCatalog.xiyuanExtraPois
+            else -> emptyList()
+        }
+        val result = JSONArray()
+        extras.forEach { poi ->
+            result.put(JSONObject().apply {
+                put("id", poi.id)
+                put("name", poi.name)
+                put("height", poi.height)
+                put("category", poi.category)
+                put("isPoi", true)
+                put("center", JSONArray().put(poi.lng).put(poi.lat))
+            })
+        }
+        return result.toString()
+    }
+
     @JavascriptInterface
     fun onReady() {
-        mainHandler.post { onReadyCallback() }
+        dispatch { onReadyCallback() }
     }
 
     @JavascriptInterface
     fun onSelectPoi(jsonString: String) {
-        mainHandler.post { onSelectPoiJson(jsonString) }
+        dispatch { onSelectPoiJson(jsonString) }
     }
 
     @JavascriptInterface
     fun onTapEmpty() {
-        mainHandler.post { onTapEmptyCallback() }
+        dispatch { onTapEmptyCallback() }
     }
 }
 
-/**
- * 1:1 Offline v0.4.3 3D Campus Map powered by KaiyuanMap.tsx + MapLibre GL JS + Three.js PBR GLB models
- * (Kaiyuan V12 & Xiyuan), hosted inside a hardware-accelerated offline WebView while all outer
- * floating pills, search bar, POI dock, bottom Liquid Glass Dock, and Home Drawer remain 100% native Compose.
- */
+/** One offline MapLibre scene. Native controls never capture the WebGL surface as a backdrop. */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun Campus3DMapView(
@@ -252,6 +299,9 @@ fun Campus3DMapView(
 
     var loaded by remember { mutableStateOf<LoadedCampusGeoData?>(null) }
     var webReady by remember { mutableStateOf(false) }
+    var mapLoaded by remember { mutableStateOf(false) }
+    val viewport = LocalMapViewport.current
+    val latestOnLoaded by rememberUpdatedState(onLoaded)
 
     val latestLoaded by rememberUpdatedState(loaded)
     val latestCampusId by rememberUpdatedState(campusId)
@@ -259,13 +309,14 @@ fun Campus3DMapView(
     val latestOnTapEmpty by rememberUpdatedState(onTapEmpty)
     val latestPaused by rememberUpdatedState(paused)
 
-    LaunchedEffect(campusId) {
+    LaunchedEffect(campusId, repository) {
+        loaded = null
         val data = repository.loadCampus(campusId)
         loaded = data
-        onLoaded(data)
+        latestOnLoaded(data)
     }
 
-    val bridgeStateJson = remember(campusId, viewTilt, viewBearing, isDark, focusPoi, focusCoord, focusCoordSeq, resetSeq) {
+    val bridgeStateJson = remember(campusId, viewTilt, viewBearing, isDark, focusPoi, focusCoord, focusCoordSeq, resetSeq, viewport, paused) {
         buildMapBridgeStateJson(
             campusId = campusId,
             viewTilt = viewTilt,
@@ -274,25 +325,41 @@ fun Campus3DMapView(
             focusCoord = focusCoord,
             focusCoordSeq = focusCoordSeq,
             resetSeq = resetSeq,
+            viewport = viewport,
+            paused = paused,
         )
     }
 
+    val bridge = remember {
+        AndroidMapJsBridge(
+            mainHandler = mainHandler,
+            onReadyCallback = { webReady = true },
+            onMapLoadedCallback = { mapLoaded = true },
+            onSelectPoiJson = select@{ raw ->
+                if (latestPaused) return@select
+                val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@select
+                if (obj.optString("campusId") != latestCampusId.id) return@select
+                val id = obj.optString("id")
+                val poi = latestLoaded?.takeIf { it.campusId == latestCampusId }
+                    ?.pois?.firstOrNull { it.id == id } ?: return@select
+                latestOnSelectPoi(poi)
+            },
+            onTapEmptyCallback = { if (!latestPaused) latestOnTapEmpty() },
+        )
+    }
     val webView = remember {
         WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
             )
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            setBackgroundColor(if (isDark) AndroidColor.parseColor("#101B2C") else AndroidColor.parseColor("#EDF2F7"))
+            setBackgroundColor(AndroidColor.parseColor(if (isDark) "#101C2A" else "#F0EEE8"))
             overScrollMode = View.OVER_SCROLL_NEVER
             settings.apply {
                 javaScriptEnabled = true
-                domStorageEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
                 cacheMode = WebSettings.LOAD_NO_CACHE
-                mediaPlaybackRequiresUserGesture = false
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 setSupportZoom(false)
@@ -301,37 +368,8 @@ fun Campus3DMapView(
             }
             webChromeClient = WebChromeClient()
             webViewClient = OfflineMapAssetWebViewClient(context.applicationContext)
-            addJavascriptInterface(
-                AndroidMapJsBridge(
-                    mainHandler = mainHandler,
-                    onReadyCallback = { webReady = true },
-                    onSelectPoiJson = { raw ->
-                        runCatching {
-                            val obj = JSONObject(raw)
-                            val id = obj.optString("id", "")
-                            val name = obj.optString("name", "")
-                            val matched = latestLoaded?.pois?.firstOrNull {
-                                (id.isNotEmpty() && it.id == id) || (name.isNotEmpty() && it.name == name)
-                            }
-                            val poi = matched ?: CampusBuildingPoi(
-                                id = id.ifEmpty { "poi-${name.hashCode()}" },
-                                name = name,
-                                category = obj.optString("category", "other"),
-                                height = obj.optDouble("height", 14.0),
-                                lng = obj.optDouble("lng", 112.4152),
-                                lat = obj.optDouble("lat", 34.6032),
-                                campusId = latestCampusId,
-                                desc = obj.optString("desc", ""),
-                                badge = obj.optString("badge", ""),
-                            )
-                            latestOnSelectPoi(poi)
-                        }
-                    },
-                    onTapEmptyCallback = { latestOnTapEmpty() },
-                ),
-                "AndroidMapBridge",
-            )
-            loadUrl(MAP_WEB_ENTRY_URL)
+            addJavascriptInterface(bridge, "AndroidMapBridge")
+            loadUrl(if (isDark) "$MAP_WEB_ENTRY_URL?night" else MAP_WEB_ENTRY_URL)
         }
     }
 
@@ -341,44 +379,32 @@ fun Campus3DMapView(
         webView.evaluateJavascript("window.__kxmMap && window.__kxmMap.updateState($quoted);", null)
     }
 
-    LaunchedEffect(paused, webView) {
-        if (paused) {
-            webView.onPause()
-        } else {
-            webView.onResume()
-            webView.resumeTimers()
-        }
-    }
-
-    DisposableEffect(lifecycleOwner, webView) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    if (!latestPaused) {
-                        webView.onResume()
-                        webView.resumeTimers()
-                    }
-                }
-                Lifecycle.Event.ON_PAUSE -> webView.onPause()
-                else -> Unit
+    DisposableEffect(lifecycleOwner, webView, paused) {
+        fun syncVisibility() {
+            if (!paused && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                webView.onResume()
+            } else {
+                webView.onPause()
             }
         }
+        val observer = LifecycleEventObserver { _, _ -> syncVisibility() }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            webView.removeJavascriptInterface("AndroidMapBridge")
-            webView.stopLoading()
-            webView.loadUrl("about:blank")
-            webView.destroy()
-        }
+        syncVisibility()
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Box(modifier) {
         AndroidView(
             factory = { webView },
             modifier = Modifier.fillMaxSize(),
+            onRelease = { view ->
+                bridge.release()
+                view.removeJavascriptInterface("AndroidMapBridge")
+                view.stopLoading()
+                view.destroy()
+            },
         )
-        if (!webReady) {
+        if (!mapLoaded) {
             CircularProgressIndicator(
                 modifier = Modifier.align(Alignment.Center),
                 color = IrisKeepsake.palette.iris,
@@ -395,10 +421,13 @@ fun CampusMapScreen(
     onBack: () -> Unit,
     onOpenClassroomsForBuilding: (campus: String, building: String) -> Unit,
 ) {
-    val context = LocalContext.current
     val iris = IrisKeepsake.palette
-    val mapBackdrop = rememberOpticalBackdrop()
-    val ambientBackdrop = LocalLiquidBackdrop.current
+    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var panelHeight by remember { mutableIntStateOf(0) }
+    var headerHeight by remember { mutableIntStateOf(104) }
+    var focusSeq by remember { mutableIntStateOf(0) }
     var campusId by rememberSaveable(initialCampusHint) {
         mutableStateOf(
             if (initialCampusHint?.contains("西苑") == true) MapCampusId.XIYUAN else MapCampusId.KAIYUAN,
@@ -411,37 +440,52 @@ fun CampusMapScreen(
     var resetSequence by remember { mutableIntStateOf(0) }
     var initialBuildingPending by remember(initialBuildingHint) { mutableStateOf(!initialBuildingHint.isNullOrBlank()) }
 
+    fun select(poi: CampusBuildingPoi?) {
+        selectedPoi = poi
+        searchQuery = ""
+        searchExpanded = false
+        focusManager.clearFocus()
+        focusSeq++
+    }
+    BackHandler(enabled = selectedPoi != null && !searchExpanded) { select(null) }
     val searchMatches = remember(loaded, searchQuery, campusId) {
         val pois = loaded?.pois.orEmpty()
         val q = searchQuery.trim()
+        if (q.isEmpty()) return@remember emptyList()
         pois.filter { it.campusId == campusId && (it.name.contains(q, ignoreCase = true) || it.desc.contains(q, ignoreCase = true)) }
             .take(15)
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Campus3DMapView(
-            repository = repository,
-            campusId = campusId,
-            viewTilt = cameraMode.tilt,
-            viewBearing = cameraMode.bearing,
-            resetSeq = resetSequence,
-            focusPoi = selectedPoi,
-            modifier = Modifier.fillMaxSize(),
-            onLoaded = { data ->
-                loaded = data
-                if (initialBuildingPending && !initialBuildingHint.isNullOrBlank()) {
-                    initialBuildingPending = false
-                    selectedPoi = CampusMapCatalog.matchBuilding(initialBuildingHint, data.pois)
-                }
-            },
-            onSelectPoi = { selectedPoi = it },
-            onTapEmpty = { selectedPoi = null },
-        )
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val insets = WindowInsets.navigationBars.getBottom(density) / density.density
+        val bottom = if (selectedPoi == null) insets else insets + panelHeight + 14
+        val viewport = MapViewport(headerHeight, bottom.roundToInt(), if (selectedPoi == null) 66 else 8, focusSeq = focusSeq)
+        CompositionLocalProvider(LocalMapViewport provides viewport) {
+            Campus3DMapView(
+                repository = repository,
+                campusId = campusId,
+                viewTilt = cameraMode.tilt,
+                viewBearing = cameraMode.bearing,
+                resetSeq = resetSequence,
+                focusPoi = selectedPoi,
+                modifier = Modifier.fillMaxSize(),
+                onLoaded = { data ->
+                    loaded = data
+                    if (initialBuildingPending && !initialBuildingHint.isNullOrBlank()) {
+                        initialBuildingPending = false
+                        selectedPoi = CampusMapCatalog.matchBuilding(initialBuildingHint, data.pois)
+                    }
+                },
+                onSelectPoi = ::select,
+                onTapEmpty = { select(null) },
+            )
+        }
 
         CompositionLocalProvider(LocalLiquidBackdrop provides null) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onSizeChanged { headerHeight = (it.height / density.density).roundToInt() }
                     .statusBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -459,19 +503,20 @@ fun CampusMapScreen(
                         )
                     }
                     Text(
-                        "3D 校园地图",
+                        "校园地图",
+                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = IrisKeepsake.palette.ink,
                     )
-                    Spacer(Modifier.weight(1f))
                     MapCampusId.entries.forEach { item ->
                         LiquidChip(
                             text = item.shortLabel,
                             selected = campusId == item,
                             onClick = {
                                 if (campusId != item) {
-                                    selectedPoi = null
+                                    select(null)
+                                    loaded = null
                                     campusId = item
                                 }
                             },
@@ -483,23 +528,29 @@ fun CampusMapScreen(
                     query = searchQuery,
                     onQueryChange = { searchQuery = it },
                     placeholder = "搜索教学楼、图书馆、食堂、浴池…",
+                    expanded = searchExpanded,
+                    onExpandedChange = { expanded ->
+                        searchExpanded = expanded
+                        if (!expanded) searchQuery = "" else selectedPoi = null
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
 
                 if (searchMatches.isNotEmpty() && searchQuery.isNotBlank()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(searchMatches, key = { it.id }) { poi ->
+                        items(searchMatches, key = { it.id }, contentType = { "place" }) { poi ->
                             LiquidChip(
                                 text = poi.name,
                                 selected = selectedPoi?.id == poi.id,
-                                onClick = { selectedPoi = poi },
+                                onClick = { select(poi) },
                             )
                         }
                     }
+                } else if (searchQuery.isNotBlank() && loaded != null) {
+                    IrisCard { Text("当前校区没有匹配的地点", Modifier.padding(12.dp), color = iris.body) }
                 }
             }
-
-            Column(
+            if (!searchExpanded && selectedPoi == null) Column(
                 modifier = Modifier.align(Alignment.CenterEnd).padding(end = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -517,57 +568,14 @@ fun CampusMapScreen(
                 }
             }
 
-            selectedPoi?.let { poi ->
-                IrisCard(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(14.dp)
-                        .fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(poi.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text(
-                                    "${poi.campusId.shortLabel}校区 · ${CampusMapCatalog.categoryLabels[poi.category] ?: "校园设施"}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = IrisKeepsake.palette.grey,
-                                )
-                            }
-                            LiquidCircleButton(onClick = { selectedPoi = null }, contentDescription = "关闭") {
-                                Icon(Icons.Outlined.Close, null, Modifier.align(Alignment.Center).size(18.dp), tint = iris.ink)
-                            }
-                        }
-                        if (poi.desc.isNotBlank()) {
-                            Text(poi.desc, style = MaterialTheme.typography.bodySmall, color = IrisKeepsake.palette.grey)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            if (poi.category in setOf("teaching", "lab", "library")) {
-                                LiquidButton(
-                                    text = "查本楼空教室",
-                                    onClick = { onOpenClassroomsForBuilding("${poi.campusId.shortLabel}校区", poi.name) },
-                                    modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                )
-                            }
-                            LiquidButton(
-                                text = "高德步行",
-                                onClick = { openWalkingNavigation(context, poi, preferBaidu = false) },
-                                modifier = Modifier.weight(1f),
-                                primary = false,
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                            )
-                            LiquidButton(
-                                text = "百度",
-                                onClick = { openWalkingNavigation(context, poi, preferBaidu = true) },
-                                primary = false,
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                            )
-                        }
-                    }
-                }
-            }
+            PoiDetailPanel(
+                selected = selectedPoi,
+                onClose = { select(null) },
+                onClassrooms = onOpenClassroomsForBuilding,
+                maxHeight = maxHeight * 0.5f,
+                onHeight = { panelHeight = it },
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(14.dp),
+            )
         }
     }
 }

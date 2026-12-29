@@ -1,11 +1,7 @@
 package cn.edu.haust.campusassistant.feature.home
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
-import android.location.Location
-import android.location.LocationManager
-import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,7 +9,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -22,7 +17,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -31,40 +25,39 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.EventNote
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.EvStation
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
-import androidx.compose.material.icons.outlined.MeetingRoom
-import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -72,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -91,59 +85,57 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
-import cn.edu.haust.campusassistant.core.designsystem.IrisFocusWashCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
-import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidExpandableSearchBar
 import cn.edu.haust.campusassistant.core.designsystem.LiquidPill
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
+import cn.edu.haust.campusassistant.core.designsystem.irisPress
 import cn.edu.haust.campusassistant.data.CampusSnapshot
-import cn.edu.haust.campusassistant.feature.schedule.cleanCourseName
 import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.campusassistant.data.ChaoxingSummary
 import cn.edu.haust.campusassistant.data.ChargerSnapshot
-import cn.edu.haust.campusassistant.feature.academics.ExamOccurrence
 import cn.edu.haust.campusassistant.feature.academics.examOccurrences
-import cn.edu.haust.campusassistant.feature.main.DataStatus
 import cn.edu.haust.campusassistant.feature.map.Campus3DMapView
 import cn.edu.haust.campusassistant.feature.map.CampusMapRepository
 import cn.edu.haust.campusassistant.feature.map.LoadedCampusGeoData
+import cn.edu.haust.campusassistant.feature.map.LocalMapViewport
 import cn.edu.haust.campusassistant.feature.map.MapCameraMode
-import cn.edu.haust.campusassistant.feature.map.openWalkingNavigation
+import cn.edu.haust.campusassistant.feature.map.MapViewport
+import cn.edu.haust.campusassistant.feature.map.PoiDetailPanel
+import cn.edu.haust.campusassistant.feature.schedule.cleanCourseName
 import cn.edu.haust.scraper.campusmap.CampusBuildingPoi
 import cn.edu.haust.scraper.campusmap.CampusMapCatalog
 import cn.edu.haust.scraper.campusmap.MapCampusId
 import cn.edu.haust.scraper.eams.LiveSessionBuilder
-import cn.edu.haust.scraper.eams.PeriodSchedule
-import cn.edu.haust.scraper.eams.ScheduledLiveSlot
-import cn.edu.haust.scraper.model.DataTrustLevel
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import java.time.Instant
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -199,11 +191,13 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val iris = IrisKeepsake.palette
     val dark = LocalIsDarkTheme.current
-    val hardwareAccelerated = LocalView.current.isHardwareAccelerated
+    val focus = LocalFocusManager.current
+    val haptic = LocalHapticFeedback.current
 
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) {
-            delay(1_000)
+    val now by produceState(System.currentTimeMillis(), mapPaused) {
+        value = System.currentTimeMillis()
+        while (!mapPaused) {
+            delay(60_000 - value % 60_000)
             value = System.currentTimeMillis()
         }
     }
@@ -236,7 +230,7 @@ fun HomeScreen(
     var focusCoord by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var focusCoordSeq by remember { mutableIntStateOf(0) }
     var fastCodeOpen by rememberSaveable { mutableStateOf(false) }
-    var loadedMap by remember { mutableStateOf<LoadedCampusGeoData?>(null) }
+    var loadedMap by remember(campusId) { mutableStateOf<LoadedCampusGeoData?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var selectedPoi by remember { mutableStateOf<CampusBuildingPoi?>(null) }
@@ -246,33 +240,99 @@ fun HomeScreen(
     val drawerState = rememberSaveableStateHolder()
     var powerTab by rememberSaveable { mutableStateOf(HomePowerTab.AIRCON) }
 
+    var heading by remember { mutableStateOf<Float?>(null) }
+    var focusSeq by remember { mutableIntStateOf(0) }
+    var locateJob by remember { mutableStateOf<Job?>(null) }
+    var roomJob by remember { mutableStateOf<Job?>(null) }
+    var locating by remember { mutableStateOf(false) }
+    fun stopLocate() {
+        locateJob?.cancel()
+        locating = false
+    }
+    fun closeTools() {
+        searchExpanded = false
+        searchQuery = ""
+        expandedPoiCategory = null
+        poiDockExpanded = false
+        focus.clearFocus()
+    }
+    fun showPlace(poi: CampusBuildingPoi?) {
+        stopLocate()
+        roomJob?.cancel()
+        closeTools()
+        selectedPoi = poi
+        if (poi != null) focusSeq++
+    }
+    fun changeCampus(next: MapCampusId) {
+        if (next == campusId) return
+        focusCoord = null
+        heading = null
+        selectedPoi = null
+        campusId = next
+    }
+    fun showRoom(room: String, fallback: () -> Unit) {
+        stopLocate()
+        roomJob?.cancel()
+        val campus = campusForRoom(room, campusId)
+        roomJob = scope.launch {
+            val places = campusMapRepository.loadCampus(campus).pois
+            val matched = resolveRoom(room, places)
+            if (matched == null) {
+                fallback()
+            } else {
+                changeCampus(campus)
+                closeTools()
+                selectedPoi = matched
+                focusSeq++
+            }
+        }
+    }
+    LaunchedEffect(mapPaused, sheetOpen, data.username) {
+        if (mapPaused || sheetOpen) {
+            stopLocate()
+            roomJob?.cancel()
+        }
+    }
+    LaunchedEffect(data.username) {
+        stopLocate()
+        roomJob?.cancel()
+        focusCoord = null
+        heading = null
+        selectedPoi = null
+    }
     fun applyUserLocation() {
-        val loc = readBestLastKnownLocation(context)
-        if (loc == null) {
-            Toast.makeText(context, "未获取到定位，已复位校园全景", Toast.LENGTH_SHORT).show()
+        stopLocate()
+        roomJob?.cancel()
+        locating = true
+        locateJob = scope.launch {
+            val loc = locateCampus(context)
+            locating = false
+            if (loc == null) {
+                focusCoord = null
+                heading = null
+                Toast.makeText(context, "暂时无法定位，请检查定位服务后重试", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val lat = loc.latitude
+            val lng = loc.longitude
+            val detected = when {
+                lng in 112.398..112.435 && lat in 34.590..34.620 -> MapCampusId.KAIYUAN
+                lng in 112.355..112.380 && lat in 34.652..34.675 -> MapCampusId.XIYUAN
+                else -> null
+            }
+            closeTools()
             selectedPoi = null
-            expandedPoiCategory = null
-            resetSeq += 1
-            return
-        }
-        val lat = loc.latitude
-        val lng = loc.longitude
-        val detected = when {
-            lng in 112.398..112.435 && lat in 34.590..34.620 -> MapCampusId.KAIYUAN
-            lng in 112.355..112.380 && lat in 34.652..34.675 -> MapCampusId.XIYUAN
-            else -> null
-        }
-        if (detected != null) {
-            if (detected != campusId) campusId = detected
-            selectedPoi = null
-            expandedPoiCategory = null
-            focusCoord = lat to lng
-            focusCoordSeq += 1
-        } else {
-            Toast.makeText(context, "当前不在河科大校区内，已复位全景", Toast.LENGTH_SHORT).show()
-            selectedPoi = null
-            expandedPoiCategory = null
-            resetSeq += 1
+            if (detected != null) {
+                changeCampus(detected)
+                focusCoord = lat to lng
+                heading = loc.bearing.takeIf { loc.hasBearing() && it.isFinite() }
+                focusCoordSeq++
+            } else {
+                focusCoord = null
+                heading = null
+                Toast.makeText(context, "当前不在校区内，已回到校园全景", Toast.LENGTH_SHORT).show()
+                resetSeq++
+            }
         }
     }
 
@@ -282,8 +342,9 @@ fun HomeScreen(
         if (granted.values.any { it }) {
             applyUserLocation()
         } else {
-            Toast.makeText(context, "未授予定位权限，已复位校园全景", Toast.LENGTH_SHORT).show()
-            resetSeq += 1
+            focusCoord = null
+            heading = null
+            Toast.makeText(context, "未授予定位权限，仍可手动查找楼栋", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -311,13 +372,6 @@ fun HomeScreen(
         }
     }
 
-    BackHandler(enabled = backHandlerEnabled && (sheetOpen || selectedPoi != null || expandedPoiCategory != null)) {
-        when {
-            sheetOpen -> sheetOpen = false
-            selectedPoi != null -> selectedPoi = null
-            expandedPoiCategory != null -> expandedPoiCategory = null
-        }
-    }
 
     val searchMatches = remember(loadedMap, searchQuery) {
         val q = searchQuery.trim()
@@ -333,84 +387,65 @@ fun HomeScreen(
         loadedMap?.pois.orEmpty().filter { it.category == "bath" || it.name.contains("浴") || it.name.contains("澡堂") }
     }
 
-    val mapBackdrop = if (hardwareAccelerated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        rememberLayerBackdrop()
-    } else {
-        null
-    }
-
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val totalHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-        val openTopPx = 0f
-        val closedTopPx = totalHeightPx
-        val openThresholdPx = with(density) { 80.dp.toPx() }
-        val closeThresholdPx = with(density) { 110.dp.toPx() }
-        val sheetOffset = remember { Animatable(if (sheetOpen) openTopPx else closedTopPx) }
-
+        val sheet = remember(totalHeightPx, scope) { HomeSheetMotion(totalHeightPx, scope, sheetOpen) }
+        val showSheet by remember(sheet) { derivedStateOf { sheet.offset < totalHeightPx } }
         fun settleSheet(open: Boolean, initialVelocity: Float = 0f) {
+            if (open != sheetOpen) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (open) closeTools()
+            }
             sheetOpen = open
-            scope.launch {
-                sheetOffset.animateTo(
-                    targetValue = if (open) openTopPx else closedTopPx,
-                    animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
-                    initialVelocity = initialVelocity,
-                )
+            sheet.settle(open, initialVelocity)
+        }
+        fun finishDrag(velocity: Float) {
+            settleSheet(shouldOpenDrawer(sheetOpen, sheet.offset, totalHeightPx, velocity, density.density), velocity)
+        }
+        BackHandler(enabled = backHandlerEnabled && (sheetOpen || selectedPoi != null || poiDockExpanded)) {
+            when {
+                sheetOpen -> settleSheet(false)
+                selectedPoi != null -> showPlace(null)
+                expandedPoiCategory != null -> expandedPoiCategory = null
+                else -> closeTools()
             }
         }
-
-        val drawerPullDownConnection = remember(closedTopPx, closeThresholdPx) {
+        val drawerPullDownConnection = remember(sheet, density) {
             object : NestedScrollConnection {
-                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                    // When the sheet is already pulled down partially and the user drags back up,
-                    // slide the sheet back toward 0 before scrolling the list.
-                    if (source == NestedScrollSource.UserInput && available.y < 0f && sheetOffset.value > 0f) {
-                        val next = (sheetOffset.value + available.y).coerceAtLeast(0f)
-                        val consumedY = next - sheetOffset.value
-                        scope.launch { sheetOffset.snapTo(next) }
-                        return Offset(0f, consumedY)
-                    }
-                    return Offset.Zero
-                }
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+                    if (source == NestedScrollSource.UserInput && available.y < 0f && sheet.offset > 0f) {
+                        Offset(0f, sheet.drag(available.y))
+                    } else Offset.Zero
 
-                override fun onPostScroll(
-                    consumed: Offset,
-                    available: Offset,
-                    source: NestedScrollSource,
-                ): Offset {
-                    // When the LazyColumn is at the top and cannot scroll further down,
-                    // pulling down slides the entire card sheet smoothly back to the 3D map.
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
                     if (source == NestedScrollSource.UserInput && available.y > 0f) {
-                        val next = (sheetOffset.value + available.y).coerceIn(0f, closedTopPx)
-                        val consumedY = next - sheetOffset.value
-                        if (consumedY > 0f) {
-                            scope.launch { sheetOffset.snapTo(next) }
-                            return Offset(0f, consumedY)
-                        }
-                    }
-                    return Offset.Zero
-                }
+                        Offset(0f, sheet.drag(available.y))
+                    } else Offset.Zero
 
                 override suspend fun onPreFling(available: Velocity): Velocity {
-                    if (sheetOffset.value > 0f) {
-                        val shouldClose = sheetOffset.value > closeThresholdPx || available.y > 420f
-                        settleSheet(open = !shouldClose, initialVelocity = available.y)
-                        return available
-                    }
-                    return Velocity.Zero
+                    if (sheet.offset <= 0f) return Velocity.Zero
+                    finishDrag(available.y)
+                    return Velocity(0f, available.y)
                 }
             }
         }
-
-        LaunchedEffect(sheetOpen, totalHeightPx) {
-            sheetOffset.animateTo(
-                targetValue = if (sheetOpen) openTopPx else closedTopPx,
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
-            )
-        }
-
-        // 1. Full-screen 3D Campus Map: keep WebGL WebView outside layerBackdrop so Android never
-        // stalls the GPU with per-frame WebGL framebuffer readback; pause WebView when covered/inactive.
-        Box(modifier = Modifier.fillMaxSize()) {
+        val statusHeight = WindowInsets.statusBars.getTop(density) / density.density
+        var panelHeight by remember { mutableIntStateOf(0) }
+        var dockHeight by remember { mutableIntStateOf(0) }
+        var searchHeight by remember { mutableIntStateOf(0) }
+        val panelLimit = (maxHeight - bottomPadding) * 0.52f
+        val regularDock = if (selectedPoi == null) 50 else panelHeight
+        val viewport = MapViewport(
+            top = (statusHeight + 68).roundToInt(),
+            bottom = (bottomPadding.value + 8).roundToInt() + regularDock,
+            right = 68,
+            labelTop = if (searchExpanded) searchHeight + 12 else 0,
+            labelBottom = if (poiDockExpanded) dockHeight + bottomPadding.value.roundToInt() + 18 else 0,
+            heading = heading,
+            focusSeq = focusSeq,
+        )
+        val railSpace = (maxHeight - viewport.top.dp - viewport.bottom.dp - 16.dp).coerceAtLeast(44.dp)
+        CompositionLocalProvider(LocalMapViewport provides viewport) {
             Campus3DMapView(
                 repository = campusMapRepository,
                 campusId = campusId,
@@ -423,14 +458,8 @@ fun HomeScreen(
                 paused = mapPaused || sheetOpen,
                 modifier = Modifier.fillMaxSize(),
                 onLoaded = { loadedMap = it },
-                onSelectPoi = { poi ->
-                    selectedPoi = poi
-                    expandedPoiCategory = null
-                },
-                onTapEmpty = {
-                    selectedPoi = null
-                    expandedPoiCategory = null
-                },
+                onSelectPoi = ::showPlace,
+                onTapEmpty = { showPlace(null) },
             )
         }
 
@@ -447,8 +476,9 @@ fun HomeScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onSizeChanged { searchHeight = (it.height / density.density).roundToInt() }
                             .statusBarsPadding()
-                            .padding(horizontal = IrisDimens.SidePadding, vertical = 14.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val isSearching = searchExpanded || searchQuery.isNotEmpty()
@@ -478,7 +508,7 @@ fun HomeScreen(
                                 ) {
                                     LiquidPill(
                                         onClick = {
-                                            selectedPoi = null
+                                            showPlace(null)
                                             resetSeq += 1
                                         },
                                     ) {
@@ -520,7 +550,13 @@ fun HomeScreen(
                                     expanded = searchExpanded,
                                     onExpandedChange = { next ->
                                         searchExpanded = next
-                                        if (!next) searchQuery = ""
+                                        if (!next) searchQuery = "" else {
+                                            stopLocate()
+                                            roomJob?.cancel()
+                                            selectedPoi = null
+                                            poiDockExpanded = false
+                                            expandedPoiCategory = null
+                                        }
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -529,15 +565,12 @@ fun HomeScreen(
 
                         if (searchMatches.isNotEmpty()) {
                             IrisCard(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(vertical = 6.dp)) {
+                                Column(Modifier.heightIn(max = railSpace).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
                                     searchMatches.forEach { poi ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable {
-                                                    selectedPoi = poi
-                                                    searchQuery = ""
-                                                }
+                                                .irisPress({ showPlace(poi) })
                                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -568,25 +601,25 @@ fun HomeScreen(
                                     }
                                 }
                             }
-                        } else {
+                        } else if (isSearching) {
+                            if (searchQuery.isNotBlank() && loadedMap != null) {
+                                IrisCard { Text("当前校区没有匹配的地点", Modifier.padding(14.dp), color = iris.body) }
+                            }
+                        } else if (!poiDockExpanded) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.Top,
                             ) {
                                 Column(
-                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp).heightIn(max = railSpace)
+                                        .verticalScroll(rememberScrollState()),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    nextSlot?.let { slot ->
+                                    nextSlot?.takeIf { selectedPoi == null }?.let { slot ->
                                         val ongoing = slot.startAtMs <= now
                                         LiquidPill(
-                                            onClick = {
-                                                val matched = loadedMap?.pois?.let { pois ->
-                                                    CampusMapCatalog.matchBuilding(slot.room, pois)
-                                                }
-                                                if (matched != null) selectedPoi = matched else sheetOpen = true
-                                            },
+                                            onClick = { showRoom(slot.room, onOpenSchedule) },
                                         ) {
                                             Row(
                                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
@@ -631,8 +664,8 @@ fun HomeScreen(
                                         }
                                     }
 
-                                    nextExam?.let { exam ->
-                                        LiquidPill(onClick = onOpenExams) {
+                                    nextExam?.takeIf { selectedPoi == null }?.let { exam ->
+                                        LiquidPill(onClick = { showRoom(exam.exam.room, onOpenExams) }) {
                                             Row(
                                                 modifier = Modifier.padding(start = 8.dp, top = 6.dp, end = 8.dp, bottom = 6.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -659,7 +692,7 @@ fun HomeScreen(
                                                     fontWeight = FontWeight.SemiBold,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.widthIn(max = 128.dp),
+                                                    modifier = Modifier.weight(1f, fill = false),
                                                 )
                                                 Box(
                                                     modifier = Modifier
@@ -668,7 +701,7 @@ fun HomeScreen(
                                                         .padding(horizontal = 7.dp, vertical = 2.dp),
                                                 ) {
                                                     Text(
-                                                        text = exam.countdown(now).replace(" ", "").take(6),
+                                                        text = compactExamCountdown(exam.countdown(now)),
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = Color.White,
                                                         fontWeight = FontWeight.Bold,
@@ -679,21 +712,21 @@ fun HomeScreen(
                                     }
                                 }
 
-                                // Right vertical 42dp action stack matching v0.3.5 (通知 / 刷新 / 校区 / 视角 / 定位)
                                 Column(
+                                    modifier = Modifier.heightIn(max = railSpace).verticalScroll(rememberScrollState()),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     LiquidCircleButton(
                                         onClick = onOpenNotices,
-                                        size = 42.dp,
+                                        size = 44.dp,
                                         contentDescription = "校园通知",
                                     ) {
                                         Icon(Icons.Outlined.Notifications, null, tint = iris.ink, modifier = Modifier.align(Alignment.Center).size(19.dp))
                                     }
                                     LiquidCircleButton(
-                                        onClick = { if (canRefresh) onRefresh() else onLogin() },
-                                        size = 42.dp,
+                                        onClick = { if (canRefresh) onRefresh() else if (!signedIn) onLogin() },
+                                        size = 44.dp,
                                         contentDescription = "刷新校园数据",
                                         modifier = if (refreshing) Modifier.alpha(0.55f) else Modifier,
                                     ) {
@@ -701,11 +734,10 @@ fun HomeScreen(
                                     }
                                     LiquidCircleButton(
                                         onClick = {
-                                            campusId = if (campusId == MapCampusId.KAIYUAN) MapCampusId.XIYUAN else MapCampusId.KAIYUAN
-                                            selectedPoi = null
-                                            expandedPoiCategory = null
+                                            showPlace(null)
+                                            changeCampus(if (campusId == MapCampusId.KAIYUAN) MapCampusId.XIYUAN else MapCampusId.KAIYUAN)
                                         },
-                                        size = 42.dp,
+                                        size = 44.dp,
                                         contentDescription = "切换校区",
                                     ) {
                                         Text(
@@ -722,7 +754,7 @@ fun HomeScreen(
                                             val entries = MapCameraMode.entries
                                             cameraMode = entries[(cameraMode.ordinal + 1) % entries.size]
                                         },
-                                        size = 42.dp,
+                                        size = 44.dp,
                                         contentDescription = "切换 2.5D / 3D / 2D 视角",
                                     ) {
                                         Text(
@@ -736,18 +768,19 @@ fun HomeScreen(
                                     }
                                     LiquidCircleButton(
                                         onClick = { triggerLocateUser() },
-                                        size = 42.dp,
+                                        size = 44.dp,
                                         contentDescription = "定位我在校园中的位置",
                                     ) {
-                                        Icon(Icons.Outlined.LocationOn, null, tint = iris.ink, modifier = Modifier.align(Alignment.Center).size(19.dp))
+                                        if (locating) CircularProgressIndicator(
+                                            modifier = Modifier.align(Alignment.Center).size(19.dp), strokeWidth = 2.dp, color = iris.iris,
+                                        ) else Icon(Icons.Outlined.LocationOn, null, tint = iris.ink, modifier = Modifier.align(Alignment.Center).size(19.dp))
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Bottom Map Dock (legacy home-map-dock): selected building card OR POI capsules + compact swipe-up pill
-                    Column(
+                    if (!searchExpanded) Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
@@ -755,87 +788,16 @@ fun HomeScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        val poi = selectedPoi
-                        if (poi != null) {
-                            IrisCard(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(iris.irisTint)
-                                                    .padding(horizontal = 9.dp, vertical = 3.dp),
-                                            ) {
-                                                Text(
-                                                    text = "${poi.campusId.shortLabel}校区 · ${CampusMapCatalog.categoryLabels[poi.category] ?: "校园地点"}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = iris.iris,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                            }
-                                            Text(
-                                                text = poi.name,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = iris.ink,
-                                            )
-                                        }
-                                        LiquidCircleButton(onClick = { selectedPoi = null }, contentDescription = "关闭") {
-                                            Icon(Icons.Outlined.Close, null, Modifier.align(Alignment.Center).size(18.dp), tint = iris.ink)
-                                        }
-                                    }
-                                    val buildingTip = poi.desc.ifBlank { CampusMapCatalog.getBuildingGuideTip(poi.name) }
-                                    if (buildingTip.isNotBlank()) {
-                                        Text(
-                                            text = buildingTip,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = iris.body,
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        if (poi.category in setOf("teaching", "lab", "library")) {
-                                            LiquidButton(
-                                                text = "查空教室",
-                                                onClick = { onOpenClassroomsForBuilding("${poi.campusId.shortLabel}校区", poi.name) },
-                                                modifier = Modifier.weight(1f),
-                                                height = 40.dp,
-                                                contentPadding = PaddingValues(horizontal = 10.dp),
-                                            )
-                                        } else {
-                                            LiquidButton(
-                                                text = "打开课表",
-                                                onClick = onOpenSchedule,
-                                                modifier = Modifier.weight(1f),
-                                                primary = false,
-                                                height = 40.dp,
-                                                contentPadding = PaddingValues(horizontal = 10.dp),
-                                            )
-                                        }
-                                        LiquidButton(
-                                            text = "高德导航",
-                                            onClick = { openWalkingNavigation(context, poi, preferBaidu = false) },
-                                            modifier = Modifier.weight(1f),
-                                            primary = false,
-                                            height = 40.dp,
-                                            contentPadding = PaddingValues(horizontal = 10.dp),
-                                        )
-                                        LiquidButton(
-                                            text = "百度",
-                                            onClick = { openWalkingNavigation(context, poi, preferBaidu = true) },
-                                            primary = false,
-                                            height = 40.dp,
-                                            contentPadding = PaddingValues(horizontal = 14.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            // Unclipped staggered spring pop-up POI dock (zero rectangular shadow clipping!)
+                        PoiDetailPanel(
+                            selected = selectedPoi,
+                            onClose = { showPlace(null) },
+                            onClassrooms = onOpenClassroomsForBuilding,
+                            onSchedule = onOpenSchedule,
+                            location = focusCoord,
+                            maxHeight = panelLimit,
+                            onHeight = { panelHeight = it },
+                        )
+                        if (selectedPoi == null) {
                             val activeCategory = expandedPoiCategory
                             val dockExpandProgress by animateFloatAsState(
                                 targetValue = if (poiDockExpanded) 1f else 0f,
@@ -851,51 +813,34 @@ fun HomeScreen(
                             Box(modifier = Modifier.fillMaxWidth()) {
                                 // 简洁克制的磨砂上滑胶囊（仅胶囊自身响应上滑手势，避免拖动地图误触）
                                 Surface(
-                                    onClick = { sheetOpen = true },
+                                    onClick = { settleSheet(true) },
                                     shape = CircleShape,
                                     color = if (dark) Color(0xCC1E1E24) else Color(0xE8FFFFFF),
                                     contentColor = iris.ink,
-                                    shadowElevation = 6.dp,
+                                    shadowElevation = 2.dp,
                                     border = androidx.compose.foundation.BorderStroke(
-                                        0.6.dp,
+                                        0.5.dp,
                                         if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.06f),
                                     ),
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
-                                        .pointerInput(closedTopPx, openThresholdPx) {
-                                            val velocityTracker = VelocityTracker()
-                                            var totalDrag = 0f
+                                        .semantics { contentDescription = "上滑查看卡片" }
+                                        .pointerInput(sheet) {
+                                            val velocity = VelocityTracker()
                                             detectVerticalDragGestures(
-                                                onDragStart = {
-                                                    velocityTracker.resetTracking()
-                                                    totalDrag = 0f
+                                                onDragStart = { velocity.resetTracking() },
+                                                onVerticalDrag = { change, delta ->
+                                                    velocity.addPosition(change.uptimeMillis, change.position)
+                                                    change.consume()
+                                                    sheet.drag(delta)
                                                 },
-                                                onVerticalDrag = { change, dragAmount ->
-                                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                                    totalDrag += dragAmount
-                                                    if (totalDrag < 0f) {
-                                                        change.consume()
-                                                        scope.launch {
-                                                            sheetOffset.snapTo((closedTopPx + totalDrag).coerceIn(openTopPx, closedTopPx))
-                                                        }
-                                                    }
-                                                },
-                                                onDragEnd = {
-                                                    val vy = velocityTracker.calculateVelocity().y
-                                                    if (totalDrag < -openThresholdPx || vy < -420f) {
-                                                        settleSheet(open = true, initialVelocity = vy)
-                                                    } else {
-                                                        settleSheet(open = false, initialVelocity = vy)
-                                                    }
-                                                },
-                                                onDragCancel = {
-                                                    settleSheet(open = sheetOpen)
-                                                },
+                                                onDragEnd = { finishDrag(velocity.calculateVelocity().y) },
+                                                onDragCancel = { settleSheet(sheetOpen) },
                                             )
                                         },
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                                        modifier = Modifier.height(44.dp).padding(horizontal = 18.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
@@ -911,208 +856,201 @@ fun HomeScreen(
                                 }
 
                                 Column(
-                                    modifier = Modifier.align(Alignment.BottomEnd),
+                                    modifier = Modifier.align(Alignment.BottomEnd)
+                                        .onSizeChanged { dockHeight = (it.height / density.density).roundToInt() },
                                     horizontalAlignment = Alignment.End,
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                if (poiDockExpanded || dockExpandProgress > 0.01f) {
-                                    AnimatedContent(
-                                        targetState = activeCategory,
-                                        transitionSpec = {
-                                            (fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
-                                                scaleIn(
-                                                    initialScale = 0.92f,
-                                                    transformOrigin = TransformOrigin(1f, 1f),
-                                                    animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
-                                                )) togetherWith
-                                                (fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
-                                                    scaleOut(
-                                                        targetScale = 0.92f,
+                                    if (poiDockExpanded || dockExpandProgress > 0.01f) {
+                                        AnimatedContent(
+                                            targetState = activeCategory,
+                                            transitionSpec = {
+                                                (fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
+                                                    scaleIn(
+                                                        initialScale = 0.92f,
                                                         transformOrigin = TransformOrigin(1f, 1f),
-                                                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
-                                                    )) using SizeTransform(clip = false)
-                                        },
-                                        contentAlignment = Alignment.BottomEnd,
-                                        label = "poiCategorySwitch",
-                                    ) { cat ->
-                                        when (cat) {
-                                            PoiDockCategory.EXPRESS -> {
-                                                Box(
-                                                    modifier = Modifier.graphicsLayer {
-                                                        clip = false
-                                                        val p = dockExpandProgress.coerceIn(0f, 1f)
-                                                        alpha = p
-                                                        translationY = (1f - p) * 18.dp.toPx()
-                                                        val s = 0.90f + 0.10f * p
-                                                        scaleX = s
-                                                        scaleY = s
-                                                        transformOrigin = TransformOrigin(1f, 1f)
-                                                    },
-                                                ) {
-                                                    HomeExpandedPoiCapsule(
-                                                        items = expressPois,
-                                                        onBack = { expandedPoiCategory = null },
-                                                        onSelect = { item ->
-                                                            selectedPoi = item
-                                                            expandedPoiCategory = null
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                            PoiDockCategory.BATH -> {
-                                                Box(
-                                                    modifier = Modifier.graphicsLayer {
-                                                        clip = false
-                                                        val p = dockExpandProgress.coerceIn(0f, 1f)
-                                                        alpha = p
-                                                        translationY = (1f - p) * 18.dp.toPx()
-                                                        val s = 0.90f + 0.10f * p
-                                                        scaleX = s
-                                                        scaleY = s
-                                                        transformOrigin = TransformOrigin(1f, 1f)
-                                                    },
-                                                ) {
-                                                    HomeExpandedPoiCapsule(
-                                                        items = bathPois,
-                                                        onBack = { expandedPoiCategory = null },
-                                                        onSelect = { item ->
-                                                            selectedPoi = item
-                                                            expandedPoiCategory = null
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                            PoiDockCategory.CHARGER -> {
-                                                Box(
-                                                    modifier = Modifier.graphicsLayer {
-                                                        clip = false
-                                                        val p = dockExpandProgress.coerceIn(0f, 1f)
-                                                        alpha = p
-                                                        translationY = (1f - p) * 18.dp.toPx()
-                                                        val s = 0.90f + 0.10f * p
-                                                        scaleX = s
-                                                        scaleY = s
-                                                        transformOrigin = TransformOrigin(1f, 1f)
-                                                    },
-                                                ) {
-                                                    HomeExpandedPoiCapsule(
-                                                        items = chargerAreaPois,
-                                                        onBack = { expandedPoiCategory = null },
-                                                        onSelect = { item ->
-                                                            selectedPoi = item
-                                                            expandedPoiCategory = null
-                                                        },
-                                                        moreLabel = "全部 ›",
-                                                        onMore = {
-                                                            expandedPoiCategory = null
-                                                            onOpenChargers()
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                            null -> {
-                                                // Bottom-to-top staggered spring pop-up (index 0 = bottommost nearest toggle)
-                                                @Composable
-                                                fun StaggeredPoiItem(
-                                                    staggerFromBottom: Int,
-                                                    content: @Composable () -> Unit,
-                                                ) {
-                                                    val delayFrac = staggerFromBottom * 0.08f
-                                                    val p = ((dockExpandProgress - delayFrac) / (1f - delayFrac).coerceAtLeast(0.2f))
-                                                        .coerceIn(0f, 1f)
+                                                        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
+                                                    )) togetherWith
+                                                    (fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+                                                        scaleOut(
+                                                            targetScale = 0.92f,
+                                                            transformOrigin = TransformOrigin(1f, 1f),
+                                                            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
+                                                        )) using SizeTransform(clip = false)
+                                            },
+                                            contentAlignment = Alignment.BottomEnd,
+                                            label = "poiCategorySwitch",
+                                        ) { cat ->
+                                            when (cat) {
+                                                PoiDockCategory.EXPRESS -> {
                                                     Box(
                                                         modifier = Modifier.graphicsLayer {
                                                             clip = false
+                                                            val p = dockExpandProgress.coerceIn(0f, 1f)
                                                             alpha = p
-                                                            translationY = (1f - p) * (16.dp.toPx() + staggerFromBottom * 6.dp.toPx())
-                                                            val s = 0.84f + 0.16f * p
+                                                            translationY = (1f - p) * 18.dp.toPx()
+                                                            val s = 0.90f + 0.10f * p
                                                             scaleX = s
                                                             scaleY = s
-                                                            transformOrigin = TransformOrigin(1f, 0.85f)
+                                                            transformOrigin = TransformOrigin(1f, 1f)
                                                         },
                                                     ) {
-                                                        content()
+                                                        HomeExpandedPoiCapsule(
+                                                            items = expressPois,
+                                                            onBack = { expandedPoiCategory = null },
+                                                            onSelect = ::showPlace,
+                                                        )
                                                     }
                                                 }
-
-                                                Column(
-                                                    horizontalAlignment = Alignment.End,
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    StaggeredPoiItem(staggerFromBottom = 4) {
-                                                        HomePoiCapsule(
-                                                            label = "取件",
-                                                            icon = Icons.Outlined.QrCode2,
-                                                            accent = iris.hueApricot,
-                                                            onClick = { fastCodeOpen = true },
+                                                PoiDockCategory.BATH -> {
+                                                    Box(
+                                                        modifier = Modifier.graphicsLayer {
+                                                            clip = false
+                                                            val p = dockExpandProgress.coerceIn(0f, 1f)
+                                                            alpha = p
+                                                            translationY = (1f - p) * 18.dp.toPx()
+                                                            val s = 0.90f + 0.10f * p
+                                                            scaleX = s
+                                                            scaleY = s
+                                                            transformOrigin = TransformOrigin(1f, 1f)
+                                                        },
+                                                    ) {
+                                                        HomeExpandedPoiCapsule(
+                                                            items = bathPois,
+                                                            onBack = { expandedPoiCategory = null },
+                                                            onSelect = ::showPlace,
                                                         )
                                                     }
-                                                    if (expressPois.isNotEmpty()) {
-                                                        StaggeredPoiItem(staggerFromBottom = 3) {
-                                                            HomePoiCapsule(
-                                                                label = "快递",
-                                                                icon = Icons.Outlined.LocationOn,
-                                                                accent = iris.hueApricot,
-                                                                onClick = { expandedPoiCategory = PoiDockCategory.EXPRESS },
-                                                            )
-                                                        }
-                                                    }
-                                                    if (bathPois.isNotEmpty()) {
-                                                        StaggeredPoiItem(staggerFromBottom = 2) {
-                                                            HomePoiCapsule(
-                                                                label = "澡堂",
-                                                                icon = Icons.Outlined.WbSunny,
-                                                                accent = iris.hueBlue,
-                                                                onClick = { expandedPoiCategory = PoiDockCategory.BATH },
-                                                            )
-                                                        }
-                                                    }
-                                                    StaggeredPoiItem(staggerFromBottom = 1) {
-                                                        HomePoiCapsule(
-                                                            label = "空教室",
-                                                            icon = Icons.Outlined.GridView,
-                                                            accent = iris.hueBlue,
-                                                            onClick = onOpenClassrooms,
-                                                        )
-                                                    }
-                                                    StaggeredPoiItem(staggerFromBottom = 0) {
-                                                        HomePoiCapsule(
-                                                            label = "充电桩",
-                                                            icon = Icons.Outlined.Bolt,
-                                                            accent = iris.hueTeal,
-                                                            onClick = {
-                                                                if (chargerAreaPois.isNotEmpty()) {
-                                                                    expandedPoiCategory = PoiDockCategory.CHARGER
-                                                                } else {
-                                                                    onOpenChargers()
-                                                                }
+                                                }
+                                                PoiDockCategory.CHARGER -> {
+                                                    Box(
+                                                        modifier = Modifier.graphicsLayer {
+                                                            clip = false
+                                                            val p = dockExpandProgress.coerceIn(0f, 1f)
+                                                            alpha = p
+                                                            translationY = (1f - p) * 18.dp.toPx()
+                                                            val s = 0.90f + 0.10f * p
+                                                            scaleX = s
+                                                            scaleY = s
+                                                            transformOrigin = TransformOrigin(1f, 1f)
+                                                        },
+                                                    ) {
+                                                        HomeExpandedPoiCapsule(
+                                                            items = chargerAreaPois,
+                                                            onBack = { expandedPoiCategory = null },
+                                                            onSelect = ::showPlace,
+                                                            moreLabel = "全部 ›",
+                                                            onMore = {
+                                                                expandedPoiCategory = null
+                                                                onOpenChargers()
                                                             },
                                                         )
+                                                    }
+                                                }
+                                                null -> {
+                                                    // Bottom-to-top staggered spring pop-up (index 0 = bottommost nearest toggle)
+                                                    @Composable
+                                                    fun StaggeredPoiItem(
+                                                        staggerFromBottom: Int,
+                                                        content: @Composable () -> Unit,
+                                                    ) {
+                                                        val delayFrac = staggerFromBottom * 0.08f
+                                                        val p = ((dockExpandProgress - delayFrac) / (1f - delayFrac).coerceAtLeast(0.2f))
+                                                            .coerceIn(0f, 1f)
+                                                        Box(
+                                                            modifier = Modifier.graphicsLayer {
+                                                                clip = false
+                                                                alpha = p
+                                                                translationY = (1f - p) * (16.dp.toPx() + staggerFromBottom * 6.dp.toPx())
+                                                                val s = 0.84f + 0.16f * p
+                                                                scaleX = s
+                                                                scaleY = s
+                                                                transformOrigin = TransformOrigin(1f, 0.85f)
+                                                            },
+                                                        ) {
+                                                            content()
+                                                        }
+                                                    }
+
+                                                    Column(
+                                                        modifier = Modifier.heightIn(max = railSpace).verticalScroll(rememberScrollState()),
+                                                        horizontalAlignment = Alignment.End,
+                                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        StaggeredPoiItem(staggerFromBottom = 4) {
+                                                            HomePoiCapsule(
+                                                                label = "取件",
+                                                                icon = Icons.Outlined.QrCode2,
+                                                                accent = iris.hueApricot,
+                                                                onClick = { fastCodeOpen = true },
+                                                            )
+                                                        }
+                                                        if (expressPois.isNotEmpty()) {
+                                                            StaggeredPoiItem(staggerFromBottom = 3) {
+                                                                HomePoiCapsule(
+                                                                    label = "快递",
+                                                                    icon = Icons.Outlined.LocationOn,
+                                                                    accent = iris.hueApricot,
+                                                                    onClick = { expandedPoiCategory = PoiDockCategory.EXPRESS },
+                                                                )
+                                                            }
+                                                        }
+                                                        if (bathPois.isNotEmpty()) {
+                                                            StaggeredPoiItem(staggerFromBottom = 2) {
+                                                                HomePoiCapsule(
+                                                                    label = "澡堂",
+                                                                    icon = Icons.Outlined.WbSunny,
+                                                                    accent = iris.hueBlue,
+                                                                    onClick = { expandedPoiCategory = PoiDockCategory.BATH },
+                                                                )
+                                                            }
+                                                        }
+                                                        StaggeredPoiItem(staggerFromBottom = 1) {
+                                                            HomePoiCapsule(
+                                                                label = "空教室",
+                                                                icon = Icons.Outlined.GridView,
+                                                                accent = iris.hueBlue,
+                                                                onClick = onOpenClassrooms,
+                                                            )
+                                                        }
+                                                        StaggeredPoiItem(staggerFromBottom = 0) {
+                                                            HomePoiCapsule(
+                                                                label = "充电桩",
+                                                                icon = Icons.Outlined.Bolt,
+                                                                accent = iris.hueTeal,
+                                                                onClick = {
+                                                                    if (chargerAreaPois.isNotEmpty()) {
+                                                                        expandedPoiCategory = PoiDockCategory.CHARGER
+                                                                    } else {
+                                                                        onOpenChargers()
+                                                                    }
+                                                                },
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
+                                    LiquidCircleButton(
+                                        onClick = {
+                                            if (poiDockExpanded) expandedPoiCategory = null
+                                            poiDockExpanded = !poiDockExpanded
+                                        },
+                                        size = 44.dp,
+                                        contentDescription = if (poiDockExpanded) "收起地图快捷入口" else "展开地图快捷入口",
+                                    ) {
+                                        Icon(
+                                            imageVector = if (poiDockExpanded) Icons.Outlined.Close else Icons.Rounded.KeyboardArrowUp,
+                                            contentDescription = null,
+                                            tint = iris.ink,
+                                            modifier = Modifier
+                                                .align(Alignment.Center)
+                                                .size(20.dp)
+                                                .graphicsLayer { rotationZ = if (poiDockExpanded) 0f else toggleRotation },
+                                        )
+                                    }
                                 }
-                                LiquidCircleButton(
-                                    onClick = {
-                                        if (poiDockExpanded) expandedPoiCategory = null
-                                        poiDockExpanded = !poiDockExpanded
-                                    },
-                                    size = 42.dp,
-                                    contentDescription = if (poiDockExpanded) "收起地图快捷入口" else "展开地图快捷入口",
-                                ) {
-                                    Icon(
-                                        imageVector = if (poiDockExpanded) Icons.Outlined.Close else Icons.Rounded.KeyboardArrowUp,
-                                        contentDescription = null,
-                                        tint = iris.ink,
-                                        modifier = Modifier
-                                            .align(Alignment.Center)
-                                            .size(20.dp)
-                                            .graphicsLayer { rotationZ = if (poiDockExpanded) 0f else toggleRotation },
-                                    )
-                                }
-                            }
                             }
                         }
                     }
@@ -1120,15 +1058,14 @@ fun HomeScreen(
             }
         }
 
-        // 3. Full-Screen Legacy Iris Keepsake Card Sheet (slides smoothly over the 3D map)
-        if (sheetOpen || sheetOffset.value < totalHeightPx) {
+        if (sheetOpen || showSheet) {
             val sheetShape = RoundedCornerShape(topStart = IrisDimens.RadiusSheet, topEnd = IrisDimens.RadiusSheet)
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
-                    .offset { IntOffset(0, sheetOffset.value.roundToInt()) }
+                    .offset { IntOffset(0, sheet.offset.roundToInt()) }
                     .shadow(
-                        elevation = 20.dp,
+                        elevation = 5.dp,
                         shape = sheetShape,
                         clip = false,
                         ambientColor = if (dark) Color.Black.copy(alpha = 0.55f) else Color(0xFF5A3E8C).copy(alpha = 0.16f),
@@ -1147,23 +1084,18 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .pointerInput(closedTopPx, closeThresholdPx) {
+                        .semantics { contentDescription = "收起卡片" }
+                        .pointerInput(sheet) {
                                 val velocityTracker = VelocityTracker()
                                 detectVerticalDragGestures(
                                     onDragStart = { velocityTracker.resetTracking() },
                                     onVerticalDrag = { change, dragAmount ->
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
                                         change.consume()
-                                        val next = (sheetOffset.value + dragAmount).coerceIn(0f, closedTopPx)
-                                        scope.launch { sheetOffset.snapTo(next) }
+                                    sheet.drag(dragAmount)
                                     },
                                     onDragEnd = {
-                                        val vy = velocityTracker.calculateVelocity().y
-                                        if (sheetOffset.value > closeThresholdPx || vy > 420f) {
-                                            settleSheet(open = false, initialVelocity = vy)
-                                        } else {
-                                            settleSheet(open = true, initialVelocity = vy)
-                                        }
+                                    finishDrag(velocityTracker.calculateVelocity().y)
                                     },
                                     onDragCancel = {
                                         settleSheet(open = sheetOpen)
@@ -1171,7 +1103,7 @@ fun HomeScreen(
                                 )
                             }
                             .clickable { settleSheet(open = false) }
-                            .padding(top = 10.dp, bottom = 6.dp),
+                        .padding(top = 12.dp, bottom = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -1200,7 +1132,7 @@ fun HomeScreen(
                             powerTab = powerTab,
                             onPowerTabChange = { powerTab = it },
                             bottomPadding = bottomPadding,
-                            onCloseSheet = { sheetOpen = false },
+                            onCloseSheet = { settleSheet(false) },
                             onRefresh = onRefresh,
                             onLogin = onLogin,
                             onOpenSchedule = onOpenSchedule,
@@ -1284,20 +1216,9 @@ private fun HomeExpandedPoiCapsule(
     }
 }
 
-@Suppress("MissingPermission")
-private fun readBestLastKnownLocation(context: Context): Location? {
-    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-    val providers = runCatching { lm.getProviders(true) }.getOrDefault(emptyList())
-    var best: Location? = null
-    for (p in providers) {
-        val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
-        if (best == null || loc.accuracy < best.accuracy) best = loc
-    }
-    return best
-}
-
+private val spacesPattern = Regex("""\s+""")
 private val htmlTagPattern = Regex("<[^>]+>")
-internal fun stripHtmlTags(raw: String): String = raw.replace(htmlTagPattern, " ").replace(Regex("\\s+"), " ").trim()
+internal fun stripHtmlTags(raw: String): String = raw.replace(htmlTagPattern, " ").replace(spacesPattern, " ").trim()
 
 @Composable
 private fun HomePoiCapsule(

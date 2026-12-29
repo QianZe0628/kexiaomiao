@@ -5,6 +5,7 @@ import cn.edu.haust.scraper.campusmap.CampusBuildingPoi
 import cn.edu.haust.scraper.campusmap.CampusMapCatalog
 import cn.edu.haust.scraper.campusmap.MapCampusId
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +32,7 @@ data class LoadedCampusGeoData(
 class CampusMapRepository @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    private val cache = mutableMapOf<MapCampusId, LoadedCampusGeoData>()
+    private val cache = ConcurrentHashMap<MapCampusId, LoadedCampusGeoData>()
 
     suspend fun loadCampus(campusId: MapCampusId): LoadedCampusGeoData = withContext(Dispatchers.IO) {
         cache[campusId]?.let { return@withContext it }
@@ -117,7 +118,14 @@ class CampusMapRepository @Inject constructor(
             MapCampusId.KAIYUAN -> CampusMapCatalog.kaiyuanExtraPois
             MapCampusId.XIYUAN -> CampusMapCatalog.xiyuanExtraPois
         }
-        pois += extras
+        val extrasByName = extras.associateBy { it.name }
+        val unique = pois.map { building ->
+            val extra = extrasByName[building.name]
+            if (extra == null) building else building.copy(
+                desc = building.desc.ifBlank { extra.desc }, badge = building.badge.ifBlank { extra.badge },
+            )
+        }
+        val names = unique.mapTo(hashSetOf()) { it.name }
 
         val labelsObj = JSONObject().apply {
             put("type", "FeatureCollection")
@@ -136,10 +144,9 @@ class CampusMapRepository @Inject constructor(
             buildingsJson = filteredBuildingsObj.toString(),
             roofsJson = filteredRoofsObj.toString(),
             labelsJson = labelsObj.toString(),
-            pois = pois.sortedBy { it.name },
+            pois = (unique + extras.filterNot { it.name in names }).sortedBy { it.name },
         )
-        cache[campusId] = loaded
-        loaded
+        cache.putIfAbsent(campusId, loaded) ?: loaded
     }
 
     private fun emptyCollection(): JSONObject = JSONObject().apply {

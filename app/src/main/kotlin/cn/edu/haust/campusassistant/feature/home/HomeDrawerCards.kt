@@ -1,18 +1,17 @@
 package cn.edu.haust.campusassistant.feature.home
 
 import android.content.Context
-import android.view.HapticFeedbackConstants
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.AlertDialog
@@ -45,18 +42,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -71,18 +70,23 @@ import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
+import cn.edu.haust.campusassistant.core.designsystem.LiquidSelectionTrack
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
+import cn.edu.haust.campusassistant.core.designsystem.irisPress
+import cn.edu.haust.campusassistant.core.designsystem.pressScale
+import cn.edu.haust.campusassistant.core.designsystem.readableInk
 import cn.edu.haust.campusassistant.core.fitness.FitnessRecords
 import cn.edu.haust.campusassistant.data.CampusSnapshot
 import cn.edu.haust.campusassistant.data.readLegacyCampusCardBalance
-import cn.edu.haust.campusassistant.feature.schedule.cleanCourseName
 import cn.edu.haust.campusassistant.feature.schedule.SchoolLocalStorage
+import cn.edu.haust.campusassistant.feature.schedule.cleanCourseName
 import cn.edu.haust.scraper.eams.CourseItem
 import cn.edu.haust.scraper.eams.PeriodSchedule
 import com.itos.coui.shape.CouiShape
-import org.json.JSONArray
 import java.time.LocalDate
 import java.util.Locale
+import org.json.JSONArray
 
 internal data class HomePowerSummary(
     val headline: String,
@@ -251,55 +255,49 @@ internal fun homeRecentNotices(): List<HomeNoticePreview> {
 @Composable
 internal fun HomeDropletSwitcher(
     selectedPage: Int,
+    pagePosition: Float = selectedPage.toFloat(),
     onSelect: (Int) -> Unit,
 ) {
+    val labels = remember { listOf("常用", "工具") }
     val iris = IrisKeepsake.palette
-    val dark = LocalIsDarkTheme.current
-    val labels = listOf("常用", "工具")
-    Surface(
-        shape = CircleShape,
-        color = if (dark) iris.chip.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.055f),
-        border = BorderStroke(0.5.dp, iris.hairline),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 3.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            labels.forEachIndexed { idx, label ->
-                val active = idx == selectedPage
-                val pillWidth by animateDpAsState(
-                    targetValue = if (active) 70.dp else 56.dp,
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
-                    label = "dropletWidth",
-                )
-                val bg by animateColorAsState(
-                    targetValue = if (active) iris.card else Color.Transparent,
-                    label = "dropletBg",
-                )
-                Box(
-                    modifier = Modifier
-                        .width(pillWidth)
-                        .height(28.dp)
-                        .clip(CircleShape)
-                        .background(bg)
-                        .then(
-                            if (active) Modifier.border(0.5.dp, iris.hairline, CircleShape) else Modifier,
-                        )
-                        .clickable { onSelect(idx) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (active) iris.ink else iris.grey,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
+    LiquidSelectionTrack(
+        labels = labels,
+        selectedIndex = selectedPage,
+        onSelect = onSelect,
+        modifier = Modifier.width(168.dp),
+        itemHeight = 38.dp,
+        pagerPosition = pagePosition,
+    ) { index ->
+        Text(
+            labels[index],
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selectedPage == index) iris.ink else iris.grey,
+            fontWeight = if (selectedPage == index) FontWeight.SemiBold else FontWeight.Medium,
+        )
     }
+}
+
+@Composable
+internal fun Modifier.homeModuleGesture(
+    open: () -> Unit,
+    longLabel: String,
+    customize: () -> Unit,
+): Modifier {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val feedback = LocalHapticFeedback.current
+    val scale = animateFloatAsState(if (pressed) 1f else 0f, SleepDownMotionSpecs.press, label = "Home card press")
+    return graphicsLayer { pressScale(scale.value, 0.024f) }.combinedClickable(
+        interactionSource = source,
+        indication = null,
+        role = Role.Button,
+        onClick = open,
+        onLongClickLabel = longLabel,
+        onLongClick = {
+            feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+            customize()
+        },
+    )
 }
 
 @Composable
@@ -409,7 +407,7 @@ internal fun HomeBentoTileCard(
                         LiquidChip(text = actionLabel, selected = false, onClick = onAction)
                     }
                     entry.accessory.isNotBlank() -> {
-                        val badgeTint = if (dark) lerp(module.color, Color.White, 0.22f) else module.color
+                        val badgeTint = iris.card.readableInk(if (dark) lerp(module.color, Color.White, 0.34f) else module.color)
                         Surface(shape = CircleShape, color = module.color.copy(alpha = if (dark) 0.18f else 0.11f)) {
                             Text(
                                 text = entry.accessory,
@@ -458,7 +456,7 @@ internal fun HomeBentoTileCard(
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = iris.chip,
-                            modifier = Modifier.clickable { onQuickBuilding(b) },
+                            modifier = Modifier.irisPress({ onQuickBuilding(b) }),
                         ) {
                             Text(
                                 text = b,
@@ -508,20 +506,9 @@ internal fun HomeToolBadge(
     size: Dp = 44.dp,
 ) {
     val dark = LocalIsDarkTheme.current
-    val shape = CouiShape(size * 0.34f, 2.5f)
-    val iconTint = if (dark) lerp(module.color, Color.White, 0.24f) else module.color
-    val bgModifier = if (dark) {
-        Modifier.background(
-            Brush.linearGradient(
-                listOf(
-                    module.color.copy(alpha = 0.24f),
-                    module.color.copy(alpha = 0.13f),
-                ),
-            ),
-        )
-    } else {
-        Modifier.background(module.color.copy(alpha = 0.12f))
-    }
+    val shape = CouiShape(size * 0.32f, 2.5f)
+    val iconTint = if (dark) lerp(module.color, Color.White, 0.42f) else lerp(module.color, Color.Black, 0.15f)
+    val bgModifier = Modifier.background(module.color.copy(alpha = if (dark) 0.22f else 0.11f))
     Box(
         modifier = Modifier
             .size(size)
@@ -551,26 +538,16 @@ internal fun HomeToolTile(
     onLongClick: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
-    val view = LocalView.current
     IrisCard(
-        modifier = modifier.height(114.dp),
+        modifier = modifier.heightIn(min = 116.dp).homeModuleGesture(entry.onOpen, "自定义常用", onLongClick),
         shape = CouiShape(20.dp, 2.5f),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .combinedClickable(
-                    role = Role.Button,
-                    onClick = entry.onOpen,
-                    onLongClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        onLongClick()
-                    },
-                    onLongClickLabel = "自定义常用",
-                )
                 .padding(vertical = 11.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.Top),
         ) {
             HomeToolBadge(module, 42.dp)
             Text(
@@ -578,14 +555,14 @@ internal fun HomeToolTile(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium,
                 color = iris.ink,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
             if (entry.accessory.isNotBlank()) {
                 Text(
                     text = entry.accessory,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    style = MaterialTheme.typography.labelSmall,
                     color = iris.grey,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -678,24 +655,30 @@ internal fun HomePowerCard(
 ) {
     val iris = IrisKeepsake.palette
     val dark = LocalIsDarkTheme.current
-    val accent = if (summary.isLow) iris.hueRose else Color(0xFF10967D)
-    val accentText = if (dark) lerp(accent, Color.White, 0.24f) else accent
-    var swipeAccum by remember(tab) { mutableFloatStateOf(0f) }
+    val accent = if (summary.isLow) iris.hueRose else iris.hueTeal
+    val accentText = iris.card.readableInk(if (dark) lerp(accent, Color.White, 0.32f) else accent)
+    val haptic = LocalHapticFeedback.current
+    val change by rememberUpdatedState(onTabChange)
 
     IrisCard(
         modifier = modifier
             .fillMaxWidth()
             .pointerInput(tab) {
+                var distance = 0f
+                val threshold = 42.dp.toPx()
                 detectHorizontalDragGestures(
-                    onDragStart = { swipeAccum = 0f },
-                    onHorizontalDrag = { _, dragAmount -> swipeAccum += dragAmount },
+                    onDragStart = { distance = 0f },
+                    onHorizontalDrag = { _, delta -> distance += delta },
                     onDragEnd = {
-                        if (swipeAccum <= -48f && tab == HomePowerTab.AIRCON) {
-                            onTabChange(HomePowerTab.DORM)
-                        } else if (swipeAccum >= 48f && tab == HomePowerTab.DORM) {
-                            onTabChange(HomePowerTab.AIRCON)
+                        val next = when {
+                            distance <= -threshold -> HomePowerTab.DORM
+                            distance >= threshold -> HomePowerTab.AIRCON
+                            else -> tab
                         }
-                        swipeAccum = 0f
+                        if (next != tab) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            change(next)
+                        }
                     },
                 )
             },
@@ -706,98 +689,20 @@ internal fun HomePowerCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val iconShape = CouiShape(12.dp, 2.5f)
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(iconShape)
-                            .background(accent.copy(alpha = if (dark) 0.20f else 0.12f))
-                            .border(0.5.dp, accent.copy(alpha = if (dark) 0.28f else 0.18f), iconShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = HomeModule.POWER.icon,
-                            contentDescription = null,
-                            tint = accentText,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = "宿舍电费",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = iris.ink,
-                        )
-                        if (summary.isLow) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(iris.hueRose.copy(alpha = if (dark) 0.20f else 0.12f))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = "余量偏低",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (dark) lerp(iris.hueRose, Color.White, 0.22f) else iris.hueRose,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Crisp iOS 26 segmented "空调 / 照明" pill
-                Surface(
-                    shape = CircleShape,
-                    color = if (dark) iris.chip else Color.Black.copy(alpha = 0.05f),
-                    border = BorderStroke(0.5.dp, iris.hairline),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(2.5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        HomePowerTab.entries.forEach { item ->
-                            val selected = item == tab
-                            val pillBg by animateColorAsState(
-                                targetValue = if (selected) iris.card else Color.Transparent,
-                                label = "powerTabBg",
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(pillBg)
-                                    .then(
-                                        if (selected) Modifier.border(0.5.dp, iris.hairline, CircleShape) else Modifier,
-                                    )
-                                    .clickable(role = Role.Tab) { onTabChange(item) }
-                                    .padding(horizontal = 11.dp, vertical = 4.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (item == HomePowerTab.AIRCON) "空调" else "照明",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selected) accentText else iris.grey,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                }
+                HomeToolBadge(HomeModule.POWER, 34.dp)
+                Text("宿舍电费", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                if (summary.isLow) Text("余量偏低", style = MaterialTheme.typography.labelMedium, color = accentText)
             }
+            LiquidSegmentedControl(
+                items = remember { listOf("空调", "照明") },
+                selectedIndex = tab.ordinal,
+                onSelect = { onTabChange(HomePowerTab.entries[it]) },
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             Text(
                 text = summary.headline,
@@ -807,7 +712,7 @@ internal fun HomePowerCard(
                 ),
                 fontWeight = FontWeight.Bold,
                 color = if (summary.isLow) accentText else iris.ink,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
 

@@ -16,10 +16,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import cn.edu.haust.campusassistant.core.designsystem.AppTab
@@ -135,6 +137,7 @@ class HomeVisualParityTest {
 
     @Test
     fun homeDrawerCards_lightAndDarkTheme() {
+        var dark by mutableStateOf(false)
         val today = LocalDate.of(2026, 12, 16)
         val nowMs = LocalDateTime.of(2026, 12, 16, 10, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val courses = listOf(
@@ -171,7 +174,7 @@ class HomeVisualParityTest {
         val chargers = ChargerSnapshot(totalStations = 81, totalPorts = 1752, freePorts = 642, chargingPorts = 1088)
 
         composeRule.setContent {
-            KeXiaoMiaoTheme(darkTheme = false) {
+            KeXiaoMiaoTheme(darkTheme = dark) {
                 Box(Modifier.fillMaxSize().background(IrisKeepsake.palette.ground)) {
                     HomeDrawerContent(
                         data = CampusSnapshot(username = "test-user"),
@@ -216,5 +219,18 @@ class HomeVisualParityTest {
         composeRule.onNodeWithText("4 项").assertIsDisplayed()
         composeRule.onNodeWithText("642 空闲 / 81 站").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/home_drawer_light.png")
+        composeRule.onNodeWithText("学习通待办").performTouchInput { longClick() }
+        composeRule.onNodeWithText("移到工具").performClick()
+        composeRule.runOnIdle { dark = true }
+        composeRule.onNodeWithText("工具").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("校园工具箱").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/home_tools_dark.png")
+        composeRule.onNodeWithText("学习通待办").performTouchInput { longClick() }
+        composeRule.onNodeWithText("添加到常用").performClick()
+        composeRule.onNodeWithText("常用").performClick()
+        composeRule.waitForIdle()
+        cards.performScrollToNode(hasText("4 项"))
+        composeRule.onNodeWithText("学习通待办").assertIsDisplayed()
     }
 }
