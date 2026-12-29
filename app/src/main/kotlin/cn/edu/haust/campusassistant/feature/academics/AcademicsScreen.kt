@@ -304,6 +304,7 @@ fun AcademicsScreen(
                     onOpenElectives = onOpenElectives,
                     onOpenElectivesForBucket = onOpenElectivesForBucket,
                     roundElectedCourses = roundElected,
+                    coursesFetchedAtMillis = data.courses.fetchedAt,
                 )
             }
         }

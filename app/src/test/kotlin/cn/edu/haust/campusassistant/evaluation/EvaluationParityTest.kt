@@ -114,4 +114,24 @@ class EvaluationParityTest {
         assertThrows(IllegalArgumentException::class.java) { EamsEvaluationClient.resolveEvaluationActionUrl("https://example.test/eams/") }
         assertThrows(IllegalArgumentException::class.java) { EamsEvaluationClient.resolveEvaluationActionUrl("/eams/unrelated.action") }
     }
+
+    @Test
+    fun detectsCompletedHaustEvaluationDespiteScriptReferencesToAnswerButton() {
+        val html = """
+            <html><body>
+              <div>学年学期：2026-2027学年 第1学期</div>
+              <input type="button" value="同学您已参加终结性评教，本学期无须再次评教。" />
+              <script>
+                function answer(){
+                  $('#answerBtn').attr('disabled', "true");
+                  bg.Go("/eams/quality/stdFinishEvaluate!answer.action");
+                }
+              </script>
+            </body></html>
+        """.trimIndent()
+        val info = EamsEvaluationClient.parseEvaluationListHtml(html)
+        assertTrue(info.alreadyDone)
+        assertFalse(info.hasAnswerButton)
+        assertEquals(EvaluationStatus.DONE, EamsEvaluationClient.parseEvaluationAnswerHtml(html).status)
+    }
 }

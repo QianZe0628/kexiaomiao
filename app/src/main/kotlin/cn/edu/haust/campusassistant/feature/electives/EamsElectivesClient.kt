@@ -85,6 +85,16 @@ object EamsElectivesClient {
     private val termRegex = Regex("\\d{4}\\s*[-–/]\\s*\\d{4}(?:\\s*(?:学年)?\\s*第?\\s*[12一二]\\s*(?:学期)?|\\s*-\\s*[12])?")
     private val dateRangeRegex = Regex("\\d{4}[-/.年]\\d{1,2}[-/.月]\\d{1,2}[^\\r\\n<]{0,48}?(?:[~～—–至-]\\s*\\d{4}[-/.年]\\d{1,2}[-/.月]\\d{1,2}[^\\r\\n<]{0,20}|日[^\\r\\n<]{0,24})?")
     private val genericActionRegex = Regex("^(?:\\d+|(?:点击)?(?:进入选课|开始选课|立即选课|进入|选课|查看|开放|未开放|关闭|已结束|已关闭|暂未开放|操作)[>\\s»→›!！]*)$")
+    private val genericNoticeHeadingRegex = Regex("^(?:注意事项|选课须知|温馨提示|提示|说明|公告|选课说明|选课限制|选课时间|开放时间|退课时间|选课范围|选课对象|选课要求|选课规则|面向对象(?:及要求)?|基本信息|选课公告|学生选课|网上选课|我的选课|选课入口|选课列表|开放轮次|轮次列表)[:：]?$")
+    private val scriptBlockRegex = Regex("""<script\b[^>]*>[\s\S]*?</script>""", RegexOption.IGNORE_CASE)
+    private val cardOpenRegex = Regex("""<(?:div|section|fieldset|table)\b[^>]*(?:id|class)=["'][^"']*(?:electIndexNotice|ajax_container|elect_?box|profile|panel|card|notice_?box)[^"']*["'][^>]*>|<fieldset\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val headingTagRegex = Regex("""<(h[1-5]|legend|th)\b[^>]*>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
+    private val titleClassTagRegex = Regex("""<(div|span|p|b|strong)\b[^>]*class=["'][^"']*(?:title|head|name)[^"']*["'][^>]*>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
+    private val boldCellRegex = Regex("""<(b|strong|td)\b[^>]*>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
+    private val leadingDateRegex = Regex("""^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}""")
+    private val namedRoundRegex = Regex("""^(?:轮次名称|选课名称|选课批次)[:：]\s*(.+)$""")
+    private val roundKeywordRegex = Regex("""选课|公选|通识|专业|重修|补退选|正选|预选|体育|轮次|批次|学期""")
+    private val countdownRegex = Regex("""electIndexNotice\d+|checkBegin|stdElectCourse!defaultPage\.action""", RegexOption.IGNORE_CASE)
 
 
     @Volatile var recoverSession: (suspend () -> Boolean)? = null
@@ -156,43 +166,116 @@ object EamsElectivesClient {
         Regex("(?:electionProfile\\.id|profileId)\\s*=\\s*(\\d{1,20})(?!\\d)", RegexOption.IGNORE_CASE).find(block)?.groupValues?.get(1)
             ?: Regex("(?:electCourse|enterElectCourse|enterProfile|openProfile)\\s*\\(\\s*['\"]?(\\d{1,20})(?!\\d)", RegexOption.IGNORE_CASE).find(block)?.groupValues?.get(1)
 
+    private fun isNoiseTitle(value: String, timeRange: String, term: String): Boolean {
+        val s = value.replace(Regex("\\s+"), " ").trim()
+        return s.isEmpty() ||
+            s.length > 60 ||
+            genericActionRegex.matches(s) ||
+            genericNoticeHeadingRegex.matches(s) ||
+            s == timeRange ||
+            s == term ||
+            s.endsWith(":") ||
+            s.endsWith("：") ||
+            leadingDateRegex.containsMatchIn(s)
+    }
+
+    private fun pickCardTitle(beforeHtml: String, timeRange: String, term: String): String? {
+        val lastCard = cardOpenRegex.findAll(beforeHtml).lastOrNull()
+        val cardBefore = if (lastCard != null) beforeHtml.substring(lastCard.range.first) else beforeHtml
+
+        val headingCandidates = (headingTagRegex.findAll(cardBefore) + titleClassTagRegex.findAll(cardBefore))
+            .sortedBy { it.range.first }
+        for (match in headingCandidates) {
+            val candidate = visibleText(match.groupValues[2])
+            if (!isNoiseTitle(candidate, timeRange, term)) return candidate
+        }
+        for (match in boldCellRegex.findAll(cardBefore)) {
+            val candidate = visibleText(match.groupValues[2])
+            val normalized = namedRoundRegex.find(candidate)?.groupValues?.get(1)?.trim() ?: candidate
+            if (!isNoiseTitle(normalized, timeRange, term)) return normalized
+        }
+        val lines = cardBefore
+            .replace(Regex("""<(script|style)\b[^>]*>[\s\S]*?</\1>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</?(?:div|p|br|li|tr|td|h[1-6]|legend|fieldset|table)\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("<[^>]*>"), " ")
+            .split(Regex("\\r?\\n"))
+            .map { decodeEamsHtml(it).replace(Regex("\\s+"), " ").trim() }
+            .filter { !isNoiseTitle(it, timeRange, term) }
+        return lines.firstOrNull { roundKeywordRegex.containsMatchIn(it) }
+    }
+
+    internal fun hasCountdownProfiles(html: String): Boolean = countdownRegex.containsMatchIn(html)
+
     internal fun parseProfilesHtml(html: String): List<ElectiveProfile> {
+        val cleanHtml = scriptBlockRegex.replace(html, " ")
         val map = LinkedHashMap<String, ElectiveProfile>()
-        val anchors = Regex("<(a|button)\\b[^>]*>[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE).findAll(html).toList()
-        anchors.forEach { m ->
+
+        // 1. Scan <tr> rows first
+        for (m in Regex("""<tr\b[^>]*>[\s\S]*?</tr>""", RegexOption.IGNORE_CASE).findAll(cleanHtml)) {
             val block = m.value
-            val id = extractProfileId(block) ?: return@forEach
-            if (id in map) return@forEach
-            val winStart = (m.range.first - 1400).coerceAtLeast(0)
-            val winEnd = (m.range.last + 300).coerceAtMost(html.length)
-            val row = Regex("""<tr\b[^>]*>[\s\S]*?</tr>""", RegexOption.IGNORE_CASE)
-                .findAll(html).firstOrNull { m.range.first in it.range }?.value
-            val windowHtml = row ?: html.substring(winStart, winEnd)
-            val text = visibleText(windowHtml)
-            val term = termRegex.find(text)?.value.orEmpty()
-            val timeRange = dateRangeRegex.find(text)?.value?.trim().orEmpty()
-            val heading = Regex("<(?:h[1-5]|legend|b|strong)[^>]*>([\\s\\S]*?)</(?:h[1-5]|legend|b|strong)>", RegexOption.IGNORE_CASE)
-                .findAll(html.substring(winStart, m.range.first))
-                .map { visibleText(it.groupValues[1]) }
-                .lastOrNull { it.isNotBlank() && it.length <= 50 && !genericActionRegex.matches(it) && !it.endsWith("：") && !it.endsWith(":") }
-            val rowName = row?.let { value ->
-                Regex("""<td\b[^>]*>([\s\S]*?)</td>""", RegexOption.IGNORE_CASE).findAll(value)
-                    .map { visibleText(it.groupValues[1]) }.firstOrNull {
-                        it.isNotBlank() && !genericActionRegex.matches(it) && !termRegex.containsMatchIn(it) &&
-                            !dateRangeRegex.containsMatchIn(it)
-                    }
-            }
-            val name = rowName ?: heading ?: if (term.isNotEmpty()) "$term 选课轮次 ${map.size + 1}" else "选课轮次 ${map.size + 1}"
-            val open = !notOpenPattern.containsMatchIn(text) && !Regex("未开放|已结束|未开始|已关闭").containsMatchIn(text) &&
+            val id = extractProfileId(block) ?: continue
+            if (id in map) continue
+            val cells = Regex("""<td\b[^>]*>([\s\S]*?)</td>""", RegexOption.IGNORE_CASE)
+                .findAll(block).map { visibleText(it.groupValues[1]) }.toList()
+            val displayed = visibleText(block)
+            val term = termRegex.find(displayed)?.value.orEmpty()
+            val timeRange = cells.firstOrNull { leadingDateRegex.containsMatchIn(it) || dateRangeRegex.containsMatchIn(it) }.orEmpty()
+            val openTagAttr = eamsAttributes(block.substringBefore('>'))["title"].orEmpty()
+            val rawName = openTagAttr.takeIf { it.isNotBlank() && !genericActionRegex.matches(it) }
+                ?: cells.firstOrNull {
+                    it.isNotBlank() && !genericActionRegex.matches(it) &&
+                        (term.isEmpty() || !it.contains(term)) && it != timeRange
+                }
+                ?: displayed.takeIf { it.isNotBlank() && !genericActionRegex.matches(it) }
+                ?: if (term.isNotEmpty()) "$term 选课轮次 ${map.size + 1}" else "选课轮次 ${map.size + 1}"
+            val notice = cells.filter { it != rawName && it != timeRange && it != term && !genericActionRegex.matches(it) }.joinToString(" ")
+            val open = !notOpenPattern.containsMatchIn(displayed) && !Regex("未开放|已结束|未开始|已关闭").containsMatchIn(displayed) &&
                 !Regex("\\sdisabled(?:\\s|[=>])", RegexOption.IGNORE_CASE).containsMatchIn(block)
             map[id] = ElectiveProfile(
                 id = id,
-                name = name,
+                name = rawName,
                 term = term,
                 timeRange = timeRange,
-                notice = text.replace(name, "").trim().take(100),
+                notice = notice,
                 open = open,
                 enterUrl = urlFor("defaultPage", "electionProfile.id", id),
+            )
+        }
+
+        // 2. Scan standalone <a>/<button> anchors outside <script> tags
+        data class AnchorHit(val id: String, val start: Int, val end: Int, val block: String)
+        val anchors = mutableListOf<AnchorHit>()
+        for (m in Regex("<(a|button)\\b[^>]*>[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE).findAll(cleanHtml)) {
+            val block = m.value
+            val id = extractProfileId(block) ?: continue
+            if (id in map || anchors.any { it.id == id }) continue
+            anchors += AnchorHit(id, m.range.first, m.range.last + 1, block)
+        }
+        anchors.forEachIndexed { index, anchor ->
+            val prevEnd = if (index > 0) anchors[index - 1].end else 0
+            val nextStart = if (index + 1 < anchors.size) anchors[index + 1].start else cleanHtml.length
+            val winStart = maxOf(prevEnd, anchor.start - 2500)
+            val winEnd = minOf(nextStart, anchor.end + 500)
+            val beforeHtml = cleanHtml.substring(winStart, anchor.start)
+            val windowText = visibleText(cleanHtml.substring(winStart, winEnd))
+            val term = termRegex.find(windowText)?.value.orEmpty()
+            val timeRange = dateRangeRegex.find(windowText)?.value?.trim().orEmpty()
+            val order = map.size + 1
+            val attrTitle = eamsAttributes(anchor.block.substringBefore('>'))["title"].orEmpty()
+            val picked = attrTitle.takeIf { it.isNotBlank() && !genericActionRegex.matches(it) }
+                ?: pickCardTitle(beforeHtml, timeRange, term)
+                ?: if (term.isNotEmpty()) "$term 选课轮次 $order" else "选课轮次 $order"
+            val notice = if (timeRange.isNotEmpty()) windowText.replace(picked, "").trim().take(120) else ""
+            val open = !notOpenPattern.containsMatchIn(windowText) && !Regex("未开放|已结束|未开始|已关闭").containsMatchIn(windowText) &&
+                !Regex("\\sdisabled(?:\\s|[=>])", RegexOption.IGNORE_CASE).containsMatchIn(anchor.block)
+            map[anchor.id] = ElectiveProfile(
+                id = anchor.id,
+                name = picked,
+                term = term,
+                timeRange = timeRange,
+                notice = notice,
+                open = open,
+                enterUrl = urlFor("defaultPage", "electionProfile.id", anchor.id),
             )
         }
         return map.values.toList()
@@ -304,9 +387,9 @@ object EamsElectivesClient {
             val row = value as? JsonObject ?: continue
             val id = row.optString("id").ifBlank { row.optString("lessonId") }
             val courseObj = (row["course"] as? JsonObject)
-            val baseName = row.optString("courseName").ifBlank { courseObj?.optString("name").orEmpty() }.ifBlank { row.optString("name") }.trim()
+            val baseName = visibleText(row.optString("courseName").ifBlank { courseObj?.optString("name").orEmpty() }.ifBlank { row.optString("name") })
             if (!validIdRegex.matches(id) || baseName.isBlank()) continue
-            val subName = row.optString("subCourseName").trim()
+            val subName = visibleText(row.optString("subCourseName"))
             val name = if (subName.isNotEmpty() && !baseName.contains(subName)) "$baseName · $subName" else baseName
             val code = row.optString("courseCode").ifBlank { courseObj?.optString("code").orEmpty() }.ifBlank { row.optString("code") }.trim()
             val category = readLabel(row, "courseTypeName", "courseType", "courseCategory", "category")
@@ -792,6 +875,7 @@ internal class ElectiveService(
                             profiles.isNotEmpty() -> ElectiveProfilesResponse(true, profiles, status = if (profiles.any { it.open }) "ok" else "not_open")
                             failure?.first == "not_open" -> ElectiveProfilesResponse(true, message = failure.second, status = "not_open")
                             failure != null -> ElectiveProfilesResponse(false, message = failure.second, authRequired = failure.first == "auth_required", status = failure.first)
+                            EamsElectivesClient.hasCountdownProfiles(response.body) -> ElectiveProfilesResponse(true, emptyList(), message = "当前没有开放的选课轮次", status = "not_open")
                             else -> ElectiveProfilesResponse(false, message = "未识别到选课轮次，请打开官方原页")
                         }
                     } catch (e: CancellationException) { throw e }

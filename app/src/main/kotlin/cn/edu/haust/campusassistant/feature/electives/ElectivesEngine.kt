@@ -98,7 +98,7 @@ object ElectivesEngine {
             it.dayOfWeek in 1..7 && it.startPeriod in 1..24 && it.endPeriod in it.startPeriod..24
         }
         val targets = withinTerm.map {
-            Target("", "", it.code, it.name, ElectiveConflictSource.TIMETABLE, listOf(ElectiveSlot(it.dayOfWeek,
+            Target("", "", it.code, stripCourseSectionSuffix(it.name), ElectiveConflictSource.TIMETABLE, listOf(ElectiveSlot(it.dayOfWeek,
                 (it.startPeriod..it.endPeriod).toList(), it.weeks.toSet().ifEmpty { weeksCache.getOrPut(it.weeksText) { parseWeeksSet(it.weeksText) } }, it.room)))
         } + selected.filterNot(::pureOnline).map {
             Target(it.lessonId, it.no, it.code, it.name, ElectiveConflictSource.ELECTED, it.slots.map { slot ->

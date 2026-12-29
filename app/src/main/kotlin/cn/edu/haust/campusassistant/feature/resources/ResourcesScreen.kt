@@ -609,6 +609,7 @@ fun ResourcesContent(
                         onOpenElectives = onOpenElectives,
                         onOpenElectivesForBucket = onOpenElectivesForBucket,
                         roundElectedCourses = roundElectedCourses,
+                        coursesFetchedAtMillis = campusData.courses.fetchedAt,
                     )
 
                     item(key = "local_gpa_toggle") {

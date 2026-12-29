@@ -30,9 +30,11 @@ object EamsEvaluationClient {
     }
 
     private val term = Regex("""\d{4}\s*[-–/]\s*\d{4}(?:\s*学年)?\s*第?\s*[12一二]\s*学期""")
-    private val done = Regex("""已完成[^。\n<]{0,20}评教|评教已完成|已提交评教|无(?:需|待)评教|没有需要评教""")
+    private val done = Regex("""已完成[^。\n<]{0,20}评教|已参加[^。\n<]{0,20}评教|评教已完成|已提交评教|无[须需待](?:再次)?评教|没有需要评教""")
     private val closed = Regex("不在评教时间|评教(?:尚未开始|未开始|已结束|未开放)|尚未开放|暂无.*评教")
     private val answer = Regex("""id=["']?answerBtn["']?|onclick=["'][^"']*answer\s*\(|stdFinishEvaluate!answer\.action""", RegexOption.IGNORE_CASE)
+    private val scriptBlock = Regex("""<script\b[^>]*>[\s\S]*?</script>""", RegexOption.IGNORE_CASE)
+    private val buttonValue = Regex("""<input\b[^>]*type=["']?(?:button|submit)["']?[^>]*>""", RegexOption.IGNORE_CASE)
     private val scoreField = Regex("""score_(\d+)_(\d+)""")
     private val contentField = Regex("""content_\d+_\d+""")
     private val inputs = Regex("""<input\b[^>]*>""", RegexOption.IGNORE_CASE)
@@ -41,19 +43,30 @@ object EamsEvaluationClient {
     private val cells = Regex("""<td\b[^>]*>([\s\S]*?)</td>""", RegexOption.IGNORE_CASE)
     private val textareas = Regex("""(<textarea\b[^>]*>)([\s\S]*?)</textarea>""", RegexOption.IGNORE_CASE)
 
+    private fun eamsListStatusText(html: String): String {
+        val visible = eamsVisibleText(html)
+        val buttonTexts = buttonValue.findAll(html).mapNotNull { m ->
+            eamsAttributes(m.value)["value"]?.trim()?.takeIf(String::isNotEmpty)
+        }.toList()
+        return (listOf(visible) + buttonTexts).joinToString(" ").trim()
+    }
+
     data class EvaluationListInfo(val term: String?, val rowCount: Int, val hasAnswerButton: Boolean, val alreadyDone: Boolean, val notOpen: Boolean)
     fun parseEvaluationListHtml(html: String): EvaluationListInfo {
         val text = eamsVisibleText(html)
+        val statusText = eamsListStatusText(html)
+        val noScripts = scriptBlock.replace(html, " ")
         val grid = Regex("""<tbody\b[^>]*id=["']?grid\d+_data["']?[^>]*>([\s\S]*?)</tbody>""", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.get(1)
             ?: Regex("""<table\b[^>]*class=["'][^"']*gridtable[^"']*["'][^>]*>[\s\S]*?<tbody\b[^>]*>([\s\S]*?)</tbody>""", RegexOption.IGNORE_CASE)
                 .find(html)?.groupValues?.get(1).orEmpty()
         return EvaluationListInfo(term.find(text)?.value, rows.findAll(grid).count { cells.containsMatchIn(it.value) },
-            answer.containsMatchIn(html), done.containsMatchIn(text), closed.containsMatchIn(text))
+            answer.containsMatchIn(noScripts), done.containsMatchIn(statusText), closed.containsMatchIn(statusText))
     }
 
     fun parseEvaluationAnswerHtml(html: String): EvaluationFormResult {
         val text = eamsVisibleText(html)
+        val statusText = eamsListStatusText(html)
         val form = forms.findAll(html).firstOrNull { m ->
             val attrs = eamsAttributes(m.value.substringBefore('>'))
             attrs["id"] == "finalEvaluateForm" || attrs["action"]?.contains("saveAnswer.action") == true || scoreField.containsMatchIn(m.value)
@@ -81,8 +94,8 @@ object EamsEvaluationClient {
         val status = when {
             eamsAuthRequired(EamsHttpResponse(200, html)) -> EvaluationStatus.AUTH_REQUIRED
             decoded.isNotEmpty() -> EvaluationStatus.OK
-            done.containsMatchIn(text) -> EvaluationStatus.DONE
-            closed.containsMatchIn(text) -> EvaluationStatus.NOT_OPEN
+            done.containsMatchIn(statusText) -> EvaluationStatus.DONE
+            closed.containsMatchIn(statusText) -> EvaluationStatus.NOT_OPEN
             else -> EvaluationStatus.ERROR
         }
         return EvaluationFormResult(status = status, term = term.find(text)?.value,

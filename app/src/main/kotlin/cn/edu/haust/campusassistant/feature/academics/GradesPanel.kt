@@ -152,6 +152,7 @@ internal fun LazyListScope.gradesPanelItems(
     onOpenElectivesForBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
     roundElectedCourses: List<RoundElectedCourseRef> = emptyList(),
     demoHint: Boolean = false,
+    coursesFetchedAtMillis: Long? = fetchedAtMillis,
 ) {
     val terms = grades.map(GradeItem::semester).filter(String::isNotBlank).distinct().sortedDescending()
     val activeTerm = panelState.selectedTerm?.takeIf { it in terms }
@@ -273,11 +274,17 @@ internal fun LazyListScope.gradesPanelItems(
     }
 
     item(key = "${keyPrefix}_public_elective") {
-        val audit = remember(grades, enrolledCourses, currentTerm, roundElectedCourses) {
+        val audit = remember(grades, enrolledCourses, currentTerm, roundElectedCourses, coursesFetchedAtMillis) {
+            val resolvedTerm = PublicElectiveEngine.inferTimetableTerm(
+                explicitTerm = currentTerm,
+                courses = enrolledCourses,
+                grades = grades,
+                fetchedAtEpochMs = coursesFetchedAtMillis,
+            )
             PublicElectiveEngine.compute(
                 grades = grades,
                 enrolledCourses = enrolledCourses,
-                currentTerm = currentTerm,
+                currentTerm = resolvedTerm,
                 roundElectedCourses = roundElectedCourses,
                 hasGradeHistory = grades.isNotEmpty(),
             )

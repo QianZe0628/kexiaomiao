@@ -218,4 +218,70 @@ class ElectiveParityTest {
         val forbidden = Regex("SharedPreferences|DataStore|RoomDatabase|FileOutputStream|writeText|openFileOutput|CookieManager.*(flush|setCookie)|evaluateJavascript|ScriptEngine|WebView")
         for (module in modules) assertFalse(module, forbidden.containsMatchIn(source.resolve(module).readText()))
     }
+
+    @Test
+    fun parsesHaustNoticeCardsSkipsFutureCountdownStripsSupAndSuppressesCrossTermConflicts() {
+        val html = """
+            <div class="ajax_container">
+              <div id="electIndexNotice0" class="ajax_container">
+                <h2>2026-2027学年2学期 全校课表选课</h2>
+                <div>选课开放时间: 2026-12-28 08:30 - 2026-12-30 17:00</div>
+                <h3>选课限制</h3><div>校区选课限制, 选课时间冲突检查</div>
+                <h3>注意事项</h3><div>第一轮无容量限制。</div>
+                <div><a href="/eams/stdElectCourse!defaultPage.action?electionProfile.id=2529">进入选课>>>></a></div>
+              </div>
+              <div id="electIndexNotice1" class="ajax_container">
+                <h2>2026-2027学年2学期 公选课选课2025级</h2>
+                <div>选课开放时间: 2026-12-28 08:30 - 2026-12-30 17:00</div>
+                <h3>选课限制</h3><div>公选课按学期限选2门</div>
+                <h3>注意事项</h3><div>无需抢课</div>
+                <div><a href="/eams/stdElectCourse!defaultPage.action?electionProfile.id=2528">进入选课>>>></a></div>
+              </div>
+              <div id="electIndexNotice2" class="ajax_container">
+                <h2>2026-2027学年2学期 班级课表选课</h2>
+                <div>选课开放时间: 2026-12-28 08:30 - 2026-12-30 17:00</div>
+                <h3>选课限制</h3><div>行政班任务选课</div>
+                <h3>注意事项</h3><div>无需抢课</div>
+                <div><a href="/eams/stdElectCourse!defaultPage.action?electionProfile.id=2510">进入选课>>>></a></div>
+              </div>
+              <div id="electIndexNotice3" class="ajax_container">
+                <h2>2026-2027学年2学期 体育选课</h2>
+                <script>
+                  jQuery("#electIndexNotice3").append("<a href='/eams/stdElectCourse!defaultPage.action?electionProfile.id=2514'>进入选课>>>></a>");
+                </script>
+              </div>
+            </div>
+        """.trimIndent()
+        val profiles = EamsElectivesClient.parseProfilesHtml(html)
+        assertEquals(listOf("2529", "2528", "2510"), profiles.map { it.id })
+        assertEquals(
+            listOf("2026-2027学年2学期 全校课表选课", "2026-2027学年2学期 公选课选课2025级", "2026-2027学年2学期 班级课表选课"),
+            profiles.map { it.name },
+        )
+        assertTrue(profiles.all { it.open })
+        assertTrue(EamsElectivesClient.hasCountdownProfiles(html))
+
+        val supData = """var lessonJSONs = [{id:99,name:"体育(4)<sup>武术(套路)</sup>",code:"1111004",courseTypeName:"体育",credits:1,scheduled:true,arrangeInfo:[{weekDay:5,startUnit:5,endUnit:6,weeks:"1-16周",rooms:"操场"}]}];"""
+        val course = EamsElectivesClient.parseElectiveDataScript(supData).first.single()
+        assertEquals("体育(4) 武术(套路)", course.name)
+        assertFalse(course.name.contains("<sup>"))
+
+        val prevTermTimetable = listOf(
+            CourseItem("tt-1", "大学英语C（3）(0711045.075)", "", "公教3-405", 5, 5, 6, (1..10).toList(), "1-10", code = "0711045"),
+        )
+        val prevGrades = listOf(
+            GradeItem("0711045", "大学英语C（3）", "2026-2027 1", 3.0, "80", 80.0, 3.0, "外语", true),
+        )
+        val inferred = PublicElectiveEngine.inferTimetableTerm("", prevTermTimetable, prevGrades)
+        assertEquals("2026-2027-1", inferred)
+        val annotated = ElectivesEngine.annotateElectiveCourses(
+            courses = listOf(course),
+            audit = PublicElectiveEngine.compute(prevGrades),
+            grades = prevGrades,
+            timetableCourses = prevTermTimetable,
+            targetTerm = "2026-2027-2",
+            timetableTerm = inferred,
+        )
+        assertFalse(annotated.single().hasConflict)
+    }
 }

@@ -758,11 +758,11 @@ private fun String.sourceId() = if (startsWith("phase1:")) substringAfter(':').s
 
 private fun CourseEntity.toItem() = CourseItem(
     id.sourceId(), name, teacher, room, dayOfWeek, startPeriod, endPeriod,
-    weeksCsv.split(',').mapNotNull(String::toIntOrNull), weeksText, isExperiment, credits,
+    weeksCsv.split(',').mapNotNull(String::toIntOrNull), weeksText, isExperiment, credits, code, category,
 )
 private fun CourseItem.toEntity(index: Int, at: Long) = CourseEntity(
     "phase1:$index:$id", name, teacher, room, dayOfWeek, startPeriod, endPeriod,
-    weeks.joinToString(","), weeksText, isExperiment, credits, at,
+    weeks.joinToString(","), weeksText, isExperiment, credits, at, code, category,
 )
 private fun GradeEntity.toItem() = GradeItem(
     courseCode, courseName, semester, credits, scoreText, numericScore, gpa, category, passed, isRetake,

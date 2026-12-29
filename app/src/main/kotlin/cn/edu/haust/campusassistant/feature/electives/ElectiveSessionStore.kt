@@ -15,7 +15,7 @@ object ElectiveSessionStore {
     }
 
     fun remove(profileId: String, lessonId: String) {
-        rounds.update { current -> current.filterNot { it.profileId == profileId && it.lessonId == lessonId } }
+        rounds.update { current -> current.filterNot { it.lessonId == lessonId } }
     }
 
     fun clear() { rounds.value = emptyList() }

@@ -444,4 +444,70 @@ class ElectivesAndEvaluationVisualParityTest {
         composeRule.onNodeWithText("结构力学（1）").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/grades_forecast_dark.png")
     }
+
+    @Test
+    fun courseSelectionMajorSelected_lightTheme() {
+        val snap = sampleGradesSnapshot()
+        val audit = PublicElectiveEngine.compute(
+            grades = snap.grades.items,
+            enrolledCourses = snap.courses.items,
+            currentTerm = "2026-2027-1",
+        )
+        val profiles = listOf(
+            ElectiveProfile("2529", "2026-2027学年2学期 全校课表选课", "2026-2027学年2学期", "", "", true, "https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/stdElectCourse.action"),
+            ElectiveProfile("2528", "2026-2027学年2学期 公选课选课", "2026-2027学年2学期", "", "", true, "https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/stdElectCourse.action"),
+            ElectiveProfile("2510", "2026-2027学年2学期 班级课表选课", "2026-2027学年2学期", "", "", true, "https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/stdElectCourse.action"),
+        )
+        val courses = listOf(
+            ElectiveCourse(
+                lessonId = "m-1", no = "0912083.001", code = "0912083", name = "结构力学（1）",
+                credits = 4.0, teachers = "赵老师", category = "基础教育课程平台",
+                publicBucket = null, isPublicElective = false, campus = "开元校区", remark = "",
+                scheduleText = "周二 3-4节 开元公教1-406多媒体",
+                slots = listOf(ElectiveSlot(2, listOf(3, 4), (1..16).toSet(), "开元公教1-406多媒体")),
+                isOnline = false, onlineLabel = "", limitCount = 63, stdCount = 74, elected = true, preElected = true,
+            ),
+            ElectiveCourse(
+                lessonId = "m-2", no = "0711055.141", code = "0711055", name = "科技应用英语",
+                credits = 3.0, teachers = "郭老师", category = "外语",
+                publicBucket = null, isPublicElective = false, campus = "开元校区", remark = "",
+                scheduleText = "周一 7-8节 开元公教1-107多媒体",
+                slots = listOf(ElectiveSlot(1, listOf(7, 8), (1..16).toSet(), "开元公教1-107多媒体")),
+                isOnline = false, onlineLabel = "", limitCount = 142, stdCount = 82, elected = true, preElected = true,
+            ),
+            ElectiveCourse(
+                lessonId = "m-3", no = "0912084.001", code = "0912084", name = "工程测量学A",
+                credits = 3.0, teachers = "李老师", category = "基础教育课程平台",
+                publicBucket = null, isPublicElective = false, campus = "开元校区", remark = "",
+                scheduleText = "周三 1-2节 开元公教2-201多媒体",
+                slots = listOf(ElectiveSlot(3, listOf(1, 2), (1..16).toSet(), "开元公教2-201多媒体")),
+                isOnline = false, onlineLabel = "", limitCount = 80, stdCount = 45, elected = false,
+            ),
+        )
+        val annotated = ElectivesEngine.annotateElectiveCourses(
+            courses = courses,
+            audit = audit,
+            grades = snap.grades.items,
+            timetableCourses = snap.courses.items,
+            targetTerm = "2026-2027-2",
+            timetableTerm = "2026-2027-1",
+        )
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = false) {
+                CourseSelectionContent(
+                    profiles = profiles,
+                    activeProfile = profiles[2],
+                    annotated = annotated,
+                    otherElectedCourses = emptyList(),
+                    liveAudit = audit,
+                    termCreditLimit = 40.0,
+                    liveTermCredits = 29.0,
+                    activeRoundTerm = "2026-2027-2",
+                    activeTab = cn.edu.haust.campusassistant.feature.electives.CourseSelectionTab.MAJOR,
+                )
+            }
+        }
+        composeRule.onNodeWithText("结构力学（1）  4学分").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/course_selection_major_light.png")
+    }
 }

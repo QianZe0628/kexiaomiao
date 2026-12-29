@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -234,8 +235,20 @@ fun CourseSelectionScreen(
     var pendingDialog by remember { mutableStateOf<PendingElectiveDialog?>(null) }
     var officialWebUrl by remember { mutableStateOf<String?>(null) }
 
-    val timetableTerm = data.account?.semesterName.orEmpty()
-    val activeRoundTerm = activeProfile?.term.orEmpty().ifBlank { timetableTerm }
+    val timetableTerm = remember(data.account?.semesterName, data.courses.items, data.grades.items, data.courses.fetchedAt) {
+        PublicElectiveEngine.inferTimetableTerm(
+            explicitTerm = data.account?.semesterName.orEmpty(),
+            courses = data.courses.items,
+            grades = data.grades.items,
+            fetchedAtEpochMs = data.courses.fetchedAt,
+        )
+    }
+    val activeRoundTerm = remember(activeProfile, timetableTerm) {
+        PublicElectiveEngine.normalizeTerm(
+            activeProfile?.term?.ifBlank { activeProfile?.name.orEmpty() }
+                ?: activeProfile?.name.orEmpty(),
+        ).ifBlank { timetableTerm }
+    }
 
     fun syncSessionStore(profile: ElectiveProfile, list: List<ElectiveCourse>, others: List<ElectiveCourse>) {
         val term = profile.term.ifBlank { timetableTerm }
@@ -279,12 +292,6 @@ fun CourseSelectionScreen(
             val res = EamsElectivesClient.fetchProfileCourses(profile.id, force = force, reuseCatalog = reuseCatalog)
             applyCourseResponse(profile, res)
             if (!reuseCatalog) loadingCourses = false
-            if (!reuseCatalog && res.ok) {
-                val refreshed = EamsElectivesClient.fetchProfileCourses(profile.id, force = true, reuseCatalog = true)
-                if (activeProfile?.id == profile.id && refreshed.ok) {
-                    applyCourseResponse(profile, refreshed)
-                }
-            }
         }
     }
 
@@ -818,21 +825,26 @@ fun CourseSelectionContent(
             item(key = "cs_privacy") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Outlined.Shield, null, tint = okGreen, modifier = Modifier.size(14.dp))
                     Text(
                         text = "直连教务 · 仅内存计算 · 零信息存储",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         color = iris.slate,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (activeRoundTerm.isNotBlank()) {
+                    val termLabel = activeProfile?.term?.ifBlank { activeRoundTerm }.orEmpty().ifBlank { activeRoundTerm }
+                    if (termLabel.isNotBlank()) {
                         Text(
-                            text = activeRoundTerm,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            text = termLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                             color = iris.grey,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -1348,7 +1360,7 @@ private fun AnnotatedCourseCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = CouiShape(18.dp, 2.5f),
-        color = if (item.isSelected) iris.irisTint.copy(alpha = 0.35f) else iris.card,
+        color = if (item.isSelected) iris.iris.copy(alpha = if (isDark) 0.12f else 0.045f).compositeOver(iris.card) else iris.card,
         border = BorderStroke(
             width = if (item.isSelected) 1.dp else 0.75.dp,
             color = if (item.isSelected) iris.iris.copy(alpha = 0.48f) else iris.hairline,
@@ -1399,10 +1411,10 @@ private fun AnnotatedCourseCard(
                         }
                         if (item.duplicateKind == ElectiveDuplicateKind.ALREADY_PASSED) {
                             ElectiveBadge("已修过", iris.iris)
-                        } else if (item.duplicateKind == ElectiveDuplicateKind.CURRENTLY_ENROLLED) {
+                        } else if (item.duplicateKind == ElectiveDuplicateKind.CURRENTLY_ENROLLED && !item.isSelected) {
                             ElectiveBadge("已在课表", iris.iris)
                         }
-                        if (item.hasConflict) {
+                        if (item.hasConflict && !item.isSelected) {
                             ElectiveBadge("时间冲突", conflictColor)
                         }
                     }
@@ -1442,7 +1454,7 @@ private fun AnnotatedCourseCard(
                 }
             }
 
-            if (item.hasConflict) {
+            if (item.hasConflict && !item.isSelected) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = conflictColor.copy(alpha = 0.12f),

@@ -13,6 +13,32 @@ data class GradeSummary(
 
 object GradesSummaryCalculator {
     private val elective = Regex("选修|公选|任选|限选|通识|人文社科|人文社会科学|自然科学|艺体教育|艺术教育|艺术体育|艺体类|就业指导|创新创业|心理健康")
+    private val levelScoreEntries = listOf(
+        "不及格" to 0.0,
+        "不合格" to 0.0,
+        "未通过" to 0.0,
+        "旷考" to 0.0,
+        "缺考" to 0.0,
+        "作弊" to 0.0,
+        "违纪" to 0.0,
+        "优秀" to 95.0,
+        "优" to 95.0,
+        "良好" to 85.0,
+        "良" to 85.0,
+        "中等" to 75.0,
+        "中" to 75.0,
+        "及格" to 65.0,
+        "合格" to 75.0,
+        "通过" to 75.0,
+        "免修" to 85.0,
+    )
+
+    fun levelScoreOf(scoreText: String): Double? {
+        val s = scoreText.replace(Regex("\\s+"), " ").trim()
+        if (s.isEmpty() || s == "--" || s == "-" || s == "—") return null
+        return levelScoreEntries.firstOrNull { (k, _) -> s == k || s.contains(k) }?.second
+    }
+
     fun isElectiveCategory(category: String?) = elective.containsMatchIn(category.orEmpty())
     fun getCourseWeightFactor(category: String?, override: Double? = null) =
         if (override == 1.0 || override == 1.2) override else if (isElectiveCategory(category)) 1.0 else 1.2
@@ -80,7 +106,7 @@ object GradesSummaryCalculator {
         records.forEachIndexed { index, grade ->
             if (filter != null && grade.semester != filter) return@forEachIndexed
             val id = idOf(grade, index)
-            if (id !in excludedIds) add(grade.semester, grade.credits, grade.numericScore, grade.gpa, grade.passed,
+            if (id !in excludedIds) add(grade.semester, grade.credits, grade.numericScore ?: levelScoreOf(grade.scoreText), grade.gpa, grade.passed,
                 getCourseWeightFactor(grade.category, factorOverrides[id]))
         }
         for (projected in projectedCourses) {

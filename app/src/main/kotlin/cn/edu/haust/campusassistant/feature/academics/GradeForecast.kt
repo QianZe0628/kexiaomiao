@@ -157,7 +157,14 @@ internal fun rememberForecastDraft(data: CampusSnapshot): ForecastState {
     val context = LocalContext.current
     val storage = remember(context) { SchoolLocalStorage.from(context) }
     val owner = storage?.owner?.collectAsState()?.value?.takeIf { it.username == data.username }
-    val term = termKey(data.account?.semesterName.orEmpty())
+    val term = remember(data.account?.semesterName, data.courses.items, data.grades.items, data.courses.fetchedAt) {
+        PublicElectiveEngine.inferTimetableTerm(
+            explicitTerm = data.account?.semesterName.orEmpty(),
+            courses = data.courses.items,
+            grades = data.grades.items,
+            fetchedAtEpochMs = data.courses.fetchedAt,
+        )
+    }
     val draftKey = "grade_forecast_v1:${term.ifEmpty { data.account?.semesterId.orEmpty() }}"
     val forecast = remember(data.username, owner, draftKey) {
         val saved = storage?.read(owner, draftKey)?.let { raw ->
@@ -169,14 +176,15 @@ internal fun rememberForecastDraft(data: CampusSnapshot): ForecastState {
     }
     val auto = remember(data.courses.items, data.grades.items, term) {
         val graded = data.grades.items.filter { gradePoint(it) != null }
-        val gradedNames = graded.filter { termKey(it.semester) == term }
-            .map { cleanCourseName(it.courseName) }.toSet()
+        val gradedNames = graded.filter {
+            term.isNotEmpty() && PublicElectiveEngine.normalizeTerm(it.semester) == term
+        }.map { cleanCourseName(it.courseName) }.toSet()
         val categories = data.grades.items.filter { it.category.isNotBlank() }
             .associate { cleanCourseName(it.courseName) to it.category }
-        data.courses.items.groupBy { cleanCourseName(it.name) }.mapNotNull { (name, slots) ->
+        data.courses.items.filterNot { it.isExperiment }.groupBy { cleanCourseName(it.name) }.mapNotNull { (name, slots) ->
             if (name.isBlank() || name in gradedNames) return@mapNotNull null
             val credits = slots.firstNotNullOfOrNull { it.credits?.takeIf { value -> value.isFinite() && value > 0 } }
-            val cat = slots.firstNotNullOfOrNull { it.category?.takeIf(String::isNotBlank) } ?: categories[name].orEmpty()
+            val cat = slots.firstNotNullOfOrNull { it.category.takeIf(String::isNotBlank) } ?: categories[name].orEmpty()
             ForecastCourse(
                 id = "course:$name",
                 name = name,

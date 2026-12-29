@@ -80,6 +80,13 @@ private val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE courses ADD COLUMN code TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE courses ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+    }
+}
+
 @Module
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
@@ -90,7 +97,7 @@ object DatabaseModule {
             context,
             KeXiaoMiaoDatabase::class.java,
             "kexiaomiao_native.db",
-        ).addMigrations(MIGRATION_1_2).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
 
     @Provides
     fun provideDiagnosticCacheDao(db: KeXiaoMiaoDatabase): DiagnosticCacheDao =

@@ -32,6 +32,9 @@ data class PublicElectiveAuditResult(
     val doneBuckets get() = buckets.filter { it.status == BucketProgressStatus.DONE }
 }
 
+private val trailingSectionCode = Regex("""\s*[(（]\d{5,}(?:\.\d+)?[)）]\s*$""")
+internal fun stripCourseSectionSuffix(name: String): String = name.replace(trailingSectionCode, "").trim()
+
 internal fun electiveIdentity(text: String) = Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase().filterNot(Char::isWhitespace)
 
 internal class ElectiveCourseMatcher {
@@ -39,7 +42,7 @@ internal class ElectiveCourseMatcher {
     private val names = mutableSetOf<String>()
     private val namesWithoutCode = mutableSetOf<String>()
     fun add(code: String, name: String) {
-        val normalizedName = electiveIdentity(name)
+        val normalizedName = electiveIdentity(stripCourseSectionSuffix(name))
         val normalizedCode = electiveIdentity(code)
         if (normalizedCode.isNotEmpty()) codes += normalizedCode
         if (normalizedName.isNotEmpty()) {
@@ -49,16 +52,56 @@ internal class ElectiveCourseMatcher {
     }
     fun contains(code: String, name: String): Boolean {
         val normalizedCode = electiveIdentity(code)
-        val normalizedName = electiveIdentity(name)
+        val normalizedName = electiveIdentity(stripCourseSectionSuffix(name))
         return if (normalizedCode.isEmpty()) normalizedName in names
         else normalizedCode in codes || normalizedName in namesWithoutCode
     }
 }
 
 object PublicElectiveEngine {
+    private val canonicalTermRegex = Regex("^20\\d{2}-20\\d{2}-[123]$")
     fun normalizeBucket(category: String?) = PublicElectiveCalculator.normalizeBucket(category)
     fun normalizeTerm(term: String?) = PublicElectiveCalculator.normalizeTerm(term)
     private fun rounded(value: Double) = floor(value * 10000 + 0.5) / 10000
+
+    fun inferTimetableTerm(
+        explicitTerm: String = "",
+        courses: List<CourseItem> = emptyList(),
+        grades: List<GradeItem> = emptyList(),
+        fetchedAtEpochMs: Long? = null,
+    ): String {
+        val explicit = normalizeTerm(explicitTerm)
+        if (canonicalTermRegex.matches(explicit)) return explicit
+
+        if (courses.isNotEmpty() && grades.isNotEmpty()) {
+            val matcher = ElectiveCourseMatcher()
+            courses.forEach { matcher.add(it.code, it.name) }
+            val passedMatched = grades
+                .filter { it.passed && matcher.contains(it.courseCode, it.courseName) }
+                .map { normalizeTerm(it.semester) }
+                .filter { canonicalTermRegex.matches(it) }
+            if (passedMatched.isNotEmpty()) return passedMatched.max()
+            val anyMatched = grades
+                .filter { matcher.contains(it.courseCode, it.courseName) }
+                .map { normalizeTerm(it.semester) }
+                .filter { canonicalTermRegex.matches(it) }
+            if (anyMatched.isNotEmpty()) return anyMatched.max()
+        }
+
+        if (fetchedAtEpochMs != null) {
+            val date = java.time.Instant.ofEpochMilli(fetchedAtEpochMs)
+                .atZone(java.time.ZoneId.of("Asia/Shanghai"))
+                .toLocalDate()
+            val y = date.year
+            val m = date.monthValue
+            return when {
+                m >= 8 -> "$y-${y + 1}-1"
+                m == 1 -> "${y - 1}-$y-1"
+                else -> "${y - 1}-$y-2"
+            }
+        }
+        return ""
+    }
     fun compute(
         grades: List<GradeItem>, enrolledCourses: List<CourseItem> = emptyList(), currentTerm: String = "",
         roundElectedCourses: List<RoundElectedCourseRef> = emptyList(), hasGradeHistory: Boolean = grades.isNotEmpty(),
