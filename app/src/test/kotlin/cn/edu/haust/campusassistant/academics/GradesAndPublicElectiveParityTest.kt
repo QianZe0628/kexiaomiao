@@ -61,5 +61,9 @@ class GradesAndPublicElectiveParityTest {
         assertEquals(PublicElectiveSource.PASSED, audit.doneBuckets.single().passedCourses.single().source)
         assertEquals(listOf(PublicElectiveSource.ELECTED, PublicElectiveSource.ENROLLED),
             audit.inProgressBuckets.flatMap { it.enrolledCourses }.map { it.source })
+        assertEquals(1.0, GradesSummaryCalculator.getCourseWeightFactor("自然科学类"), 0.0)
+        assertEquals(1.0, GradesSummaryCalculator.getCourseWeightFactor("创新创业类"), 0.0)
+        assertEquals(1.0, GradesSummaryCalculator.getCourseWeightFactor("限选"), 0.0)
+        assertEquals(1.2, GradesSummaryCalculator.getCourseWeightFactor("专业必修"), 0.0)
     }
 }

@@ -629,7 +629,7 @@ class ChargerRepository internal constructor(
             .build()
     }
 
-    private companion object {
+    companion object {
         const val PREFS_NAME = "kexiaomiao_charge_device"
         const val KEY_REVOKED = "device_revoked"
         const val KEY_LAST_STATIONS_JSON = "last_stations_json"
@@ -649,6 +649,24 @@ class ChargerRepository internal constructor(
             "https://charge-read-9028.qianze.top/v1/stations",
         )
         val CLIENT_UA = "KeXiaoMiao/${BuildConfig.VERSION_NAME} (Android)"
+
+        internal fun isStoredDeviceRevoked(context: Context): Boolean {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getBoolean(KEY_REVOKED, false)
+        }
+
+        internal fun readStoredDeviceToken(context: Context): String? = runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val store = ChargeCredentialStore(prefs, AndroidChargeKeyStore())
+            if (store.revoked) null else store.load()?.token?.takeIf(String::isNotBlank)
+        }.getOrNull()
+
+        internal fun markStoredDeviceRevoked(context: Context) {
+            runCatching {
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ChargeCredentialStore(prefs, AndroidChargeKeyStore()).revoke()
+            }
+        }
     }
 }
 

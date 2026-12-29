@@ -8,26 +8,30 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -49,14 +53,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
@@ -67,12 +77,14 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.scraper.chargers.ChargerConnector
+import cn.edu.haust.scraper.chargers.ChargerCore
 import cn.edu.haust.scraper.chargers.ChargerSiteContentItem
 import cn.edu.haust.scraper.chargers.ChargerSiteDetailResponse
 import cn.edu.haust.scraper.chargers.ChargerSiteRow
 import cn.edu.haust.scraper.chargers.ChargerStationItem
 import com.itos.coui.shape.CouiShape
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChargerSiteDetailScreen(
     row: ChargerSiteRow,
@@ -96,26 +108,40 @@ internal fun ChargerSiteDetailScreen(
     onBack: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
+    val idle = chargerIdleInk()
+    val busy = chargerBusyInk()
+    val muted = Color(0xFF8E8E93)
     val context = LocalContext.current
     var zone by rememberSaveable(row.key) { mutableStateOf("all") }
+    var zoomedNoticeImage by remember { mutableStateOf<ImageBitmap?>(null) }
     val activeLive by ChargeLiveIslandController.activeTarget.collectAsStateWithLifecycle()
     LaunchedEffect(context) { ChargeLiveIslandController.loadTarget(context) }
 
-    BackHandler(onBack = onBack)
+    BackHandler(onBack = {
+        if (zoomedNoticeImage != null) zoomedNoticeImage = null else onBack()
+    })
 
+    val allConnectors = remember(detail) { detail?.devices?.flatMap { it.connectors.orEmpty() }.orEmpty() }
     val totalCount = detail?.totalPorts ?: row.totalPorts
     val freeCount = detail?.freePorts ?: row.freePorts
     val chargingCount = detail?.chargingPorts ?: row.chargingPorts
-    val faultCount = detail?.devices?.sumOf { d ->
-        d.connectors.orEmpty().count { it.status == "FAULT" || it.status == "OFFLINE" }
-    } ?: (totalCount - freeCount - chargingCount).coerceAtLeast(0)
-    val deviceCount = detail?.devices?.size?.takeIf { it > 0 } ?: row.deviceCount
-    val updatedLabel = (detail?.generatedAt ?: detail?.devices?.firstOrNull { !it.syncedAt.isNullOrBlank() }?.syncedAt)
-        ?.replace('T', ' ')?.take(16)
-    val jumpAppId = remember(detail, row) {
-        detail?.devices?.firstNotNullOfOrNull { it.jump?.appId?.takeIf(String::isNotBlank) }
-            ?: row.jump?.appId?.takeIf(String::isNotBlank)
+    val faultOnlyCount = remember(allConnectors) { allConnectors.count { it.status.equals("FAULT", ignoreCase = true) } }
+    val offlineOnlyCount = remember(allConnectors) { allConnectors.count { it.status.equals("OFFLINE", ignoreCase = true) } }
+    val faultCount = if (allConnectors.isNotEmpty()) {
+        faultOnlyCount + offlineOnlyCount
+    } else {
+        (totalCount - freeCount - chargingCount).coerceAtLeast(0)
     }
+    val deviceCount = detail?.devices?.size?.takeIf { it > 0 } ?: row.deviceCount
+    val updatedClock = remember(detail) {
+        formatChargerClock(detail?.generatedAt ?: detail?.devices?.firstOrNull { !it.syncedAt.isNullOrBlank() }?.syncedAt)
+    }
+    val jump = remember(detail, row) {
+        detail?.devices?.firstNotNullOfOrNull { it.jump?.takeIf { j -> !j.appId.isNullOrBlank() } }
+            ?: row.jump?.takeIf { !it.appId.isNullOrBlank() }
+    }
+    val jumpAppId = jump?.appId?.takeIf(String::isNotBlank)
+    val jumpName = jump?.name?.takeIf(String::isNotBlank) ?: row.providerName
     val deviceIds = remember(detail, row) {
         val ids = detail?.devices?.map { it.stationId }?.filter(String::isNotBlank).orEmpty()
         ids.ifEmpty { row.stationIds }
@@ -134,24 +160,29 @@ internal fun ChargerSiteDetailScreen(
             !splitZones || zone == "all" || it.zone == zone || (zone == "north" && it.zone.isNullOrBlank())
         }
     }
+    val subtitleText = listOfNotNull(
+        row.providerName,
+        row.zoneLabel,
+        row.distanceMeters?.let { ChargerCore.shortDistanceLabel(it) },
+    ).joinToString(" · ")
 
     Box(Modifier.fillMaxSize().background(iris.ground)) {
         LiquidDetailScaffold(
             title = row.name,
-            subtitle = "${row.providerName} · 空闲 $freeCount / $totalCount",
+            subtitle = subtitleText,
             onBack = onBack,
+            modifier = Modifier.background(iris.ground),
             actions = {
-                FavoriteStation(favorited, onToggleFavorite)
                 LiquidCircleButton(
                     onClick = onRetry,
                     contentDescription = "刷新站点",
-                    size = 36.dp,
+                    size = 38.dp,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
                         contentDescription = null,
                         tint = iris.ink,
-                        modifier = Modifier.align(Alignment.Center).size(17.dp),
+                        modifier = Modifier.align(Alignment.Center).size(18.dp),
                     )
                 }
             },
@@ -162,57 +193,123 @@ internal fun ChargerSiteDetailScreen(
                     start = IrisDimens.SidePadding,
                     end = IrisDimens.SidePadding,
                     top = insets.calculateTopPadding() + 10.dp,
-                    bottom = bottomPadding + (if (jumpAppId != null) 78.dp else 20.dp),
+                    bottom = bottomPadding + 24.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item(key = "site_summary") {
                     IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(20.dp, 2.5f)) {
                         Column(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SiteStatPill("空闲", "$freeCount", chargerIdleInk(), Modifier.weight(1f))
-                                SiteStatPill("充电中", "$chargingCount", chargerBusyInk(), Modifier.weight(1f))
-                                SiteStatPill(
-                                    "故障/离线",
-                                    "$faultCount",
-                                    if (faultCount > 0) MaterialTheme.colorScheme.error else iris.grey,
-                                    Modifier.weight(1f),
-                                )
-                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "共 $deviceCount 台设备 · $totalCount 个插座",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = iris.grey,
-                                )
-                                if (!updatedLabel.isNullOrBlank()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ProviderTag(row.provider, row.providerName)
+                                    if (row.provider == "isfdz") {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(iris.chip)
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "快充兼容",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                                color = iris.slate,
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Icon(Icons.Outlined.LocationOn, null, tint = iris.grey, modifier = Modifier.size(12.dp))
                                     Text(
-                                        text = "更新 $updatedLabel",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        text = ChargerCore.shortDistanceLabel(row.distanceMeters),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 12.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
                                         color = iris.grey,
                                     )
                                 }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(iris.ground)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "$deviceCount 台设备 · 共 $totalCount 个充电口",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.sp,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = iris.slate,
+                                )
+                                if (!updatedClock.isNullOrBlank()) {
+                                    Text(
+                                        text = "更新于 $updatedClock",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = iris.grey,
+                                    )
+                                }
+                            }
+
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TintedSiteKpi(
+                                    label = "空闲可用",
+                                    value = "$freeCount",
+                                    valueColor = idle,
+                                    containerColor = idle.copy(alpha = 0.11f),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TintedSiteKpi(
+                                    label = "正在充电",
+                                    value = "$chargingCount",
+                                    valueColor = busy,
+                                    containerColor = busy.copy(alpha = 0.11f),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TintedSiteKpi(
+                                    label = "故障/离线",
+                                    value = "$faultCount",
+                                    valueColor = muted,
+                                    containerColor = iris.chip,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }
                 }
 
                 item(key = "site_actions_chips") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SiteActionChip(
                             icon = if (favorited) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                             label = if (favorited) "已收藏" else "收藏楼栋",
-                            accent = if (favorited) iris.hueRose else iris.ink,
+                            filledIris = favorited,
                             onClick = onToggleFavorite,
                         )
                         SiteActionChip(
@@ -222,7 +319,7 @@ internal fun ChargerSiteDetailScreen(
                                 watched -> "已订阅提醒"
                                 else -> "空了提醒我一次"
                             },
-                            accent = if (watched) iris.iris else iris.ink,
+                            filledIris = watched,
                             enabled = !watchBusy,
                             onClick = onToggleWatch,
                         )
@@ -240,7 +337,7 @@ internal fun ChargerSiteDetailScreen(
                             },
                         )
                         SiteActionChip(
-                            icon = Icons.Outlined.Map,
+                            icon = null,
                             label = "高德步行导航",
                             onClick = {
                                 val encoded = Uri.encode(navTarget)
@@ -258,7 +355,7 @@ internal fun ChargerSiteDetailScreen(
                             },
                         )
                         SiteActionChip(
-                            icon = Icons.Outlined.Map,
+                            icon = null,
                             label = "百度步行导航",
                             onClick = {
                                 val encoded = Uri.encode(navTarget)
@@ -278,72 +375,48 @@ internal fun ChargerSiteDetailScreen(
                         )
                         SiteActionChip(
                             icon = Icons.Outlined.Map,
-                            label = "在 3D 地图定位",
+                            label = "3D 地图",
                             onClick = onLocateMap,
                         )
                         SiteActionChip(
                             icon = Icons.Outlined.Share,
-                            label = "分享状态",
+                            label = "分享",
                             onClick = onShare,
                         )
                     }
                 }
 
-                item(key = "site_notice") {
-                    Surface(
-                        shape = CouiShape(14.dp, 2.5f),
-                        color = iris.card,
-                        border = BorderStroke(0.75.dp, iris.hairline),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = siteContent?.noticeTitle?.takeIf(String::isNotBlank) ?: "资费与使用须知",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = iris.ink,
-                            )
-                            if (siteContent != null && siteContent.rate.isNotBlank()) {
-                                Text(
-                                    text = siteContent.rate,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = iris.iris,
-                                )
-                            }
-                            siteContent?.rateDetails?.forEach { line ->
-                                if (line.isNotBlank()) {
-                                    Text(
-                                        text = line,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = iris.slate,
-                                        lineHeight = 16.sp,
-                                    )
-                                }
-                            }
-                            val noticeLines = siteContent?.noticeLines?.filter(String::isNotBlank).orEmpty()
-                            if (noticeLines.isNotEmpty()) {
-                                noticeLines.forEach { line ->
-                                    Text(
-                                        text = "• $line",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = iris.grey,
-                                        lineHeight = 18.sp,
-                                    )
-                                }
-                            } else {
-                                Text(
-                                    text = siteNoticeText?.takeIf(String::isNotBlank)
-                                        ?: "按电动车充电功率阶梯计费，扫码启动、充满自停；单口实时状态存在数秒延迟，请以现场指示灯为准。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = iris.grey,
-                                    lineHeight = 18.sp,
-                                )
-                            }
-                        }
+                // Editorial site content (only rendered if backend config or explicit notice has real content)
+                val hasBanner = siteContent != null && (
+                    siteContent.bannerImage.isNotBlank() ||
+                        siteContent.bannerTitle.isNotBlank() ||
+                        siteContent.rate.isNotBlank()
+                    )
+                val rateLines = siteContent?.rateDetails?.filter(String::isNotBlank).orEmpty()
+                val noticeLines = siteContent?.noticeLines?.filter(String::isNotBlank).orEmpty()
+                val hasNoticeImg = siteContent?.noticeImage?.isNotBlank() == true
+                val hasNoticeCard = noticeLines.isNotEmpty() || hasNoticeImg || !siteNoticeText.isNullOrBlank()
+
+                if (hasBanner && siteContent != null) {
+                    item(key = "site_banner") {
+                        SiteBannerCard(content = siteContent)
+                    }
+                }
+                if (rateLines.isNotEmpty()) {
+                    item(key = "site_rate_details") {
+                        SiteBulletCard(title = "充电资费", lines = rateLines)
+                    }
+                }
+                if (hasNoticeCard) {
+                    item(key = "site_notice") {
+                        val lines = if (noticeLines.isNotEmpty()) noticeLines
+                        else listOfNotNull(siteNoticeText?.takeIf(String::isNotBlank))
+                        SiteNoticeCard(
+                            title = siteContent?.noticeTitle?.takeIf(String::isNotBlank) ?: "充电须知",
+                            lines = lines,
+                            noticeImageUrl = siteContent?.noticeImage.orEmpty(),
+                            onZoomImage = { zoomedNoticeImage = it },
+                        )
                     }
                 }
 
@@ -393,17 +466,16 @@ internal fun ChargerSiteDetailScreen(
 
                         if (detail.devices.any { !it.connectors.isNullOrEmpty() }) {
                             item(key = "site_legend") {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        SocketBadge("空闲", chargerIdleInk())
-                                        SocketBadge("充电中", chargerBusyInk())
-                                        SocketBadge("故障 / 离线", iris.grey)
+                                IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(14.dp, 2.5f)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        LegendDotLabel("空闲 (可扫码)", idle)
+                                        LegendDotLabel("占用中 · 柱高=时长", busy)
+                                        LegendDotLabel("故障/离线", muted)
                                     }
-                                    Text(
-                                        text = "点击任意插口查看 12 小时进度、单口提醒与实况岛控制",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = iris.grey,
-                                    )
                                 }
                             }
                         }
@@ -468,30 +540,234 @@ internal fun ChargerSiteDetailScreen(
                                 )
                             }
                         }
+
+                        // Inline scan card (cc-jump-card)
+                        item(key = "site_jump_card") {
+                            IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(18.dp, 2.5f)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "去扫码充电",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
+                                            fontWeight = FontWeight.Bold,
+                                            color = iris.ink,
+                                        )
+                                        Text(
+                                            text = if (jumpAppId != null) "在 $jumpName 小程序扫码"
+                                            else "请到 ${row.providerName} 小程序扫码",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                            color = iris.grey,
+                                        )
+                                    }
+                                    if (jumpAppId != null) {
+                                        LiquidButton(
+                                            text = "打开小程序",
+                                            leadingIcon = Icons.Outlined.QrCodeScanner,
+                                            onClick = {
+                                                onJumpMiniProgram?.invoke()
+                                                openChargerMiniProgram(context, jumpAppId)
+                                            },
+                                            primary = true,
+                                            height = 38.dp,
+                                            contentPadding = PaddingValues(horizontal = 14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Footer stats note
+                        item(key = "site_footer_stats") {
+                            Text(
+                                text = "共 $totalCount 个插口 · 空闲 $freeCount · 充电中 $chargingCount · 故障 $faultOnlyCount · 离线 $offlineOnlyCount · 点击任意插口查看 12 小时进度与单口提醒",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = iris.grey,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             }
         }
+    }
 
-        if (jumpAppId != null) {
+    zoomedNoticeImage?.let { bmp ->
+        Dialog(
+            onDismissRequest = { zoomedNoticeImage = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(iris.ground.copy(alpha = 0.94f))
-                    .padding(horizontal = IrisDimens.SidePadding, vertical = 12.dp)
-                    .padding(bottom = bottomPadding.coerceAtMost(24.dp)),
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.92f))
+                    .clickable { zoomedNoticeImage = null },
+                contentAlignment = Alignment.Center,
             ) {
-                LiquidButton(
-                    text = "去扫码充电",
-                    leadingIcon = Icons.Outlined.QrCodeScanner,
-                    onClick = {
-                        onJumpMiniProgram?.invoke()
-                        openChargerMiniProgram(context, jumpAppId)
-                    },
-                    primary = true,
-                    height = 46.dp,
-                    modifier = Modifier.fillMaxWidth(),
+                Image(
+                    bitmap = bmp,
+                    contentDescription = "充电须知大图",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                )
+                LiquidCircleButton(
+                    onClick = { zoomedNoticeImage = null },
+                    contentDescription = "关闭预览",
+                    size = 40.dp,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(20.dp),
+                ) {
+                    Icon(Icons.Outlined.Close, null, Modifier.align(Alignment.Center).size(20.dp), tint = iris.ink)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TintedSiteKpi(
+    label: String,
+    value: String,
+    valueColor: Color,
+    containerColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val iris = IrisKeepsake.palette
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerColor)
+            .padding(horizontal = 6.dp, vertical = 11.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.headlineSmall.copy(
+                fontSize = 24.sp,
+                lineHeight = 26.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            fontWeight = FontWeight.Bold,
+            color = valueColor,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = iris.slate,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun SiteBannerCard(content: ChargerSiteContentItem) {
+    val iris = IrisKeepsake.palette
+    var bmp by remember(content.bannerImage) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(content.bannerImage) {
+        if (content.bannerImage.startsWith("https://", ignoreCase = true)) {
+            bmp = loadAnnouncementBitmap(content.bannerImage)
+        }
+    }
+    IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(16.dp, 2.5f)) {
+        if (bmp != null) {
+            Box(Modifier.fillMaxWidth().height(96.dp)) {
+                Image(
+                    bitmap = checkNotNull(bmp),
+                    contentDescription = content.bannerTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, iris.card.copy(alpha = 0.92f), iris.card),
+                            ),
+                        )
+                        .padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Text(
+                            text = content.bannerTitle,
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = iris.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
+                        if (content.rate.isNotBlank()) {
+                            Text(
+                                text = content.rate,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                                color = iris.slate,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = content.bannerTitle.ifBlank { "充电提示" },
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = iris.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                )
+                if (content.rate.isNotBlank()) {
+                    Text(
+                        text = content.rate,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                        color = iris.slate,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SiteBulletCard(title: String, lines: List<String>) {
+    val iris = IrisKeepsake.palette
+    IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(16.dp, 2.5f)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                fontWeight = FontWeight.Bold,
+                color = iris.ink,
+            )
+            lines.forEach { line ->
+                Text(
+                    text = "•  $line",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 20.sp),
+                    color = iris.body,
                 )
             }
         }
@@ -499,33 +775,111 @@ internal fun ChargerSiteDetailScreen(
 }
 
 @Composable
+private fun SiteNoticeCard(
+    title: String,
+    lines: List<String>,
+    noticeImageUrl: String,
+    onZoomImage: (ImageBitmap) -> Unit,
+) {
+    val iris = IrisKeepsake.palette
+    var thumb by remember(noticeImageUrl) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(noticeImageUrl) {
+        if (noticeImageUrl.startsWith("https://", ignoreCase = true)) {
+            thumb = loadAnnouncementBitmap(noticeImageUrl)
+        }
+    }
+    IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(16.dp, 2.5f)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                fontWeight = FontWeight.Bold,
+                color = iris.ink,
+            )
+            lines.forEach { line ->
+                Text(
+                    text = "•  $line",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 20.sp),
+                    color = iris.body,
+                )
+            }
+            thumb?.let { bmp ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .height(124.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(iris.ground)
+                        .clickable { onZoomImage(bmp) },
+                ) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = "充电须知配图（点击放大）",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegendDotLabel(label: String, color: Color) {
+    val iris = IrisKeepsake.palette
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = iris.slate,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun SiteActionChip(
-    icon: ImageVector,
+    icon: ImageVector?,
     label: String,
-    accent: Color = IrisKeepsake.palette.ink,
+    filledIris: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
+    val fg = when {
+        !enabled -> iris.grey
+        filledIris -> Color.White
+        else -> iris.ink
+    }
     Surface(
         shape = CircleShape,
-        color = iris.card,
-        border = BorderStroke(0.75.dp, iris.hairline),
+        color = if (filledIris) iris.iris else iris.card,
+        border = BorderStroke(0.75.dp, if (filledIris) iris.iris else iris.hairline),
         modifier = Modifier
             .clip(CircleShape)
             .clickable(enabled = enabled, onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, null, tint = if (enabled) accent else iris.grey, modifier = Modifier.size(15.dp))
+            if (icon != null) {
+                Icon(icon, null, tint = fg, modifier = Modifier.size(15.dp))
+            }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                 fontWeight = FontWeight.SemiBold,
-                color = if (enabled) accent else iris.grey,
+                color = fg,
                 maxLines = 1,
             )
         }

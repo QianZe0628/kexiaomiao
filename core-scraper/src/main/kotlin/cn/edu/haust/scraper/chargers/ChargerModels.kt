@@ -167,6 +167,12 @@ object ChargerCore {
         else -> null
     }
 
+    fun zoneDetailLabel(zone: String?): String? = when (zone) {
+        "north" -> "北侧区"
+        "south" -> "南侧区"
+        else -> null
+    }
+
     fun favKeyOf(provider: String, rawName: String, areaId: String? = null): String {
         if (provider.isBlank() || rawName.isBlank()) return ""
         return "$provider|$rawName|${areaId.orEmpty()}"
@@ -332,18 +338,42 @@ object ChargerCore {
         return ((used.toDouble() / totalPorts) * 100.0).roundToInt().coerceIn(0, 100)
     }
 
-    fun occupancyHint(row: ChargerSiteRow): String {
-        if (row.totalPorts <= 0) return "离线 / 无端口"
-        if (row.freePorts <= 0) {
-            val max = row.maxElapsedMinutes
-            return if (max != null && max > 0) "已满 · 最久已充 ${durationText(max)}" else "已满"
-        }
-        val pct = occupancyPercent(row.totalPorts, row.freePorts)
+    fun fullStationHint(maxElapsedMinutes: Int?): String {
+        if (maxElapsedMinutes == null || maxElapsedMinutes < 0) return "已满 · 无空闲口"
+        if (maxElapsedMinutes == 0) return "有插口刚起充 · 预计最多再 12 小时"
+        if (maxElapsedMinutes > CAP_MINUTES) return "最久已充 ${durationText(maxElapsedMinutes)}（已超过 12 小时）"
+        val remain = (CAP_MINUTES - maxElapsedMinutes).coerceAtLeast(0)
+        if (remain <= 0) return "有插口已充 12 小时 · 预计最多充 12 小时"
+        return "最久已充 ${durationText(maxElapsedMinutes)} · 预计最多再 ${durationText(remain)}"
+    }
+
+    fun occupancyLabel(totalPorts: Int, freePorts: Int): String {
+        if (totalPorts <= 0) return "未接入插口数据"
+        if (freePorts <= 0) return "已满 · 无空闲口"
+        val pct = occupancyPercent(totalPorts, freePorts)
         return when {
-            pct >= 90 -> "车位紧张"
-            pct >= 65 -> "余位适中"
-            else -> "空闲充足"
+            pct >= 90 -> "${pct}% 紧张占用"
+            pct < 60 -> "车位极充裕 · 推荐前往"
+            else -> "${pct}% 占用"
         }
+    }
+
+    fun occupancyHint(row: ChargerSiteRow): String {
+        if (row.totalPorts <= 0) return "未接入插口数据"
+        if (row.freePorts <= 0) return fullStationHint(row.maxElapsedMinutes)
+        return occupancyLabel(row.totalPorts, row.freePorts)
+    }
+
+    fun elapsedLabel(elapsedMinutes: Int?): String {
+        if (elapsedMinutes == null || elapsedMinutes < 0) return "充电时长未知"
+        if (elapsedMinutes > CAP_MINUTES) return "已充 ${durationText(elapsedMinutes)}（已超过 12 小时）"
+        return "已充 ${durationText(elapsedMinutes)} · 预计最多充 12 小时"
+    }
+
+    fun shortDistanceLabel(meters: Int?): String {
+        if (meters == null || meters < 0 || meters >= UNKNOWN_DISTANCE) return "—"
+        if (meters < 1000) return "$meters m"
+        return String.format(java.util.Locale.ROOT, "%.1f km", meters / 1000.0)
     }
 
     fun distanceLabel(meters: Int?): String {

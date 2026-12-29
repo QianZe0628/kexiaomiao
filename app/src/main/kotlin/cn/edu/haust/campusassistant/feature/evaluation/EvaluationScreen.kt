@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -35,8 +36,6 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.SolidColor
 import cn.edu.haust.campusassistant.feature.electives.ElectiveOfficialWebDialog
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -209,6 +209,16 @@ data class EvaluationUiState(
 )
 
 private fun parseEvalScore(raw: String): Double? = EvaluationEngine.parseScoreInput(raw)
+
+private fun fmtRuleNum(value: Double): String {
+    val rounded = round(value * 100.0) / 100.0
+    return if (rounded == rounded.toLong().toDouble()) rounded.toLong().toString()
+    else String.format(Locale.ROOT, "%.2f", rounded).trimEnd('0')
+}
+
+private fun highThresholdLabel(rules: EvaluationRulesUi): String =
+    if (rules.inclusiveHighThreshold) "${fmtRuleNum(rules.highThreshold)} 分及以上"
+    else "${fmtRuleNum(rules.highThreshold)} 分以上"
 
 private fun formatEvalScore(value: Double): String {
     val rounded = round(value * 100.0) / 100.0
@@ -445,11 +455,12 @@ fun EvaluationScreen(
         title = "终结性评教",
         subtitle = subtitle,
         onBack = onBack,
+        modifier = Modifier.background(IrisKeepsake.palette.ground),
         actions = {
             val iris = IrisKeepsake.palette
             Surface(
                 shape = CircleShape,
-                color = iris.chip,
+                color = iris.card,
                 border = BorderStroke(0.75.dp, iris.hairline),
                 modifier = Modifier
                     .clip(CircleShape)
@@ -459,8 +470,8 @@ fun EvaluationScreen(
                     text = "官方原页",
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                     style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = iris.ink,
+                    fontWeight = FontWeight.Bold,
+                    color = iris.iris,
                 )
             }
             LiquidCircleButton(
@@ -535,7 +546,7 @@ fun EvaluationScreen(
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ConfirmStatBox(
-                            "${formatEvalScore(state.rules.highThreshold)} 分及以上",
+                            highThresholdLabel(state.rules),
                             "${validation.highCount} / ${validation.maxHighCount} (${Math.round(validation.highRatio * 100)}%)",
                             Modifier.weight(1f),
                         )
@@ -770,9 +781,9 @@ fun EvaluationContent(
                                         fontWeight = FontWeight.Bold,
                                         color = iris.ink,
                                     )
-                                    val highPhrase = if (state.rules.inclusiveHighThreshold) "及以上" else "以上（不含${formatEvalScore(state.rules.highThreshold)}）"
+                                    val highPhrase = if (state.rules.inclusiveHighThreshold) "及以上" else "以上"
                                     Text(
-                                        text = "打分区间 ${formatEvalScore(state.rules.minScore)}–${formatEvalScore(state.rules.maxScore)} 分 · 任意两人分差 ≥ ${state.rules.minGap} · ${formatEvalScore(state.rules.highThreshold)} 分${highPhrase}占比 ≤ ${Math.round(state.rules.maxHighRatio * 100)}%（最多 ${validation.maxHighCount} 人）",
+                                        text = "打分区间 ${fmtRuleNum(state.rules.minScore)}–${fmtRuleNum(state.rules.maxScore)} 分 · 任意两人分差 ≥ ${fmtRuleNum(state.rules.minGap)} · ${fmtRuleNum(state.rules.highThreshold)} 分${highPhrase}占比 ≤ ${Math.round(state.rules.maxHighRatio * 100)}%（最多 ${validation.maxHighCount} 人）",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
                                         color = iris.slate,
                                     )
@@ -785,13 +796,13 @@ fun EvaluationContent(
                             ) {
                                 RulePill(
                                     value = "${validation.filledCount}/${validation.totalCount}",
-                                    label = "已填 (${formatEvalScore(state.rules.minScore)}-${formatEvalScore(state.rules.maxScore)})",
+                                    label = "已填 (${fmtRuleNum(state.rules.minScore)}-${fmtRuleNum(state.rules.maxScore)})",
                                     accent = if (validation.missingFields.isEmpty() && validation.outOfRangeFields.isEmpty()) okColor else iris.grey,
                                     modifier = Modifier.weight(1f),
                                 )
                                 RulePill(
                                     value = if (validation.gapConflictFields.isEmpty()) "达标" else "${validation.gapConflictFields.size} 项冲突",
-                                    label = "分差 ≥ ${state.rules.minGap}",
+                                    label = "分差 ≥ ${fmtRuleNum(state.rules.minGap)}",
                                     accent = when {
                                         validation.gapConflictFields.isNotEmpty() -> errColor
                                         validation.filledCount > 1 -> okColor
@@ -801,7 +812,7 @@ fun EvaluationContent(
                                 )
                                 RulePill(
                                     value = "${validation.highCount}/${validation.maxHighCount}",
-                                    label = "${formatEvalScore(state.rules.highThreshold)} 分及以上",
+                                    label = highThresholdLabel(state.rules),
                                     accent = when {
                                         validation.overHighQuota -> errColor
                                         validation.filledCount > 0 -> okColor
@@ -878,7 +889,7 @@ fun EvaluationContent(
                     val badgeText = when {
                         isConflict -> "分差不足"
                         isOutOfRange -> "超出区间"
-                        isHigh -> "${formatEvalScore(state.rules.highThreshold)}+"
+                        isHigh -> "${fmtRuleNum(state.rules.highThreshold)}+"
                         else -> null
                     }
                     val badgeColor = if (isConflict || isOutOfRange) errColor else iris.iris
@@ -937,67 +948,98 @@ fun EvaluationContent(
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 StepButton("-0.5") {
                                     onScoreChange(row.scoreField, clampEvaluationStep(rawScore, -0.5, state.rules))
                                 }
-                                OutlinedTextField(
-                                    value = rawScore,
-                                    onValueChange = { onScoreChange(row.scoreField, it) },
-                                    placeholder = {
-                                        Text(
-                                            "${formatEvalScore(state.rules.minScore)}-${formatEvalScore(state.rules.maxScore)}",
-                                            textAlign = TextAlign.Center,
+                                Surface(
+                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = iris.chip,
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = if (isConflict || isOutOfRange) errColor else iris.hairline,
+                                    ),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        BasicTextField(
+                                            value = rawScore,
+                                            onValueChange = { onScoreChange(row.scoreField, it) },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.titleSmall.copy(
+                                                fontSize = 15.sp,
+                                                color = iris.ink,
+                                                textAlign = TextAlign.Center,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            cursorBrush = SolidColor(iris.iris),
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                             modifier = Modifier.fillMaxWidth(),
+                                            decorationBox = { inner ->
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    if (rawScore.isEmpty()) {
+                                                        Text(
+                                                            "${fmtRuleNum(state.rules.minScore)}-${fmtRuleNum(state.rules.maxScore)}",
+                                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
+                                                            color = iris.grey,
+                                                        )
+                                                    }
+                                                    inner()
+                                                }
+                                            },
                                         )
-                                    },
-                                    isError = isConflict || isOutOfRange,
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.titleSmall.copy(
-                                        textAlign = TextAlign.Center,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = if (isConflict || isOutOfRange) errColor else iris.iris,
-                                        unfocusedBorderColor = if (isConflict || isOutOfRange) errColor else iris.hairline,
-                                        focusedContainerColor = iris.ground,
-                                        unfocusedContainerColor = iris.ground,
-                                    ),
-                                    modifier = Modifier.weight(1f),
-                                )
+                                    }
+                                }
                                 StepButton("+0.5") {
                                     onScoreChange(row.scoreField, clampEvaluationStep(rawScore, 0.5, state.rules))
                                 }
                             }
 
-                            OutlinedTextField(
-                                value = comments[row.contentField].orEmpty(),
-                                onValueChange = { next ->
-                                    onCommentChange(row.contentField, next.take(row.maxCommentLength))
-                                },
-                                placeholder = {
-                                    Text(
-                                        if (isMissing) "先填写分数，评语选填（最多${row.maxCommentLength}字）"
-                                        else "评语选填（最多${row.maxCommentLength}字）",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().height(34.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.Transparent,
+                                border = BorderStroke(0.75.dp, iris.hairline),
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    val commentVal = comments[row.contentField].orEmpty()
+                                    BasicTextField(
+                                        value = commentVal,
+                                        onValueChange = { next ->
+                                            onCommentChange(row.contentField, next.take(row.maxCommentLength))
+                                        },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 12.5.sp,
+                                            color = iris.ink,
+                                        ),
+                                        cursorBrush = SolidColor(iris.iris),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        decorationBox = { inner ->
+                                            Box {
+                                                if (commentVal.isEmpty()) {
+                                                    Text(
+                                                        if (isMissing) "先填写分数，评语选填（最多${row.maxCommentLength}字）"
+                                                        else "评语选填（最多${row.maxCommentLength}字）",
+                                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                                        color = iris.grey,
+                                                    )
+                                                }
+                                                inner()
+                                            }
+                                        },
                                     )
-                                },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodySmall,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = iris.iris,
-                                    unfocusedBorderColor = iris.hairline,
-                                    focusedContainerColor = iris.ground,
-                                    unfocusedContainerColor = iris.ground,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                                }
+                            }
                         }
                     }
                 }
@@ -1105,16 +1147,17 @@ private fun StepButton(label: String, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = iris.chip,
+        border = BorderStroke(0.75.dp, iris.hairline),
         modifier = Modifier
-            .height(48.dp)
-            .width(56.dp)
+            .height(36.dp)
+            .width(48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable { onClick() },
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp, fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
                 color = iris.ink,
             )

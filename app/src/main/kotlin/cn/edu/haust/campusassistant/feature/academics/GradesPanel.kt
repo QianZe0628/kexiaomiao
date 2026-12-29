@@ -17,16 +17,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -362,27 +362,40 @@ internal fun LazyListScope.gradesPanelItems(
 
     item(key = "${keyPrefix}_search") {
         val iris = IrisKeepsake.palette
-        OutlinedTextField(
-            value = panelState.query,
-            onValueChange = { panelState.query = it },
-            placeholder = {
-                Text(
-                    "搜索课程名、类别或代码…",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                    color = iris.grey,
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = iris.card,
+            border = BorderStroke(0.75.dp, iris.hairline),
+            modifier = Modifier.fillMaxWidth().height(38.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.Search, contentDescription = null, tint = iris.grey, modifier = Modifier.size(16.dp))
+                BasicTextField(
+                    value = panelState.query,
+                    onValueChange = { panelState.query = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, color = iris.ink),
+                    cursorBrush = SolidColor(iris.iris),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        Box {
+                            if (panelState.query.isEmpty()) {
+                                Text(
+                                    "搜索课程名、类别或代码…",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                    color = iris.grey,
+                                )
+                            }
+                            inner()
+                        }
+                    },
                 )
-            },
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = iris.grey) },
-            singleLine = true,
-            shape = CouiShape(14.dp, 2.5f),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = iris.iris,
-                unfocusedBorderColor = iris.hairline,
-                focusedContainerColor = iris.card,
-                unfocusedContainerColor = iris.card,
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        )
+            }
+        }
     }
 
     if (visibleGrades.isEmpty()) {

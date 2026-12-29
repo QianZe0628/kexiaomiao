@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,15 +26,16 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
@@ -42,14 +44,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,10 +60,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,8 +83,10 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
+import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
 import cn.edu.haust.campusassistant.data.CampusSnapshot
 import cn.edu.haust.campusassistant.feature.academics.BucketProgressStatus
+import cn.edu.haust.campusassistant.feature.academics.PublicElectiveAuditResult
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveBucketId
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveCard
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveCardMode
@@ -91,20 +98,29 @@ import java.util.Locale
 import kotlinx.coroutines.launch
 
 // 严格仅保存在内存；禁止写入 SharedPreferences / DataStore / Room / 文件
-private enum class CourseSelectionTab(val label: String) {
+enum class CourseSelectionTab(val label: String) {
     PUBLIC("公选课"),
     MAJOR("专业课"),
     TIMETABLE("选课课表"),
     ENROLLED("已选"),
 }
 
+data class ElectiveBannerUi(
+    val isError: Boolean,
+    val text: String,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null,
+)
+
 private val SORT_LABELS = mapOf(
-    ElectiveSortMode.ONLINE_FIRST to "线上优先",
-    ElectiveSortMode.CREDIT_DESC to "学分高优先",
-    ElectiveSortMode.NEED_FIRST to "缺口优先",
-    ElectiveSortMode.REMAIN_DESC to "余量多优先",
+    ElectiveSortMode.ONLINE_FIRST to "线上优先 · 按类分组",
+    ElectiveSortMode.CREDIT_DESC to "按类 · 学分从高到低",
+    ElectiveSortMode.NEED_FIRST to "缺口类别优先",
+    ElectiveSortMode.REMAIN_DESC to "剩余名额最多",
     ElectiveSortMode.NO_CONFLICT to "无冲突优先",
 )
+
+private val JUNK_PROFILE_NAME = Regex("""^(?:进入选课|选课限制|>{2,}|\s)+$""")
 
 private sealed interface PendingElectiveDialog {
     data class Conflict(val item: AnnotatedElectiveCourse) : PendingElectiveDialog
@@ -118,6 +134,27 @@ private sealed interface PendingElectiveDialog {
 private fun fmtElectiveCredit(value: Double): String =
     if (value == value.toLong().toDouble()) value.toLong().toString()
     else String.format(Locale.ROOT, "%.1f", value)
+
+private fun cleanProfileLabel(raw: String): String {
+    val trimmed = raw.trim().replace(Regex(""">+$"""), "").trim()
+    return if (trimmed.isEmpty() || JUNK_PROFILE_NAME.matches(raw.trim())) "" else trimmed
+}
+
+private fun displayProfileLabels(profiles: List<ElectiveProfile>): List<Pair<ElectiveProfile, String>> {
+    val counts = mutableMapOf<String, Int>()
+    for (prof in profiles) {
+        val key = prof.name.trim()
+        counts[key] = (counts[key] ?: 0) + 1
+    }
+    val seen = mutableMapOf<String, Int>()
+    return profiles.map { prof ->
+        val raw = prof.name.trim().ifBlank { "选课轮次" }
+        val total = counts[raw] ?: 1
+        val idx = (seen[raw] ?: 0) + 1
+        seen[raw] = idx
+        prof to if (total > 1) "$raw ($idx)" else raw
+    }
+}
 
 private fun ElectiveCourse.toRoundRef(profileId: String, term: String): RoundElectedCourseRef =
     RoundElectedCourseRef(
@@ -152,7 +189,6 @@ private fun ElectiveCourse.toTimetableCourseUi(
     seatText = seatText,
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CourseSelectionScreen(
     data: CampusSnapshot,
@@ -161,10 +197,10 @@ fun CourseSelectionScreen(
     onLogin: () -> Unit,
     onOpenEvaluation: (() -> Unit)? = null,
     onRefreshGrades: (() -> Unit)? = null,
+    onRefreshCourses: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val iris = IrisKeepsake.palette
     val scope = rememberCoroutineScope()
     val signedIn = data.username.isNotBlank()
     val roundElected by ElectiveSessionStore.roundElectedCourses.collectAsStateWithLifecycle()
@@ -180,8 +216,10 @@ fun CourseSelectionScreen(
     var otherElectedCourses by remember { mutableStateOf<List<ElectiveCourse>>(emptyList()) }
     var termCreditLimit by remember { mutableStateOf<Double?>(null) }
     var termCreditsElected by remember { mutableStateOf<Double?>(null) }
+    var baselineElectedCredits by remember { mutableDoubleStateOf(0.0) }
     var courseNote by remember { mutableStateOf<String?>(null) }
     var coursesStatus by remember { mutableStateOf("idle") }
+    var banner by remember { mutableStateOf<ElectiveBannerUi?>(null) }
 
     var activeTab by remember { mutableStateOf(CourseSelectionTab.PUBLIC) }
     var selectedBucket by remember(initialBucket) { mutableStateOf(initialBucket) }
@@ -190,9 +228,7 @@ fun CourseSelectionScreen(
     var hideConflicts by remember { mutableStateOf(false) }
     var onlyAvailable by remember { mutableStateOf(false) }
     var sortMode by remember { mutableStateOf(ElectiveSortMode.ONLINE_FIRST) }
-    var sortMenuOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var flatLimit by remember { mutableIntStateOf(60) }
 
     var operatingId by remember { mutableStateOf<String?>(null) }
     var pendingDialog by remember { mutableStateOf<PendingElectiveDialog?>(null) }
@@ -217,7 +253,16 @@ fun CourseSelectionScreen(
             otherElectedCourses = res.otherElectedCourses
             termCreditLimit = res.termCreditLimit
             termCreditsElected = res.termCreditsElected
+            baselineElectedCredits = res.courses.filter { it.elected || it.preElected }.sumOf { it.credits }
             syncSessionStore(profile, res.courses, res.otherElectedCourses)
+            if (res.message.isNotBlank()) {
+                banner = ElectiveBannerUi(
+                    isError = false,
+                    text = res.message,
+                    actionLabel = "打开官方原页",
+                    onAction = { officialWebUrl = profile.enterUrl },
+                )
+            }
         } else if (res.authRequired) {
             profilesStatus = "auth_required"
         }
@@ -228,12 +273,12 @@ fun CourseSelectionScreen(
         if (!reuseCatalog) {
             loadingCourses = true
             courseNote = null
+            banner = null
         }
         scope.launch {
             val res = EamsElectivesClient.fetchProfileCourses(profile.id, force = force, reuseCatalog = reuseCatalog)
             applyCourseResponse(profile, res)
             if (!reuseCatalog) loadingCourses = false
-            // 后台静默刷新实时余量
             if (!reuseCatalog && res.ok) {
                 val refreshed = EamsElectivesClient.fetchProfileCourses(profile.id, force = true, reuseCatalog = true)
                 if (activeProfile?.id == profile.id && refreshed.ok) {
@@ -248,6 +293,7 @@ fun CourseSelectionScreen(
         loadingProfiles = true
         statusMessage = null
         profilesStatus = "loading"
+        banner = null
         scope.launch {
             val res = EamsElectivesClient.fetchProfiles(force = force)
             profiles = res.profiles
@@ -256,7 +302,10 @@ fun CourseSelectionScreen(
             loadingProfiles = false
             if (res.ok && res.profiles.isNotEmpty()) {
                 val keep = activeProfile?.let { cur -> res.profiles.firstOrNull { it.id == cur.id } }
-                val target = keep ?: res.profiles.firstOrNull { it.open } ?: res.profiles.first()
+                val target = keep
+                    ?: res.profiles.firstOrNull { it.open && Regex("公选|通识").containsMatchIn(it.name) }
+                    ?: res.profiles.firstOrNull { it.open }
+                    ?: res.profiles.first()
                 loadProfileCourses(target, force = force)
             }
         }
@@ -269,6 +318,8 @@ fun CourseSelectionScreen(
         profiles = emptyList()
         termCreditLimit = null
         termCreditsElected = null
+        baselineElectedCredits = 0.0
+        banner = null
         if (signedIn) loadProfiles(force = false)
     }
 
@@ -302,88 +353,14 @@ fun CourseSelectionScreen(
         )
     }
 
-    val totalEnrolledCount = remember(annotated, otherElectedCourses) {
-        annotated.count { it.isSelected } + otherElectedCourses.size
+    val currentRoundCredits = remember(annotated) {
+        annotated.filter { it.isSelected }.sumOf { it.course.credits }
     }
-
-    val liveTermCredits = remember(annotated, otherElectedCourses, termCreditsElected) {
-        val currentSum = (annotated.filter { it.isSelected }.map { it.course } + otherElectedCourses)
-            .distinctBy { it.lessonId }
-            .sumOf { it.credits }
-        termCreditsElected?.takeIf { it > currentSum } ?: currentSum
-    }
-
-    val filterState = remember(activeTab, selectedBucket, onlyMissing, onlyOnline, hideConflicts, onlyAvailable, query, sortMode) {
-        ElectiveFilterState(
-            tab = when (activeTab) {
-                CourseSelectionTab.PUBLIC -> ElectiveTab.PUBLIC
-                CourseSelectionTab.MAJOR -> ElectiveTab.MAJOR
-                CourseSelectionTab.ENROLLED -> ElectiveTab.ENROLLED
-                CourseSelectionTab.TIMETABLE -> ElectiveTab.PUBLIC
-            },
-            bucket = if (activeTab == CourseSelectionTab.PUBLIC) selectedBucket else null,
-            onlyMissing = activeTab == CourseSelectionTab.PUBLIC && onlyMissing,
-            onlyOnline = onlyOnline,
-            hideConflicts = hideConflicts,
-            onlyAvailable = onlyAvailable,
-            query = query,
-            sortMode = sortMode,
-        )
-    }
-
-    val filteredCourses = remember(annotated, filterState) {
-        ElectivesEngine.filterAndSortElectiveCourses(annotated, filterState)
-    }
-
-    val publicGroups = remember(filteredCourses, activeTab) {
-        if (activeTab == CourseSelectionTab.PUBLIC) ElectivesEngine.groupPublicElectiveCourses(filteredCourses)
-        else emptyList()
-    }
-
-    val timetableGridUi = remember(annotated, otherElectedCourses, liveTermCredits, termCreditLimit) {
-        val raw = ElectivesEngine.buildElectiveTimetableGrid(annotated, otherElectedCourses)
-        val otherIds = otherElectedCourses.map { it.lessonId }.toSet()
-        val annotatedMap = annotated.associateBy { it.course.lessonId }
-        val unitsUi = raw.units.map { u ->
-            ElectiveTimetableUnitUi(
-                unit = u.unit,
-                label = u.label,
-                isNoonBreak = u.unit == 13 || u.unit == 14,
-            )
-        }
-        val cellsUi = raw.cells.mapValues { (_, block) ->
-            when (block.kind) {
-                ElectiveTimetableKind.EMPTY -> ElectiveTimetableCellUi.Empty
-                ElectiveTimetableKind.SPANNED -> ElectiveTimetableCellUi.Spanned
-                else -> ElectiveTimetableCellUi.Block(
-                    weekday = block.weekday,
-                    startUnit = block.startUnit,
-                    endUnit = block.endUnit,
-                    rowSpan = block.rowSpan,
-                    scheduled = block.scheduled.map { c ->
-                        c.toTimetableCourseUi(fromOtherRound = c.lessonId in otherIds)
-                    },
-                    candidates = block.candidates.map { a ->
-                        val seat = seatLabel(a.course)
-                        a.course.toTimetableCourseUi(
-                            hasConflict = a.hasConflict,
-                            fillsMissingBucket = a.fillsMissingBucket,
-                            seatText = seat,
-                        )
-                    },
-                )
-            }
-        }
-        ElectiveTimetableGridUi(
-            units = unitsUi,
-            cells = cellsUi,
-            unscheduledScheduled = raw.unscheduledScheduled.map { c ->
-                c.toTimetableCourseUi(fromOtherRound = c.lessonId in otherIds)
-            },
-            unscheduledCandidateCount = raw.unscheduledCandidateCount,
-            termCredits = liveTermCredits,
-            termCreditLimit = termCreditLimit,
-        )
+    val liveTermCredits = remember(termCreditsElected, currentRoundCredits, baselineElectedCredits, annotated, otherElectedCourses) {
+        termCreditsElected?.let { base -> (base + (currentRoundCredits - baselineElectedCredits)).coerceAtLeast(0.0) }
+            ?: (annotated.filter { it.isSelected }.map { it.course } + otherElectedCourses)
+                .distinctBy { it.lessonId }
+                .sumOf { it.credits }
     }
 
     fun executeOperate(item: AnnotatedElectiveCourse, elect: Boolean) {
@@ -391,18 +368,19 @@ fun CourseSelectionScreen(
         if (operatingId != null) return
         val lessonId = item.course.lessonId
         operatingId = lessonId
+        banner = null
         scope.launch {
             val res = EamsElectivesClient.operateCourse(prof.id, lessonId, elect)
             operatingId = null
-            Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
             if (res.ok) {
+                Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
                 courses = courses.map {
                     if (it.lessonId == lessonId) {
                         it.copy(elected = elect, preElected = if (elect) it.preElected else false)
                     } else it
                 }
                 syncSessionStore(prof, courses, otherElectedCourses)
-                // 静默拉取最新余量与已选态
+                onRefreshCourses?.invoke()
                 val refreshed = EamsElectivesClient.fetchProfileCourses(prof.id, force = true, reuseCatalog = true)
                 if (activeProfile?.id == prof.id && refreshed.ok) {
                     applyCourseResponse(prof, refreshed)
@@ -411,6 +389,39 @@ fun CourseSelectionScreen(
                 pendingDialog = PendingElectiveDialog.Captcha(res.message, prof.enterUrl)
             } else if (res.authRequired) {
                 profilesStatus = "auth_required"
+                banner = ElectiveBannerUi(
+                    isError = true,
+                    text = res.message.ifBlank { "教务登录已过期，请重新登录" },
+                    actionLabel = "重新登录",
+                    onAction = onLogin,
+                )
+            } else if (res.status == "eval_required") {
+                coursesStatus = "eval_required"
+                banner = ElectiveBannerUi(
+                    isError = false,
+                    text = res.message.ifBlank { "请先完成本学期终结性评教" },
+                    actionLabel = if (onOpenEvaluation != null) "去完成评教" else "打开官方原页",
+                    onAction = { onOpenEvaluation?.invoke() ?: run { officialWebUrl = prof.enterUrl } },
+                )
+            } else if (res.status == "error") {
+                // 结果不明确：自动重拉实时已选状态核对是否实际成功
+                val check = EamsElectivesClient.fetchProfileCourses(prof.id, force = true, reuseCatalog = true)
+                if (activeProfile?.id == prof.id && check.ok) {
+                    applyCourseResponse(prof, check)
+                }
+                banner = ElectiveBannerUi(
+                    isError = false,
+                    text = res.message.ifBlank { "未能确认操作结果，已自动刷新已选课程，请核对后再决定是否重试。" },
+                    actionLabel = "打开官方原页",
+                    onAction = { officialWebUrl = prof.enterUrl },
+                )
+            } else {
+                banner = ElectiveBannerUi(
+                    isError = true,
+                    text = res.message.ifBlank { "教务拒绝了本次操作" },
+                    actionLabel = "刷新已选课程",
+                    onAction = { loadProfileCourses(prof, force = true, reuseCatalog = true) },
+                )
             }
         }
     }
@@ -422,14 +433,14 @@ fun CourseSelectionScreen(
             return
         }
         when {
-            item.duplicateKind == ElectiveDuplicateKind.ALREADY_PASSED ->
-                pendingDialog = PendingElectiveDialog.Duplicate(item)
-            item.hasConflict ->
-                pendingDialog = PendingElectiveDialog.Conflict(item)
-            item.course.isPublicElective && item.bucketStatus != null && item.bucketStatus != BucketProgressStatus.MISSING ->
-                pendingDialog = PendingElectiveDialog.BucketDone(item)
             item.isFull ->
                 pendingDialog = PendingElectiveDialog.Full(item)
+            item.hasConflict ->
+                pendingDialog = PendingElectiveDialog.Conflict(item)
+            item.duplicateKind == ElectiveDuplicateKind.ALREADY_PASSED ->
+                pendingDialog = PendingElectiveDialog.Duplicate(item)
+            item.course.isPublicElective && item.bucketStatus != null && item.bucketStatus != BucketProgressStatus.MISSING ->
+                pendingDialog = PendingElectiveDialog.BucketDone(item)
             else -> executeOperate(item, elect = true)
         }
     }
@@ -438,375 +449,61 @@ fun CourseSelectionScreen(
     val isAuthRequired = !signedIn || profilesStatus == "auth_required" || coursesStatus == "auth_required"
     val isNotOpen = coursesStatus == "not_open" || (activeProfile != null && !activeProfile!!.open && courses.isEmpty())
 
-    LiquidDetailScaffold(
-        title = "选课中心",
-        subtitle = activeProfile?.name?.take(16) ?: "直连教务 · 仅内存计算",
-        onBack = onBack,
-        modifier = Modifier.background(iris.ground),
-        actions = {
-            LiquidButton(
-                text = "官方原页",
-                onClick = { officialWebUrl = activeProfile?.enterUrl ?: EamsElectivesClient.PORTAL_URL },
-                primary = false,
-                leadingIcon = Icons.Outlined.Language,
-                height = 36.dp,
-                contentPadding = PaddingValues(horizontal = 10.dp),
-            )
-            LiquidCircleButton(
-                onClick = {
-                    val cur = activeProfile
-                    if (cur != null) loadProfileCourses(cur, force = true) else loadProfiles(force = true)
-                },
-                size = 36.dp,
-                contentDescription = "刷新选课",
-            ) {
-                Icon(Icons.Outlined.Refresh, null, Modifier.align(Alignment.Center).size(18.dp), tint = iris.ink)
-            }
+    CourseSelectionContent(
+        profiles = profiles,
+        activeProfile = activeProfile,
+        annotated = annotated,
+        otherElectedCourses = otherElectedCourses,
+        liveAudit = liveAudit,
+        termCreditLimit = termCreditLimit,
+        liveTermCredits = liveTermCredits,
+        activeRoundTerm = activeRoundTerm,
+        loading = loadingProfiles || loadingCourses,
+        loadingCourses = loadingCourses,
+        operatingId = operatingId,
+        statusMessage = courseNote ?: statusMessage,
+        banner = banner,
+        isAuthRequired = isAuthRequired,
+        signedIn = signedIn,
+        isEvalRequired = isEvalRequired,
+        isNoProfiles = activeProfile == null && !loadingProfiles,
+        isNotOpen = isNotOpen,
+        activeTab = activeTab,
+        onTabChange = { activeTab = it },
+        selectedBucket = selectedBucket,
+        onSelectBucket = { selectedBucket = it },
+        onlyMissing = onlyMissing,
+        onToggleMissing = { onlyMissing = !onlyMissing },
+        onlyOnline = onlyOnline,
+        onToggleOnline = { onlyOnline = !onlyOnline },
+        hideConflicts = hideConflicts,
+        onToggleHideConflicts = { hideConflicts = !hideConflicts },
+        onlyAvailable = onlyAvailable,
+        onToggleAvailable = { onlyAvailable = !onlyAvailable },
+        sortMode = sortMode,
+        onSortModeChange = { sortMode = it },
+        query = query,
+        onQueryChange = { query = it },
+        bottomPadding = bottomPadding,
+        onSelectProfile = { prof -> if (activeProfile?.id != prof.id) loadProfileCourses(prof, force = false) },
+        onRefresh = {
+            val cur = activeProfile
+            if (cur != null) loadProfileCourses(cur, force = true) else loadProfiles(force = true)
         },
-    ) { insets ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = IrisDimens.SidePadding,
-                top = insets.calculateTopPadding() + 8.dp,
-                end = IrisDimens.SidePadding,
-                bottom = bottomPadding + 24.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(11.dp),
-        ) {
-            item(key = "cs_privacy") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Outlined.Shield, null, tint = iris.iris, modifier = Modifier.size(14.dp))
-                    Text(
-                        text = "直连教务 · 仅内存计算 · 零信息存储",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                        color = iris.grey,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (activeRoundTerm.isNotBlank()) {
-                        Text(
-                            text = activeRoundTerm,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = iris.grey,
-                        )
-                    }
-                }
-            }
-
-            if (loadingProfiles || loadingCourses) {
-                item(key = "cs_loading_bar") {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
-                        color = iris.iris,
-                        trackColor = iris.chip,
-                    )
-                }
-            }
-
-            if (profiles.size > 1) {
-                item(key = "cs_rounds") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        profiles.forEach { prof ->
-                            LiquidChip(
-                                text = prof.name,
-                                selected = activeProfile?.id == prof.id,
-                                onClick = {
-                                    if (activeProfile?.id != prof.id) {
-                                        loadProfileCourses(prof, force = false)
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            item(key = "cs_audit_expanded") {
-                PublicElectiveCard(
-                    audit = liveAudit,
-                    mode = if (activeTab == CourseSelectionTab.PUBLIC && !isEvalRequired && !isAuthRequired && courses.isNotEmpty()) {
-                        PublicElectiveCardMode.INTERACTIVE
-                    } else {
-                        PublicElectiveCardMode.EXPANDED
-                    },
-                    activeBucket = selectedBucket,
-                    onSelectBucket = { selectedBucket = it },
-                    onOpenElectivesForBucket = { bucket ->
-                        selectedBucket = bucket
-                        activeTab = CourseSelectionTab.PUBLIC
-                    },
-                    onSyncGrades = onRefreshGrades,
-                )
-            }
-
-            when {
-                isAuthRequired -> {
-                    item(key = "cs_auth") {
-                        ElectiveStateCard(
-                            title = if (!signedIn) "请先登录教务系统" else "教务登录已过期",
-                            subtitle = "选课中心直接复用本机教务登录态访问河科大教务系统，所有选课数据仅在内存计算。",
-                            primaryLabel = "前往登录教务",
-                            onPrimary = onLogin,
-                            secondaryLabel = "打开官方原页",
-                            onSecondary = { officialWebUrl = EamsElectivesClient.PORTAL_URL },
-                        )
-                    }
-                }
-
-                isEvalRequired -> {
-                    item(key = "cs_eval_required") {
-                        ElectiveStateCard(
-                            title = "请先完成本学期评教",
-                            subtitle = courseNote ?: statusMessage ?: "教务系统要求先完成终结性评教后方可进入选课。",
-                            primaryLabel = if (onOpenEvaluation != null) "前往终结性评教" else "重新检查",
-                            onPrimary = { onOpenEvaluation?.invoke() ?: loadProfiles(force = true) },
-                            secondaryLabel = "打开官方原页",
-                            onSecondary = { officialWebUrl = activeProfile?.enterUrl ?: EamsElectivesClient.PORTAL_URL },
-                        )
-                    }
-                }
-
-                activeProfile == null && !loadingProfiles -> {
-                    item(key = "cs_no_profiles") {
-                        ElectiveStateCard(
-                            title = "当前不在教务选课开放时间",
-                            subtitle = statusMessage ?: "暂未读取到开放的选课轮次，可重新检查或打开官方原页核对。",
-                            primaryLabel = "重新检查",
-                            onPrimary = { loadProfiles(force = true) },
-                            secondaryLabel = "打开官方原页",
-                            onSecondary = { officialWebUrl = EamsElectivesClient.PORTAL_URL },
-                        )
-                    }
-                }
-
-                isNotOpen && !loadingCourses -> {
-                    item(key = "cs_not_open") {
-                        ElectiveStateCard(
-                            title = "当前不在教务选课开放时间",
-                            subtitle = courseNote ?: "当前轮次未开放或暂无可选课程，可切换上方轮次或前往官方原页核对。",
-                            primaryLabel = "重新检查",
-                            onPrimary = {
-                                val cur = activeProfile
-                                if (cur != null) loadProfileCourses(cur, force = true) else loadProfiles(force = true)
-                            },
-                            secondaryLabel = "打开官方原页",
-                            onSecondary = { officialWebUrl = activeProfile?.enterUrl ?: EamsElectivesClient.PORTAL_URL },
-                        )
-                    }
-                }
-
-                else -> {
-                    item(key = "cs_tabs") {
-                        val labels = listOf(
-                            CourseSelectionTab.PUBLIC.label,
-                            CourseSelectionTab.MAJOR.label,
-                            CourseSelectionTab.TIMETABLE.label,
-                            "已选 ($totalEnrolledCount)",
-                        )
-                        LiquidSegmentedControl(
-                            items = labels,
-                            selectedIndex = activeTab.ordinal,
-                            onSelect = { activeTab = CourseSelectionTab.entries[it] },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    if (activeTab == CourseSelectionTab.TIMETABLE) {
-                        item(key = "cs_timetable") {
-                            ElectiveTimetableSection(
-                                grid = timetableGridUi,
-                                operatingLessonId = operatingId,
-                                onElectCourse = { ttCourse ->
-                                    annotated.firstOrNull { it.course.lessonId == ttCourse.lessonId }
-                                        ?.let(::handleCourseAction)
-                                },
-                                onDropCourse = { ttCourse ->
-                                    annotated.firstOrNull { it.course.lessonId == ttCourse.lessonId }
-                                        ?.let(::handleCourseAction)
-                                },
-                                onViewOnlineCandidates = {
-                                    activeTab = CourseSelectionTab.PUBLIC
-                                    onlyOnline = true
-                                },
-                            )
-                        }
-                    } else {
-                        item(key = "cs_toolbar") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    LiquidChip(
-                                        text = "排序：${SORT_LABELS[sortMode] ?: "线上优先"}",
-                                        selected = sortMenuOpen,
-                                        leadingIcon = Icons.Outlined.Tune,
-                                        onClick = { sortMenuOpen = !sortMenuOpen },
-                                    )
-                                    if (activeTab == CourseSelectionTab.PUBLIC) {
-                                        LiquidChip(
-                                            text = "只看缺口",
-                                            selected = onlyMissing,
-                                            onClick = { onlyMissing = !onlyMissing },
-                                        )
-                                    }
-                                    LiquidChip(
-                                        text = "仅线上",
-                                        selected = onlyOnline,
-                                        onClick = { onlyOnline = !onlyOnline },
-                                    )
-                                    LiquidChip(
-                                        text = "隐藏冲突",
-                                        selected = hideConflicts,
-                                        onClick = { hideConflicts = !hideConflicts },
-                                    )
-                                    LiquidChip(
-                                        text = "有余量",
-                                        selected = onlyAvailable,
-                                        onClick = { onlyAvailable = !onlyAvailable },
-                                    )
-                                }
-                                if (sortMenuOpen) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        ElectiveSortMode.entries.forEach { mode ->
-                                            LiquidChip(
-                                                text = SORT_LABELS[mode] ?: mode.name,
-                                                selected = sortMode == mode,
-                                                onClick = {
-                                                    sortMode = mode
-                                                    sortMenuOpen = false
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = query,
-                                    onValueChange = { query = it },
-                                    placeholder = { Text("搜索课程名、教师、类别或代码…") },
-                                    leadingIcon = { Icon(Icons.Outlined.Search, null, tint = iris.grey) },
-                                    singleLine = true,
-                                    shape = CouiShape(14.dp, 2.5f),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = iris.card,
-                                        unfocusedContainerColor = iris.card,
-                                        focusedBorderColor = iris.iris,
-                                        unfocusedBorderColor = iris.hairline,
-                                    ),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
-
-                        if (!courseNote.isNullOrBlank()) {
-                            item(key = "cs_course_note") {
-                                IrisCard(Modifier.fillMaxWidth()) {
-                                    Text(courseNote!!, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = iris.body)
-                                }
-                            }
-                        }
-
-                        if (activeTab == CourseSelectionTab.PUBLIC && publicGroups.isNotEmpty()) {
-                            publicGroups.forEach { group ->
-                                val bucketTitle = group.bucket?.label ?: "其他公选课"
-                                item(key = "grp_${group.bucket?.name ?: "other"}") {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, start = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = bucketTitle,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = iris.ink,
-                                        )
-                                        Text(
-                                            text = "${group.courses.size} 门",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                            color = iris.grey,
-                                        )
-                                    }
-                                }
-                                items(group.courses.take(flatLimit), key = { "pub_${it.course.lessonId}" }) { item ->
-                                    AnnotatedCourseCard(
-                                        item = item,
-                                        busy = operatingId == item.course.lessonId,
-                                        anyBusy = operatingId != null,
-                                        onAction = { handleCourseAction(item) },
-                                    )
-                                }
-                            }
-                        } else if (filteredCourses.isEmpty() && !(activeTab == CourseSelectionTab.ENROLLED && otherElectedCourses.isNotEmpty())) {
-                            item(key = "cs_empty") {
-                                IrisCard(Modifier.fillMaxWidth()) {
-                                    Text(
-                                        text = if (activeTab == CourseSelectionTab.ENROLLED) {
-                                            "本轮暂未选入课程，切换到「公选课」或「专业课」即可浏览。"
-                                        } else {
-                                            "没有符合当前筛选条件的课程，可尝试取消筛选或更换关键词。"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = iris.grey,
-                                        modifier = Modifier.fillMaxWidth().padding(20.dp),
-                                        textAlign = TextAlign.Center,
-                                    )
-                                }
-                            }
-                        } else {
-                            items(filteredCourses.take(flatLimit), key = { "c_${it.course.lessonId}" }) { item ->
-                                AnnotatedCourseCard(
-                                    item = item,
-                                    busy = operatingId == item.course.lessonId,
-                                    anyBusy = operatingId != null,
-                                    onAction = { handleCourseAction(item) },
-                                )
-                            }
-                            if (filteredCourses.size > flatLimit) {
-                                item(key = "cs_more") {
-                                    LiquidButton(
-                                        text = "加载更多（已显示 $flatLimit / ${filteredCourses.size} 门）",
-                                        onClick = { flatLimit += 60 },
-                                        primary = false,
-                                        height = 38.dp,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                            }
-                        }
-
-                        if (activeTab == CourseSelectionTab.ENROLLED && otherElectedCourses.isNotEmpty()) {
-                            item(key = "cs_other_head") {
-                                Text(
-                                    text = "其他轮次已选 / 预选（${otherElectedCourses.size} 门，可在「选课课表」查看占位）",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = iris.slate,
-                                    modifier = Modifier.padding(top = 6.dp, start = 2.dp),
-                                )
-                            }
-                            items(otherElectedCourses, key = { "other_${it.lessonId}" }) { course ->
-                                OtherRoundCourseCard(course)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+        onOpenPortal = { officialWebUrl = activeProfile?.enterUrl ?: EamsElectivesClient.PORTAL_URL },
+        onLogin = onLogin,
+        onOpenEvaluation = onOpenEvaluation,
+        onRefreshGrades = onRefreshGrades,
+        onCourseAction = ::handleCourseAction,
+        onViewOnlineCandidates = {
+            activeTab = CourseSelectionTab.PUBLIC
+            onlyOnline = true
+        },
+        onBack = onBack,
+    )
 
     pendingDialog?.let { dlg ->
+        val iris = IrisKeepsake.palette
         when (dlg) {
             is PendingElectiveDialog.Conflict -> {
                 AlertDialog(
@@ -826,18 +523,9 @@ fun CourseSelectionScreen(
                             )
                         }
                     },
-                    dismissButton = {
-                        LiquidButton("取消", { pendingDialog = null }, primary = false, height = 38.dp)
-                    },
+                    dismissButton = { LiquidButton("取消", { pendingDialog = null }, primary = false, height = 38.dp) },
                     confirmButton = {
-                        LiquidButton(
-                            "仍要提交教务",
-                            {
-                                pendingDialog = null
-                                executeOperate(dlg.item, elect = true)
-                            },
-                            height = 38.dp,
-                        )
+                        LiquidButton("仍要提交教务", { pendingDialog = null; executeOperate(dlg.item, true) }, height = 38.dp)
                     },
                 )
             }
@@ -855,10 +543,7 @@ fun CourseSelectionScreen(
                     },
                     dismissButton = { LiquidButton("取消", { pendingDialog = null }, primary = false, height = 38.dp) },
                     confirmButton = {
-                        LiquidButton("确认仍要选", {
-                            pendingDialog = null
-                            executeOperate(dlg.item, elect = true)
-                        }, height = 38.dp)
+                        LiquidButton("确认仍要选", { pendingDialog = null; executeOperate(dlg.item, true) }, height = 38.dp)
                     },
                 )
             }
@@ -881,10 +566,7 @@ fun CourseSelectionScreen(
                     },
                     dismissButton = { LiquidButton("取消", { pendingDialog = null }, primary = false, height = 38.dp) },
                     confirmButton = {
-                        LiquidButton("确认仍要选", {
-                            pendingDialog = null
-                            executeOperate(dlg.item, elect = true)
-                        }, height = 38.dp)
+                        LiquidButton("确认仍要选", { pendingDialog = null; executeOperate(dlg.item, true) }, height = 38.dp)
                     },
                 )
             }
@@ -902,10 +584,7 @@ fun CourseSelectionScreen(
                     },
                     dismissButton = { LiquidButton("取消", { pendingDialog = null }, primary = false, height = 38.dp) },
                     confirmButton = {
-                        LiquidButton("仍要提交教务", {
-                            pendingDialog = null
-                            executeOperate(dlg.item, elect = true)
-                        }, height = 38.dp)
+                        LiquidButton("仍要提交教务", { pendingDialog = null; executeOperate(dlg.item, true) }, height = 38.dp)
                     },
                 )
             }
@@ -923,15 +602,7 @@ fun CourseSelectionScreen(
                     },
                     dismissButton = { LiquidButton("再想想", { pendingDialog = null }, primary = false, height = 38.dp) },
                     confirmButton = {
-                        LiquidButton(
-                            "确认退选",
-                            {
-                                pendingDialog = null
-                                executeOperate(dlg.item, elect = false)
-                            },
-                            accentColor = iris.hueRose,
-                            height = 38.dp,
-                        )
+                        LiquidButton("确认退选", { pendingDialog = null; executeOperate(dlg.item, false) }, accentColor = iris.hueRose, height = 38.dp)
                     },
                 )
             }
@@ -959,8 +630,664 @@ fun CourseSelectionScreen(
     }
 }
 
-private fun seatLabel(course: ElectiveCourse): String = when {
-    course.stdCount != null && course.limitCount != null -> "${course.stdCount}/${course.limitCount}"
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CourseSelectionContent(
+    profiles: List<ElectiveProfile>,
+    activeProfile: ElectiveProfile?,
+    annotated: List<AnnotatedElectiveCourse>,
+    otherElectedCourses: List<ElectiveCourse>,
+    liveAudit: PublicElectiveAuditResult,
+    termCreditLimit: Double?,
+    liveTermCredits: Double,
+    activeRoundTerm: String,
+    loading: Boolean = false,
+    loadingCourses: Boolean = false,
+    operatingId: String? = null,
+    statusMessage: String? = null,
+    banner: ElectiveBannerUi? = null,
+    isAuthRequired: Boolean = false,
+    signedIn: Boolean = true,
+    isEvalRequired: Boolean = false,
+    isNoProfiles: Boolean = false,
+    isNotOpen: Boolean = false,
+    activeTab: CourseSelectionTab = CourseSelectionTab.PUBLIC,
+    onTabChange: (CourseSelectionTab) -> Unit = {},
+    selectedBucket: PublicElectiveBucketId? = null,
+    onSelectBucket: (PublicElectiveBucketId?) -> Unit = {},
+    onlyMissing: Boolean = false,
+    onToggleMissing: () -> Unit = {},
+    onlyOnline: Boolean = false,
+    onToggleOnline: () -> Unit = {},
+    hideConflicts: Boolean = false,
+    onToggleHideConflicts: () -> Unit = {},
+    onlyAvailable: Boolean = false,
+    onToggleAvailable: () -> Unit = {},
+    sortMode: ElectiveSortMode = ElectiveSortMode.ONLINE_FIRST,
+    onSortModeChange: (ElectiveSortMode) -> Unit = {},
+    query: String = "",
+    onQueryChange: (String) -> Unit = {},
+    bottomPadding: Dp = 24.dp,
+    onSelectProfile: (ElectiveProfile) -> Unit = {},
+    onRefresh: () -> Unit = {},
+    onOpenPortal: () -> Unit = {},
+    onLogin: () -> Unit = {},
+    onOpenEvaluation: (() -> Unit)? = null,
+    onRefreshGrades: (() -> Unit)? = null,
+    onCourseAction: (AnnotatedElectiveCourse) -> Unit = {},
+    onViewOnlineCandidates: () -> Unit = {},
+    onBack: () -> Unit = {},
+) {
+    val iris = IrisKeepsake.palette
+    val dark = LocalIsDarkTheme.current
+    val okGreen = if (dark) Color(0xFF4ADE80) else Color(0xFF188C54)
+    val warnInk = if (dark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val errInk = if (dark) Color(0xFFFB7185) else Color(0xFFC2354A)
+
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    var collapsedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var flatLimit by remember(activeProfile?.id, activeTab, selectedBucket, query, sortMode, onlyMissing, onlyOnline, hideConflicts, onlyAvailable) {
+        mutableIntStateOf(60)
+    }
+
+    val labeledProfiles = remember(profiles) { displayProfileLabels(profiles) }
+    val cleanSub = cleanProfileLabel(activeProfile?.name.orEmpty()).ifBlank {
+        activeRoundTerm.ifBlank { "直连教务 · 仅内存计算" }
+    }
+
+    val totalEnrolledCount = remember(annotated, otherElectedCourses) {
+        annotated.count { it.isSelected } + otherElectedCourses.size
+    }
+
+    val filterState = remember(activeTab, selectedBucket, onlyMissing, onlyOnline, hideConflicts, onlyAvailable, query, sortMode) {
+        ElectiveFilterState(
+            tab = when (activeTab) {
+                CourseSelectionTab.PUBLIC -> ElectiveTab.PUBLIC
+                CourseSelectionTab.MAJOR -> ElectiveTab.MAJOR
+                CourseSelectionTab.ENROLLED -> ElectiveTab.ENROLLED
+                CourseSelectionTab.TIMETABLE -> ElectiveTab.PUBLIC
+            },
+            bucket = if (activeTab == CourseSelectionTab.PUBLIC) selectedBucket else null,
+            onlyMissing = activeTab == CourseSelectionTab.PUBLIC && onlyMissing,
+            onlyOnline = onlyOnline,
+            hideConflicts = hideConflicts,
+            onlyAvailable = onlyAvailable,
+            query = query,
+            sortMode = sortMode,
+        )
+    }
+    val filteredCourses = remember(annotated, filterState) {
+        ElectivesEngine.filterAndSortElectiveCourses(annotated, filterState)
+    }
+    val shouldGroupPublic = activeTab == CourseSelectionTab.PUBLIC &&
+        selectedBucket == null &&
+        sortMode != ElectiveSortMode.REMAIN_DESC &&
+        sortMode != ElectiveSortMode.NO_CONFLICT
+    val publicGroups = remember(filteredCourses, shouldGroupPublic) {
+        if (shouldGroupPublic) ElectivesEngine.groupPublicElectiveCourses(filteredCourses)
+        else emptyList()
+    }
+
+    val timetableGridUi = remember(annotated, otherElectedCourses, liveTermCredits, termCreditLimit) {
+        val raw = ElectivesEngine.buildElectiveTimetableGrid(annotated, otherElectedCourses)
+        val otherIds = otherElectedCourses.map { it.lessonId }.toSet()
+        val unitsUi = raw.units.map { u ->
+            ElectiveTimetableUnitUi(
+                unit = u.unit,
+                label = u.label,
+                isNoonBreak = u.unit == 13 || u.unit == 14,
+            )
+        }
+        val cellsUi = raw.cells.mapValues { (_, block) ->
+            when (block.kind) {
+                ElectiveTimetableKind.EMPTY -> ElectiveTimetableCellUi.Empty
+                ElectiveTimetableKind.SPANNED -> ElectiveTimetableCellUi.Spanned
+                else -> ElectiveTimetableCellUi.Block(
+                    weekday = block.weekday,
+                    startUnit = block.startUnit,
+                    endUnit = block.endUnit,
+                    rowSpan = block.rowSpan,
+                    scheduled = block.scheduled.map { c ->
+                        c.toTimetableCourseUi(fromOtherRound = c.lessonId in otherIds)
+                    },
+                    candidates = block.candidates.map { a ->
+                        a.course.toTimetableCourseUi(
+                            hasConflict = a.hasConflict,
+                            fillsMissingBucket = a.fillsMissingBucket,
+                            seatText = seatShortLabel(a.course),
+                        )
+                    },
+                )
+            }
+        }
+        ElectiveTimetableGridUi(
+            units = unitsUi,
+            cells = cellsUi,
+            unscheduledScheduled = raw.unscheduledScheduled.map { c ->
+                c.toTimetableCourseUi(fromOtherRound = c.lessonId in otherIds)
+            },
+            unscheduledCandidateCount = raw.unscheduledCandidateCount,
+            termCredits = liveTermCredits,
+            termCreditLimit = termCreditLimit,
+        )
+    }
+
+    val isUnavailable = isAuthRequired || isEvalRequired || isNoProfiles || (isNotOpen && !loadingCourses)
+
+    LiquidDetailScaffold(
+        title = "选课中心",
+        subtitle = cleanSub,
+        onBack = onBack,
+        modifier = Modifier.background(iris.ground),
+        actions = {
+            Surface(
+                shape = CircleShape,
+                color = iris.card,
+                border = BorderStroke(0.75.dp, iris.hairline),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { onOpenPortal() },
+            ) {
+                Text(
+                    text = "官方原页",
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = iris.iris,
+                )
+            }
+            LiquidCircleButton(
+                onClick = onRefresh,
+                size = 38.dp,
+                contentDescription = "刷新选课",
+            ) {
+                Icon(Icons.Outlined.Refresh, null, Modifier.align(Alignment.Center).size(18.dp), tint = iris.ink)
+            }
+        },
+    ) { insets ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = IrisDimens.SidePadding,
+                top = insets.calculateTopPadding() + 8.dp,
+                end = IrisDimens.SidePadding,
+                bottom = bottomPadding + 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item(key = "cs_privacy") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Shield, null, tint = okGreen, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "直连教务 · 仅内存计算 · 零信息存储",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = iris.slate,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (activeRoundTerm.isNotBlank()) {
+                        Text(
+                            text = activeRoundTerm,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = iris.grey,
+                        )
+                    }
+                }
+            }
+
+            if (loading) {
+                item(key = "cs_loading_bar") {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                        color = iris.iris,
+                        trackColor = iris.chip,
+                    )
+                }
+            }
+
+            banner?.let { b ->
+                item(key = "cs_banner") {
+                    val accent = if (b.isError) errInk else warnInk
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = accent.copy(alpha = 0.13f),
+                        border = BorderStroke(0.75.dp, accent.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = b.text,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                color = accent,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (b.actionLabel != null && b.onAction != null) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = iris.iris,
+                                    modifier = Modifier.clip(CircleShape).clickable { b.onAction.invoke() },
+                                ) {
+                                    Text(
+                                        text = b.actionLabel,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (labeledProfiles.size > 1) {
+                item(key = "cs_rounds") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        labeledProfiles.forEach { (prof, label) ->
+                            val selected = activeProfile?.id == prof.id
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) iris.irisTint else iris.card,
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (selected) iris.iris.copy(alpha = 0.48f) else iris.hairline,
+                                ),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onSelectProfile(prof) },
+                            ) {
+                                Text(
+                                    text = label,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) iris.iris else iris.body,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isUnavailable) {
+                item(key = "cs_audit_expanded") {
+                    PublicElectiveCard(
+                        audit = liveAudit,
+                        mode = PublicElectiveCardMode.EXPANDED,
+                        onOpenElectivesForBucket = { bucket ->
+                            onSelectBucket(bucket)
+                            onTabChange(CourseSelectionTab.PUBLIC)
+                        },
+                        onSyncGrades = onRefreshGrades,
+                    )
+                }
+
+                when {
+                    isAuthRequired -> item(key = "cs_auth") {
+                        ElectiveStateCard(
+                            title = if (!signedIn) "请先登录教务系统" else "教务登录已过期",
+                            subtitle = "选课中心直接复用本机教务登录态访问河科大教务系统，所有选课数据仅在内存计算。",
+                            primaryLabel = "前往登录教务",
+                            onPrimary = onLogin,
+                            secondaryLabel = "打开官方原页",
+                            onSecondary = onOpenPortal,
+                        )
+                    }
+                    isEvalRequired -> item(key = "cs_eval_required") {
+                        ElectiveStateCard(
+                            title = "请先完成本学期评教",
+                            subtitle = statusMessage ?: "教务系统要求先完成终结性评教后方可进入选课。",
+                            primaryLabel = if (onOpenEvaluation != null) "前往终结性评教" else "重新检查",
+                            onPrimary = { onOpenEvaluation?.invoke() ?: onRefresh() },
+                            secondaryLabel = "打开官方原页",
+                            onSecondary = onOpenPortal,
+                        )
+                    }
+                    else -> item(key = "cs_not_open") {
+                        ElectiveStateCard(
+                            title = "当前不在教务选课开放时间",
+                            subtitle = statusMessage ?: "暂未读取到开放的选课轮次，可重新检查或打开官方原页核对。",
+                            primaryLabel = "重新检查",
+                            onPrimary = onRefresh,
+                            secondaryLabel = "打开官方原页",
+                            onSecondary = onOpenPortal,
+                        )
+                    }
+                }
+            } else {
+                // 4-tab bar BEFORE interactive PublicElectiveCard (1:1 with original)
+                item(key = "cs_tabs") {
+                    val publicLabel = if (liveAudit.remainingTotal > 1e-6) {
+                        "公选·缺${fmtElectiveCredit(liveAudit.remainingTotal)}"
+                    } else {
+                        "公选课"
+                    }
+                    val labels = listOf(
+                        publicLabel,
+                        CourseSelectionTab.MAJOR.label,
+                        CourseSelectionTab.TIMETABLE.label,
+                        "已选 ($totalEnrolledCount)",
+                    )
+                    LiquidSegmentedControl(
+                        items = labels,
+                        selectedIndex = activeTab.ordinal,
+                        onSelect = { onTabChange(CourseSelectionTab.entries[it]) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                // PublicElectiveCard(INTERACTIVE) ONLY inside PUBLIC tab
+                if (activeTab == CourseSelectionTab.PUBLIC) {
+                    item(key = "cs_audit_interactive") {
+                        PublicElectiveCard(
+                            audit = liveAudit,
+                            mode = PublicElectiveCardMode.INTERACTIVE,
+                            activeBucket = selectedBucket,
+                            onSelectBucket = onSelectBucket,
+                            onSyncGrades = onRefreshGrades,
+                        )
+                    }
+                }
+
+                if (activeTab == CourseSelectionTab.TIMETABLE) {
+                    item(key = "cs_timetable") {
+                        ElectiveTimetableSection(
+                            grid = timetableGridUi,
+                            operatingLessonId = operatingId,
+                            onElectCourse = { ttCourse ->
+                                annotated.firstOrNull { it.course.lessonId == ttCourse.lessonId }
+                                    ?.let(onCourseAction)
+                            },
+                            onDropCourse = { ttCourse ->
+                                annotated.firstOrNull { it.course.lessonId == ttCourse.lessonId }
+                                    ?.let(onCourseAction)
+                            },
+                            onViewOnlineCandidates = onViewOnlineCandidates,
+                        )
+                    }
+                } else {
+                    item(key = "cs_toolbar") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                shape = CircleShape,
+                                color = iris.card,
+                                border = BorderStroke(1.dp, iris.iris.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { sortMenuOpen = !sortMenuOpen },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Outlined.Tune, null, tint = iris.iris, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = "排序：${SORT_LABELS[sortMode] ?: "线上优先 · 按类分组"}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = iris.iris,
+                                    )
+                                }
+                            }
+                            if (sortMenuOpen) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = iris.card,
+                                    border = BorderStroke(0.75.dp, iris.hairline),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    FlowRow(
+                                        modifier = Modifier.padding(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        ElectiveSortMode.entries.forEach { mode ->
+                                            LiquidChip(
+                                                text = SORT_LABELS[mode] ?: mode.name,
+                                                selected = sortMode == mode,
+                                                onClick = {
+                                                    onSortModeChange(mode)
+                                                    sortMenuOpen = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (activeTab == CourseSelectionTab.PUBLIC) {
+                                    ElectiveFilterPill("只看缺口", onlyMissing, onToggleMissing)
+                                }
+                                ElectiveFilterPill("仅线上", onlyOnline, onToggleOnline)
+                                ElectiveFilterPill("隐藏冲突", hideConflicts, onToggleHideConflicts)
+                                ElectiveFilterPill("有余量", onlyAvailable, onToggleAvailable)
+                            }
+                            // Compact 38dp BasicTextField search box
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = iris.card,
+                                border = BorderStroke(0.75.dp, iris.hairline),
+                                modifier = Modifier.fillMaxWidth().height(38.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Search, null, tint = iris.grey, modifier = Modifier.size(16.dp))
+                                    BasicTextField(
+                                        value = query,
+                                        onValueChange = onQueryChange,
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(color = iris.ink, fontSize = 13.sp),
+                                        cursorBrush = SolidColor(iris.iris),
+                                        modifier = Modifier.weight(1f),
+                                        decorationBox = { inner ->
+                                            Box {
+                                                if (query.isEmpty()) {
+                                                    Text(
+                                                        "搜索课程名、教师、类别或代码…",
+                                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                                        color = iris.grey,
+                                                    )
+                                                }
+                                                inner()
+                                            }
+                                        },
+                                    )
+                                    if (query.isNotEmpty()) {
+                                        Icon(
+                                            Icons.Outlined.Close,
+                                            contentDescription = "清空",
+                                            tint = iris.grey,
+                                            modifier = Modifier.size(16.dp).clickable { onQueryChange("") },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (publicGroups.isNotEmpty()) {
+                        publicGroups.forEach { group ->
+                            val gKey = group.bucket?.name ?: "other"
+                            val collapsed = gKey in collapsedGroups
+                            val bucketTitle = group.bucket?.label ?: "其他公选课"
+                            val progress = liveAudit.buckets.firstOrNull { it.id == group.bucket }
+                            val onlineCount = group.courses.count { it.course.isOnline }
+                            item(key = "grp_$gKey") {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = iris.card,
+                                    border = BorderStroke(0.75.dp, iris.hairline),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            collapsedGroups = if (collapsed) collapsedGroups - gKey else collapsedGroups + gKey
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = bucketTitle,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+                                                fontWeight = FontWeight.Bold,
+                                                color = iris.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            progress?.let { p ->
+                                                val (clsColor, text) = when {
+                                                    p.status == BucketProgressStatus.DONE -> okGreen to "已修满"
+                                                    p.status == BucketProgressStatus.IN_PROGRESS -> warnInk to "在修可齐"
+                                                    p.earnedCredits > 0 || p.inProgressCredits > 0 -> warnInk to "差${fmtElectiveCredit(p.remainingCredits)}分"
+                                                    else -> errInk to "缺${fmtElectiveCredit(p.remainingCredits)}分"
+                                                }
+                                                ElectiveBadge(text, clsColor)
+                                            }
+                                        }
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "${group.courses.size} 门" + if (onlineCount > 0) " · $onlineCount 线上" else "",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontFeatureSettings = "tnum"),
+                                                color = iris.slate,
+                                            )
+                                            Text(
+                                                text = if (collapsed) "展开" else "收起",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                                fontWeight = FontWeight.Bold,
+                                                color = iris.iris,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (!collapsed) {
+                                items(group.courses.take(flatLimit), key = { "pub_${it.course.lessonId}" }) { item ->
+                                    AnnotatedCourseCard(
+                                        item = item,
+                                        busy = operatingId == item.course.lessonId,
+                                        anyBusy = operatingId != null,
+                                        onAction = { onCourseAction(item) },
+                                    )
+                                }
+                            }
+                        }
+                    } else if (filteredCourses.isEmpty() && !(activeTab == CourseSelectionTab.ENROLLED && otherElectedCourses.isNotEmpty())) {
+                        item(key = "cs_empty") {
+                            IrisCard(Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = if (activeTab == CourseSelectionTab.ENROLLED) {
+                                        "本轮暂未选入课程，切换到「公选课」或「专业课」即可浏览。"
+                                    } else {
+                                        "没有符合当前筛选条件的课程，可尝试取消筛选或更换关键词。"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = iris.grey,
+                                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    } else {
+                        items(filteredCourses.take(flatLimit), key = { "c_${it.course.lessonId}" }) { item ->
+                            AnnotatedCourseCard(
+                                item = item,
+                                busy = operatingId == item.course.lessonId,
+                                anyBusy = operatingId != null,
+                                onAction = { onCourseAction(item) },
+                            )
+                        }
+                        if (filteredCourses.size > flatLimit) {
+                            item(key = "cs_more") {
+                                LiquidButton(
+                                    text = "加载更多（已显示 $flatLimit / ${filteredCourses.size} 门）",
+                                    onClick = { flatLimit += 60 },
+                                    primary = false,
+                                    height = 38.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+
+                    if (activeTab == CourseSelectionTab.ENROLLED && otherElectedCourses.isNotEmpty()) {
+                        item(key = "cs_other_head") {
+                            Text(
+                                text = "其他轮次已选 / 预选（${otherElectedCourses.size} 门，可在「选课课表」查看占位）",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = iris.slate,
+                                modifier = Modifier.padding(top = 6.dp, start = 2.dp),
+                            )
+                        }
+                        items(otherElectedCourses, key = { "other_${it.lessonId}" }) { course ->
+                            OtherRoundCourseCard(course)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ElectiveFilterPill(text: String, selected: Boolean, onClick: () -> Unit) {
+    val iris = IrisKeepsake.palette
+    Surface(
+        shape = CircleShape,
+        color = if (selected) iris.irisTint else iris.chip,
+        border = if (selected) BorderStroke(1.dp, iris.iris.copy(alpha = 0.4f)) else null,
+        modifier = Modifier.height(28.dp).clip(CircleShape).clickable(onClick = onClick),
+    ) {
+        Box(Modifier.padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) iris.iris else iris.slate,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+private fun seatShortLabel(course: ElectiveCourse): String = when {
+    course.stdCount != null && course.limitCount != null && course.stdCount > course.limitCount ->
+        "已报 ${course.stdCount}/${course.limitCount}"
+    course.stdCount != null && course.limitCount != null && course.limitCount > 0 && course.stdCount >= course.limitCount ->
+        "已满 ${course.stdCount}/${course.limitCount}"
+    course.stdCount != null && course.limitCount != null && course.limitCount > 0 ->
+        "余 ${course.limitCount - course.stdCount}（${course.stdCount}/${course.limitCount}）"
     course.limitCount != null -> "上限 ${course.limitCount}"
     else -> "余量未知"
 }
@@ -974,16 +1301,61 @@ private fun AnnotatedCourseCard(
     onAction: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
-    val isDark = iris.ground.red < 0.2f && iris.ground.green < 0.2f && iris.ground.blue < 0.2f
-    val onlineColor = if (isDark) Color(0xFF34D399) else Color(0xFF16A34A)
-    val warnColor = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val isDark = LocalIsDarkTheme.current
+    val onlineColor = if (isDark) Color(0xFF60A5FA) else Color(0xFF0F67B8)
+    val doneColor = if (isDark) Color(0xFF4ADE80) else Color(0xFF15804B)
+    val warnColor = if (isDark) Color(0xFFFBBF24) else Color(0xFFB46308)
+    val conflictColor = if (isDark) Color(0xFFFB923C) else Color(0xFFB84C14)
     val errColor = if (isDark) Color(0xFFFB7185) else Color(0xFFC2354A)
     val c = item.course
-    val seatsText = seatLabel(c)
+    val std = c.stdCount
+    val limit = c.limitCount
+    val isOverSubscribed = std != null && limit != null && limit > 0 && std > limit
+    val seatCopy = when {
+        std != null && limit != null && limit > 0 && std > limit -> "已报 $std/$limit（超额 ${std - limit}）"
+        std != null && limit != null && limit > 0 && std >= limit -> "已满 $std/$limit"
+        std != null && limit != null && limit > 0 -> "余 ${limit - std}（$std/$limit）"
+        limit != null -> "上限 $limit"
+        else -> "余量未知 · 以教务实时页面为准"
+    }
+    val hasSeatBar = std != null && limit != null && limit > 0
+    val seatRatio = if (hasSeatBar) (std!!.toFloat() / limit!!.toFloat()).coerceIn(0f, 1f) else 0f
+    val seatFillColor = when {
+        hasSeatBar && std!! >= limit!! -> errColor
+        hasSeatBar && (limit!! - std!!) <= 5 -> warnColor
+        else -> iris.iris
+    }
 
-    IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(16.dp, 2.5f)) {
+    val isWarnAction = !item.isSelected && (isOverSubscribed || item.isFull || item.hasConflict)
+    val actionLabel = when {
+        busy -> "处理中…"
+        item.isSelected -> "退选"
+        isOverSubscribed -> "仍可报"
+        item.isFull || item.hasConflict -> "仍要选"
+        else -> "选课"
+    }
+    val actionBg = when {
+        item.isSelected -> errColor.copy(alpha = 0.14f)
+        isWarnAction -> conflictColor.copy(alpha = 0.15f)
+        else -> iris.iris
+    }
+    val actionFg = when {
+        item.isSelected -> errColor
+        isWarnAction -> conflictColor
+        else -> Color.White
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = CouiShape(18.dp, 2.5f),
+        color = if (item.isSelected) iris.irisTint.copy(alpha = 0.35f) else iris.card,
+        border = BorderStroke(
+            width = if (item.isSelected) 1.dp else 0.75.dp,
+            color = if (item.isSelected) iris.iris.copy(alpha = 0.48f) else iris.hairline,
+        ),
+    ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(13.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Row(
@@ -992,97 +1364,146 @@ private fun AnnotatedCourseCard(
                 verticalAlignment = Alignment.Top,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = c.name,
-                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = iris.ink,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Text(
-                            text = "${fmtElectiveCredit(c.credits)}学分",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = iris.iris,
-                        )
-                    }
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = iris.ink)) {
+                                append(c.name)
+                            }
+                            withStyle(SpanStyle(fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = iris.slate)) {
+                                append("  ${fmtElectiveCredit(c.credits)}学分")
+                            }
+                        },
+                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (item.isSelected) {
-                            ElectiveBadge(
-                                text = if (c.preElected) "预选课程" else "已选课程",
-                                tint = if (c.preElected) warnColor else onlineColor,
-                            )
-                        }
                         if (c.isOnline) {
                             ElectiveBadge(c.onlineLabel.ifBlank { "线上课程" }, onlineColor)
+                        } else {
+                            ElectiveBadge("线下授课", iris.slate, neutral = true)
                         }
-                        if (c.publicBucket != null) {
-                            ElectiveBadge(
-                                text = "${c.publicBucket.shortLabel}${if (item.fillsMissingBucket) " · 缺口" else ""}",
-                                tint = if (item.fillsMissingBucket) iris.iris else iris.grey,
-                            )
+                        if (c.isPublicElective && item.bucketProgress != null) {
+                            val label = item.bucketProgress.shortLabel
+                            val (tagText, tagColor) = when {
+                                item.bucketStatus == BucketProgressStatus.DONE -> "$label · 已修满" to doneColor
+                                item.bucketStatus == BucketProgressStatus.IN_PROGRESS -> "$label · 在修可齐" to warnColor
+                                item.bucketProgress.earnedCredits > 0 || item.bucketProgress.inProgressCredits > 0 ->
+                                    "$label · 差${fmtElectiveCredit(item.bucketProgress.remainingCredits)}分" to warnColor
+                                else -> "$label · 缺${fmtElectiveCredit(item.bucketProgress.remainingCredits)}分" to errColor
+                            }
+                            ElectiveBadge(tagText, tagColor)
                         } else if (c.category.isNotBlank()) {
-                            ElectiveBadge(c.category, iris.grey)
+                            ElectiveBadge(c.category, iris.slate, neutral = true)
                         }
-                        ElectiveBadge(seatsText, if (item.isFull) errColor else iris.hueBlue)
                         if (item.duplicateKind == ElectiveDuplicateKind.ALREADY_PASSED) {
-                            ElectiveBadge("已修通过", warnColor)
+                            ElectiveBadge("已修过", iris.iris)
+                        } else if (item.duplicateKind == ElectiveDuplicateKind.CURRENTLY_ENROLLED) {
+                            ElectiveBadge("已在课表", iris.iris)
+                        }
+                        if (item.hasConflict) {
+                            ElectiveBadge("时间冲突", conflictColor)
                         }
                     }
                 }
 
                 Surface(
                     shape = CircleShape,
-                    color = when {
-                        item.isSelected -> errColor.copy(alpha = 0.14f)
-                        item.isFull -> iris.chip
-                        else -> iris.iris
-                    },
+                    color = actionBg,
+                    border = if (isWarnAction) BorderStroke(0.8.dp, conflictColor.copy(alpha = 0.30f)) else null,
                     modifier = Modifier
+                        .height(31.dp)
                         .clip(CircleShape)
                         .clickable(enabled = !anyBusy) { onAction() },
                 ) {
+                    Box(Modifier.padding(horizontal = 13.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = actionLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = actionFg,
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val meta = listOf(c.teachers.ifBlank { "教师待定" }, c.campus, c.no.takeIf(String::isNotBlank)?.let { "课号 $it" })
+                    .filterNotNull()
+                    .filter(String::isNotBlank)
+                    .joinToString(" · ")
+                Text(meta, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = iris.slate)
+                if (c.scheduleText.isNotBlank()) {
+                    Text(c.scheduleText, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = iris.slate)
+                }
+                if (c.remark.isNotBlank()) {
+                    Text(c.remark, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = iris.grey)
+                }
+            }
+
+            if (item.hasConflict) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = conflictColor.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text(
-                        text = when {
-                            busy -> "处理中…"
-                            item.isSelected -> "退选"
-                            item.isFull -> "已满"
-                            else -> "选课"
-                        },
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = when {
-                            item.isSelected -> errColor
-                            item.isFull -> iris.slate
-                            else -> Color.White
-                        },
+                        text = "冲突提醒：${item.conflicts.joinToString("；") { it.summary }}（仍可提交由教务裁定）",
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                        color = conflictColor,
                     )
                 }
             }
 
-            val meta = listOf(c.teachers.ifBlank { "教师待定" }, c.campus, c.no.takeIf(String::isNotBlank)?.let { "课号 $it" })
-                .filterNotNull()
-                .filter(String::isNotBlank)
-                .joinToString(" · ")
-            Text(meta, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = iris.slate)
-            if (c.scheduleText.isNotBlank()) {
-                Text(c.scheduleText, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = iris.grey)
-            }
-            if (item.hasConflict) {
-                Text(
-                    text = "⚠ 时间冲突：${item.conflicts.first().summary}" +
-                        if (item.conflicts.size > 1) " 等 ${item.conflicts.size} 处" else "",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    color = errColor,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasSeatBar) {
+                        Box(
+                            modifier = Modifier
+                                .widthIn(min = 64.dp, max = 110.dp)
+                                .weight(0.55f, fill = false)
+                                .height(5.dp)
+                                .clip(CircleShape)
+                                .background(iris.chip),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(seatRatio.coerceAtLeast(0.04f))
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(seatFillColor),
+                            )
+                        }
+                    }
+                    Text(
+                        text = seatCopy,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = iris.slate,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (item.isSelected) {
+                    Text(
+                        text = if (c.preElected) "预选在本轮" else "已在本轮选入",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = iris.iris,
+                    )
+                }
             }
         }
     }
@@ -1092,8 +1513,8 @@ private fun AnnotatedCourseCard(
 @Composable
 private fun OtherRoundCourseCard(course: ElectiveCourse) {
     val iris = IrisKeepsake.palette
-    val isDark = iris.ground.red < 0.2f && iris.ground.green < 0.2f && iris.ground.blue < 0.2f
-    val okColor = if (isDark) Color(0xFF34D399) else Color(0xFF16A34A)
+    val isDark = LocalIsDarkTheme.current
+    val okColor = if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
     val warnColor = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
 
     IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(16.dp, 2.5f)) {
@@ -1104,8 +1525,8 @@ private fun OtherRoundCourseCard(course: ElectiveCourse) {
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ElectiveBadge(if (course.preElected) "预选课程" else "已选课程", if (course.preElected) warnColor else okColor)
-                ElectiveBadge("其他轮次", iris.grey)
-                if (course.category.isNotBlank()) ElectiveBadge(course.category, iris.grey)
+                ElectiveBadge("其他轮次", iris.slate, neutral = true)
+                if (course.category.isNotBlank()) ElectiveBadge(course.category, iris.slate, neutral = true)
             }
             Text(
                 listOf(course.teachers.ifBlank { "教师待定" }, course.campus, course.no.takeIf(String::isNotBlank)?.let { "课号 $it" })
@@ -1151,18 +1572,19 @@ private fun ElectiveStateCard(
 }
 
 @Composable
-private fun ElectiveBadge(text: String, tint: Color) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = tint.copy(alpha = 0.13f),
-        border = BorderStroke(0.6.dp, tint.copy(alpha = 0.25f)),
+private fun ElectiveBadge(text: String, tint: Color, neutral: Boolean = false) {
+    val iris = IrisKeepsake.palette
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (neutral) iris.chip else tint.copy(alpha = 0.14f))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
     ) {
         Text(
             text = text,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-            fontWeight = FontWeight.SemiBold,
-            color = tint,
+            fontWeight = FontWeight.Bold,
+            color = if (neutral) iris.slate else tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

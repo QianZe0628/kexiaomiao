@@ -20,6 +20,7 @@ import cn.edu.haust.campusassistant.core.push.PushAlarms
 import cn.edu.haust.campusassistant.core.push.PushContract
 import cn.edu.haust.campusassistant.core.push.PushNotifications
 import cn.edu.haust.campusassistant.core.push.XiaomiFocusIslandHelper
+import cn.edu.haust.campusassistant.data.ChargerRepository
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.URL
@@ -197,12 +198,11 @@ object ChargeLiveIslandController {
         val genBefore = stagePrefs(ctx).getLong(KEY_LIVE_GENERATION, 0L)
         val current = loadTarget(ctx) ?: return false
         if (current.stationName.isEmpty()) return true
-        val devPrefs = ctx.applicationContext.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
-        if (devPrefs.getBoolean("device_revoked", false)) {
+        if (ChargerRepository.isStoredDeviceRevoked(ctx)) {
             clearTarget(ctx)
             return false
         }
-        val token = devPrefs.getString("device_token", null).orEmpty()
+        val token = ChargerRepository.readStoredDeviceToken(ctx).orEmpty()
         if (token.isBlank()) return true
 
         return runCatching {
@@ -212,7 +212,7 @@ object ChargeLiveIslandController {
             if (status == 401 || status == 403) {
                 val code = runCatching { JSONObject(body).optString("code", "") }.getOrDefault("")
                 if (code == "DEVICE_REVOKED") {
-                    devPrefs.edit().putBoolean("device_revoked", true).remove("device_token").apply()
+                    ChargerRepository.markStoredDeviceRevoked(ctx)
                     clearTarget(ctx)
                     return@runCatching false
                 }

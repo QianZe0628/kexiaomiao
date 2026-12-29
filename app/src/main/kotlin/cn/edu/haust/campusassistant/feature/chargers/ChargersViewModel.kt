@@ -26,6 +26,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+sealed interface ChargeGuideModal {
+    data object SubscribeBg : ChargeGuideModal
+    data class SubscribePort(val row: ChargerSiteRow, val stationId: String, val connectorId: String) : ChargeGuideModal
+    data object LivePermission : ChargeGuideModal
+    data object LivePromoted : ChargeGuideModal
+}
+
 data class ChargersUiState(
     val snapshot: ChargerSnapshot = ChargerSnapshot(),
     val announcements: List<ChargerAnnouncement> = emptyList(),
@@ -39,6 +46,7 @@ data class ChargersUiState(
     val watched: Set<String> = emptySet(),
     val watchBusyKey: String? = null,
     val message: String? = null,
+    val guideModal: ChargeGuideModal? = null,
 )
 
 @HiltViewModel
@@ -93,9 +101,25 @@ class ChargersViewModel @Inject constructor(
         }
     }
 
+    fun recomputeDistances(lat: Double, lng: Double) {
+        val updated = repository.recomputeDistances(lat, lng)
+        _uiState.update { it.copy(snapshot = updated) }
+    }
+
     fun toggleFavorite(key: String) = repository.toggleFavorite(key)
 
-    fun toggleWatch(row: ChargerSiteRow) = runWatchUpdate(row.key) { current ->
+    fun showGuide(modal: ChargeGuideModal) {
+        _uiState.update { it.copy(guideModal = modal) }
+    }
+
+    fun clearGuide() {
+        _uiState.update { it.copy(guideModal = null) }
+    }
+
+    fun toggleWatch(row: ChargerSiteRow) = runWatchUpdate(
+        targetKey = row.key,
+        onEnabledGuide = { ChargeGuideModal.SubscribeBg },
+    ) { current ->
         val enable = row.key !in current
         val saved = repository.setStationWatch(row, enable).getOrThrow()
         Triple(row.key, enable, saved)
@@ -104,7 +128,10 @@ class ChargersViewModel @Inject constructor(
     fun togglePortWatch(row: ChargerSiteRow, stationId: String, connectorId: String) {
         val portKey = ChargerCore.notifyPortKeyOf(row.provider, stationId, connectorId)
         if (portKey.isBlank()) return
-        runWatchUpdate(portKey) { current ->
+        runWatchUpdate(
+            targetKey = portKey,
+            onEnabledGuide = { ChargeGuideModal.SubscribePort(row, stationId, connectorId) },
+        ) { current ->
             val enable = portKey !in current
             val saved = repository.setPortWatch(row, stationId, connectorId, enable).getOrThrow()
             Triple(portKey, enable, saved)
@@ -113,6 +140,7 @@ class ChargersViewModel @Inject constructor(
 
     private fun runWatchUpdate(
         targetKey: String,
+        onEnabledGuide: (() -> ChargeGuideModal)? = null,
         action: suspend (Set<String>) -> Triple<String, Boolean, Set<String>>,
     ) {
         if (_uiState.value.watchBusyKey != null) return
@@ -122,17 +150,24 @@ class ChargersViewModel @Inject constructor(
                 watchLock.withLock {
                     repository.watchedStationKeys().mapCatching { current ->
                         val (key, enable, saved) = action(current)
-                        _uiState.update { it.copy(watched = saved) }
-                        if ((key in saved) != enable) {
-                            "提醒状态未同步，请稍后重试"
-                        } else if (enable) {
-                            if (push.status().notificationPermissionGranted && push.status().notificationsEnabled) {
-                                "已订阅。科小喵打开时每分钟检查一次。"
-                            } else {
-                                "已订阅。请开启系统通知权限以接收提醒。"
-                            }
-                        } else {
-                            if (key.startsWith("port:")) "已关闭该插口提醒" else "已关闭该站点提醒"
+                        val granted = push.status().notificationPermissionGranted && push.status().notificationsEnabled
+                        _uiState.update {
+                            it.copy(
+                                watched = saved,
+                                guideModal = if (enable && (key in saved) && onEnabledGuide != null) {
+                                    if (!granted && !key.startsWith("port:")) ChargeGuideModal.LivePermission
+                                    else onEnabledGuide()
+                                } else {
+                                    it.guideModal
+                                },
+                            )
+                        }
+                        when {
+                            (key in saved) != enable -> "提醒状态未同步，请稍后重试"
+                            enable && granted -> "已订阅空位提醒"
+                            enable -> "已订阅，请开启系统通知权限以接收提醒"
+                            key.startsWith("port:") -> "已关闭该插口提醒"
+                            else -> "已关闭该站点提醒"
                         }
                     }.onSuccess { message ->
                         _uiState.update { it.copy(message = message) }
@@ -177,6 +212,14 @@ class ChargersViewModel @Inject constructor(
             status = status,
             resultCount = resultCount,
         )
+    }
+
+    fun refreshWatched() {
+        viewModelScope.launch {
+            repository.watchedStationKeys().onSuccess { keys ->
+                _uiState.update { it.copy(watched = keys) }
+            }
+        }
     }
 
     suspend fun pollWatches() = watchLock.withLock {
@@ -229,6 +272,33 @@ class ChargersViewModel @Inject constructor(
                         it.copy(
                             siteDetailLoading = false,
                             siteDetailError = err.message ?: "无法读取站点插口明细",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun refreshSiteDetail() {
+        val row = _uiState.value.selectedSite ?: return
+        detailJob?.cancel()
+        val keepExisting = _uiState.value.siteDetail != null
+        _uiState.update {
+            it.copy(
+                siteDetailLoading = !keepExisting,
+                siteDetailError = null,
+            )
+        }
+        detailJob = viewModelScope.launch {
+            repository.fetchSiteDetail(row.rawName, row.provider)
+                .onSuccess { detail ->
+                    _uiState.update { it.copy(siteDetail = detail, siteDetailLoading = false, siteDetailError = null) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            siteDetailLoading = false,
+                            siteDetailError = if (keepExisting) null else (err.message ?: "无法读取站点插口明细"),
+                            message = if (keepExisting) (err.message ?: "刷新失败，已保留上次数据") else null,
                         )
                     }
                 }

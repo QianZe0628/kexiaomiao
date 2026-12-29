@@ -440,6 +440,7 @@ fun MainShellScreen(
                             showAcademics = true
                         },
                         onOpenElectives = { showElectives = true },
+                        onOpenEvaluation = { showEvaluation = true },
                         onOpenHekehui = {
                             scope.launch { pager.animateScrollToPage(AppTab.RESOURCES.ordinal) }
                         },
@@ -761,6 +762,7 @@ fun MainShellScreen(
                         showEvaluation = true
                     },
                     onRefreshGrades = viewModel::refresh,
+                    onRefreshCourses = viewModel::refresh,
                     onBack = { showElectives = false },
                 )
             }

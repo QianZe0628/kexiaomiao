@@ -19,12 +19,20 @@ import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.KeXiaoMiaoTheme
 import cn.edu.haust.campusassistant.data.CampusData
 import cn.edu.haust.campusassistant.data.CampusSnapshot
+import cn.edu.haust.campusassistant.feature.academics.ForecastCourse
+import cn.edu.haust.campusassistant.feature.academics.ForecastSummary
+import cn.edu.haust.campusassistant.feature.academics.ForecastCourseCard
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveCalculator
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveCard
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveCardMode
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveEngine
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveSource
 import cn.edu.haust.campusassistant.feature.academics.RoundElectedCourseRef
+import cn.edu.haust.campusassistant.feature.electives.CourseSelectionContent
+import cn.edu.haust.campusassistant.feature.electives.ElectiveCourse
+import cn.edu.haust.campusassistant.feature.electives.ElectiveProfile
+import cn.edu.haust.campusassistant.feature.electives.ElectiveSlot
+import cn.edu.haust.campusassistant.feature.electives.ElectivesEngine
 import cn.edu.haust.campusassistant.feature.electives.ElectiveTimetableCellUi
 import cn.edu.haust.campusassistant.feature.electives.ElectiveTimetableCourseUi
 import cn.edu.haust.campusassistant.feature.electives.ElectiveTimetableGridUi
@@ -346,5 +354,94 @@ class ElectivesAndEvaluationVisualParityTest {
         org.junit.Assert.assertTrue(exclusive.valid)
         org.junit.Assert.assertEquals(3, inclusive.highCount)
         org.junit.Assert.assertFalse(inclusive.valid)
+    }
+
+    @Test
+    fun courseSelectionPublicTab_darkTheme() {
+        val snap = sampleGradesSnapshot()
+        val audit = PublicElectiveEngine.compute(
+            grades = snap.grades.items,
+            enrolledCourses = snap.courses.items,
+            currentTerm = "2026-2027 1",
+        )
+        val profiles = listOf(
+            ElectiveProfile("p1", "2026-2027-2 公选课选课", "2026-2027 2", "", "", true, "https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/stdElectCourse.action"),
+            ElectiveProfile("p2", "2026-2027-2 专业课选课", "2026-2027 2", "", "", true, "https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/stdElectCourse.action"),
+        )
+        val courses = listOf(
+            ElectiveCourse(
+                lessonId = "el-2", no = "0611030.001", code = "0611030", name = "大学生职业发展与就业指导",
+                credits = 2.0, teachers = "汪莉", category = "就业指导类",
+                publicBucket = cn.edu.haust.campusassistant.feature.academics.PublicElectiveBucketId.CAREER,
+                isPublicElective = true, campus = "开元校区", remark = "智慧树在线慕课",
+                scheduleText = "线上自主学习", slots = emptyList(), isOnline = true, onlineLabel = "智慧树线上",
+                limitCount = 100, stdCount = 72, elected = false,
+            ),
+            ElectiveCourse(
+                lessonId = "el-3", no = "0611088.001", code = "0611088", name = "大学生心理健康教育",
+                credits = 2.0, teachers = "周老师", category = "心理健康类",
+                publicBucket = cn.edu.haust.campusassistant.feature.academics.PublicElectiveBucketId.MENTAL_HEALTH,
+                isPublicElective = true, campus = "开元校区", remark = "",
+                slots = listOf(ElectiveSlot(2, listOf(10, 11), (1..16).toSet(), "开元公教3-105")),
+                scheduleText = "[1-16]周 周二 10-11节 开元公教3-105", isOnline = false, onlineLabel = "",
+                limitCount = 60, stdCount = 68, elected = false,
+            ),
+        )
+        val annotated = ElectivesEngine.annotateElectiveCourses(
+            courses = courses,
+            audit = audit,
+            grades = snap.grades.items,
+            timetableCourses = snap.courses.items,
+            targetTerm = "2026-2027 2",
+            timetableTerm = "2026-2027 1",
+        )
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = true) {
+                CourseSelectionContent(
+                    profiles = profiles,
+                    activeProfile = profiles.first(),
+                    annotated = annotated,
+                    otherElectedCourses = emptyList(),
+                    liveAudit = audit,
+                    termCreditLimit = 40.0,
+                    liveTermCredits = 28.0,
+                    activeRoundTerm = "2026-2027 2",
+                )
+            }
+        }
+        composeRule.onNodeWithText("选课中心").assertIsDisplayed()
+        composeRule.onNodeWithText("公选·缺6").assertIsDisplayed()
+        composeRule.onNodeWithText("排序：线上优先 · 按类分组").assertIsDisplayed()
+        composeRule.onNodeWithText("大学生职业发展与就业指导  2学分").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/course_selection_public_dark.png")
+    }
+
+    @Test
+    fun gradesForecastTab_darkTheme() {
+        val snap = sampleGradesSnapshot()
+        val rows = listOf(
+            ForecastCourse("c1", "结构力学（1）", "4", "85", factor = 1.2),
+            ForecastCourse("c2", "电影音乐", "2", "85", factor = 1.0),
+            ForecastCourse("c3", "房屋建筑学A", "3", "85", factor = 1.2),
+        )
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = true) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .background(IrisKeepsake.palette.ground)
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+                ) {
+                    ForecastSummary(snap.grades.items, rows, "3.50", {})
+                    rows.forEach { r -> ForecastCourseCard(r, {}, {}) }
+                }
+            }
+        }
+        composeRule.onNodeWithText("本学期预计 GPA").assertIsDisplayed()
+        composeRule.onNodeWithText("目标总 GPA 反推").assertIsDisplayed()
+        composeRule.onNodeWithText("结构力学（1）").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/grades_forecast_dark.png")
     }
 }

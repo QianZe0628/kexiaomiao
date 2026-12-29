@@ -131,10 +131,13 @@ fun ElectiveTimetableSection(
     val isDark = iris.ground.red < 0.2f && iris.ground.green < 0.2f && iris.ground.blue < 0.2f
     val electedBg = if (isDark) Color(0xFF1E3A5F) else Color(0xFFE0F2FE)
     val electedFg = if (isDark) Color(0xFF7DD3FC) else Color(0xFF0369A1)
+    val electedBorder = if (isDark) Color(0xFF3B82F6).copy(alpha = 0.55f) else Color(0xFF4C9BE8)
     val preBg = if (isDark) Color(0xFF423A16) else Color(0xFFFEF3C7)
     val preFg = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+    val preBorder = if (isDark) Color(0xFFE0B200).copy(alpha = 0.65f) else Color(0xFFE0B200)
     val candBg = iris.irisTint
     val candFg = iris.iris
+    val candBorder = iris.iris.copy(alpha = 0.45f)
 
     var selectedSlot by remember { mutableStateOf<ElectiveTimetableCellUi.Block?>(null) }
     var slotLimit by remember { mutableIntStateOf(30) }
@@ -166,9 +169,9 @@ fun ElectiveTimetableSection(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    LegendDot("已选课程", electedBg, electedFg)
-                    LegendDot("预选课程", preBg, preFg)
-                    LegendDot("数字 = 该节可选课数", candBg, candFg)
+                    LegendDot("已选课程", electedBg, electedBorder)
+                    LegendDot("预选课程", preBg, preBorder)
+                    LegendDot("数字 = 该节可选课数", candBg, candBorder)
                 }
             }
         }
@@ -265,10 +268,13 @@ fun ElectiveTimetableSection(
                                         height = totalHeight,
                                         electedBg = electedBg,
                                         electedFg = electedFg,
+                                        electedBorder = electedBorder,
                                         preBg = preBg,
                                         preFg = preFg,
+                                        preBorder = preBorder,
                                         candBg = candBg,
                                         candFg = candFg,
+                                        candBorder = candBorder,
                                         onClick = {
                                             slotLimit = 30
                                             selectedSlot = cell
@@ -365,21 +371,18 @@ fun ElectiveTimetableSection(
 }
 
 @Composable
-private fun LegendDot(label: String, bg: Color, fg: Color) {
+private fun LegendDot(label: String, bg: Color, borderColor: Color) {
     val iris = IrisKeepsake.palette
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size(10.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(bg)
-                .padding(1.dp),
-        ) {
-            Box(Modifier.size(8.dp).clip(RoundedCornerShape(2.dp)).background(fg.copy(alpha = 0.55f)))
-        }
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Surface(
+            modifier = Modifier.size(12.dp),
+            shape = RoundedCornerShape(4.dp),
+            color = bg,
+            border = BorderStroke(1.dp, borderColor),
+        ) {}
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
             color = iris.slate,
         )
     }
@@ -391,10 +394,13 @@ private fun TimetableBlockTile(
     height: Dp,
     electedBg: Color,
     electedFg: Color,
+    electedBorder: Color,
     preBg: Color,
     preFg: Color,
+    preBorder: Color,
     candBg: Color,
     candFg: Color,
+    candBorder: Color,
     onClick: () -> Unit,
 ) {
     val bg = when {
@@ -407,54 +413,64 @@ private fun TimetableBlockTile(
         cell.isScheduled -> electedFg
         else -> candFg
     }
-    Box(
+    val border = when {
+        cell.isPreElected -> preBorder
+        cell.isScheduled -> electedBorder
+        else -> candBorder
+    }
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(7.dp))
-            .background(bg)
-            .clickable { onClick() }
-            .padding(horizontal = 3.dp, vertical = 3.dp),
-        contentAlignment = Alignment.Center,
+            .clickable { onClick() },
+        shape = RoundedCornerShape(7.dp),
+        color = bg,
+        border = BorderStroke(0.8.dp, border),
     ) {
-        if (cell.isScheduled) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                cell.scheduled.take(2).forEach { c ->
-                    Text(
-                        text = c.name,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
-                            lineHeight = 11.sp,
-                        ),
-                        fontWeight = FontWeight.Bold,
-                        color = fg,
-                        maxLines = if (cell.scheduled.size > 1) 2 else 4,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
+        Box(
+            modifier = Modifier.padding(horizontal = 3.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (cell.isScheduled) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    cell.scheduled.take(2).forEach { c ->
+                        Text(
+                            text = c.name,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.5.sp,
+                                lineHeight = 11.sp,
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = fg,
+                            maxLines = if (cell.scheduled.size > 1) 2 else 4,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (cell.scheduled.size > 2) {
+                        Text(
+                            text = "+${cell.scheduled.size - 2}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = fg.copy(alpha = 0.85f),
+                        )
+                    }
                 }
-                if (cell.scheduled.size > 2) {
-                    Text(
-                        text = "+${cell.scheduled.size - 2}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = fg.copy(alpha = 0.85f),
-                    )
-                }
+            } else {
+                Text(
+                    text = "${cell.candidates.size}",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = fg,
+                )
             }
-        } else {
-            Text(
-                text = "${cell.candidates.size}",
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 13.sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                fontWeight = FontWeight.ExtraBold,
-                color = fg,
-            )
         }
     }
 }

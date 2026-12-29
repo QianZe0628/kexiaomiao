@@ -228,4 +228,21 @@ class ChargerRepositoryParityTest {
         assertEquals(4, snap.ageSec)
         assertEquals(0, snap.rows.single().distanceMeters)
     }
+
+    @Test
+    fun matchesOriginalOccupancyElapsedAndZoneCopy() {
+        val fullRow = ChargerCore.groupStations(
+            listOf(ChargerStationItem(provider = "isfdz", stationId = "s1", name = "河科大小北门大功率1", totalPorts = 16, freePorts = 0, chargingPorts = 16, maxElapsedMinutes = 510.0)),
+        ).single()
+        assertEquals("最久已充 8 小时 30 分钟 · 预计最多再 3 小时 30 分钟", ChargerCore.occupancyHint(fullRow))
+        assertEquals("已满 · 无空闲口", ChargerCore.fullStationHint(null))
+        assertEquals("有插口刚起充 · 预计最多再 12 小时", ChargerCore.fullStationHint(0))
+        assertEquals("已充 7 小时 · 预计最多充 12 小时", ChargerCore.elapsedLabel(420))
+        assertEquals("已充 13 小时（已超过 12 小时）", ChargerCore.elapsedLabel(780))
+        assertEquals("180 m", ChargerCore.shortDistanceLabel(180))
+        assertEquals("1.2 km", ChargerCore.shortDistanceLabel(1200))
+        assertEquals("—", ChargerCore.shortDistanceLabel(null))
+        assertEquals("北侧区", ChargerCore.zoneDetailLabel("north"))
+        assertEquals("南侧区", ChargerCore.zoneDetailLabel("south"))
+    }
 }
