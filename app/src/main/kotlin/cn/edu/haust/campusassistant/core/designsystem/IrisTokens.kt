@@ -1,12 +1,9 @@
 package cn.edu.haust.campusassistant.core.designsystem
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,16 +16,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -74,38 +71,42 @@ data class IrisPalette(
     val warnFrom: Color,
     val warnTo: Color,
 ) {
-    fun courseColorFor(name: String): Color {
-        val list = listOf(courseMath, courseMech, courseElec, coursePolit, courseSport, courseLab)
-        return list[abs(name.hashCode()) % list.size]
+    fun courseColorFor(name: String): Color = when (abs(name.hashCode() % 6)) {
+        0 -> courseMath
+        1 -> courseMech
+        2 -> courseElec
+        3 -> coursePolit
+        4 -> courseSport
+        else -> courseLab
     }
 }
 
 val LightIrisPalette = IrisPalette(
-    iris = Color(0xFF5548D9),
-    irisTop = Color(0xFF675CE4),
+    iris = Color(0xFF5042C3),
+    irisTop = Color(0xFF5748C8),
     irisPale = Color(0xFFA99CF0),
     irisTint = Color(0x165548D9),
-    washTop = Color(0xFF524FD0),
-    washBottom = Color(0xFF6F6CE0),
-    ground = Color(0xFFF2F2F7),
-    groundTop = Color(0xFFF2F2F7),
-    page = Color(0xFFF2F2F7),
+    washTop = Color(0xFF413BA8),
+    washBottom = Color(0xFF514BB5),
+    ground = Color(0xFFF4F5F9),
+    groundTop = Color(0xFFF8F9FC),
+    page = Color(0xFFF4F5F9),
     card = Color(0xFFFFFFFF),
-    chip = Color(0xFFE9E9EE),
-    chipGround = Color(0xFFE5E5EA),
+    chip = Color(0xFFECEEF3),
+    chipGround = Color(0xFFE8EAF1),
     hairline = Color(0x18000000),
     outline = Color(0x22000000),
-    ink = Color(0xFF111114),
-    body = Color(0xFF3C3C43),
-    grey = Color(0xFF8E8E93),
-    faint = Color(0xFFC7C7CC),
-    slate = Color(0xFF48484A),
-    hueApricot = Color(0xFFFF9500),
-    hueRose = Color(0xFFFF3B30),
-    hueBlue = Color(0xFF007AFF),
-    hueIris = Color(0xFF5548D9),
-    hueTeal = Color(0xFF30B0C7),
-    hueNeutral = Color(0xFF8E8E93),
+    ink = Color(0xFF17181D),
+    body = Color(0xFF353641),
+    grey = Color(0xFF535661),
+    faint = Color(0xFF616471),
+    slate = Color(0xFF484B58),
+    hueApricot = Color(0xFF934400),
+    hueRose = Color(0xFFAD2339),
+    hueBlue = Color(0xFF0058B7),
+    hueIris = Color(0xFF5042C3),
+    hueTeal = Color(0xFF006875),
+    hueNeutral = Color(0xFF535661),
     courseMath = Color(0xFF007AFF),
     courseMech = Color(0xFF30B0C7),
     courseElec = Color(0xFF5856D6),
@@ -119,8 +120,8 @@ val LightIrisPalette = IrisPalette(
 )
 
 val DarkIrisPalette = IrisPalette(
-    iris = Color(0xFF8F85FF),
-    irisTop = Color(0xFF9E95FF),
+    iris = Color(0xFFB2A9FF),
+    irisTop = Color(0xFFC7C0FF),
     irisPale = Color(0xFFB6AEF8),
     irisTint = Color(0x268F85FF),
     washTop = Color(0xFF3A3590),
@@ -128,22 +129,22 @@ val DarkIrisPalette = IrisPalette(
     ground = Color(0xFF000000),
     groundTop = Color(0xFF000000),
     page = Color(0xFF000000),
-    card = Color(0xFF1C1C1E),
-    chip = Color(0xFF2C2C2E),
-    chipGround = Color(0xFF242426),
+    card = Color(0xFF141418),
+    chip = Color(0xFF27272E),
+    chipGround = Color(0xFF1C1C22),
     hairline = Color(0x1FFFFFFF),
     outline = Color(0x2BFFFFFF),
-    ink = Color(0xFFFFFFFF),
-    body = Color(0xFFEBEBF5).copy(alpha = 0.86f),
-    grey = Color(0xFF8E8E93),
-    faint = Color(0xFF636366),
-    slate = Color(0xFFAEAEB2),
+    ink = Color(0xFFFAFAFF),
+    body = Color(0xFFDFDFE8),
+    grey = Color(0xFFB8B9C6),
+    faint = Color(0xFFA3A5B4),
+    slate = Color(0xFFCBCDD6),
     hueApricot = Color(0xFFFF9F0A),
-    hueRose = Color(0xFFFF453A),
-    hueBlue = Color(0xFF0A84FF),
-    hueIris = Color(0xFF8F85FF),
+    hueRose = Color(0xFFFF8889),
+    hueBlue = Color(0xFF7AB9FF),
+    hueIris = Color(0xFFB2A9FF),
     hueTeal = Color(0xFF40CBE0),
-    hueNeutral = Color(0xFF98989D),
+    hueNeutral = Color(0xFFB8B9C6),
     courseMath = Color(0xFF64B5FF),
     courseMech = Color(0xFF40CBE0),
     courseElec = Color(0xFF7D7AFF),
@@ -174,10 +175,15 @@ object IrisDimens {
     val CardGap = 14.dp
 }
 
-/**
- * iOS 26 grouped surface card: crisp pure white on `#F2F2F7` in Light mode,
- * `#1C1C1E` on `#000000` OLED black in Dark mode, with continuous 24dp superellipse corners.
- */
+/** One hairline fading down from the lit edge. No second shadow under lists. */
+@Composable
+internal fun irisRim(dark: Boolean): BorderStroke = remember(dark) {
+    BorderStroke(0.5.dp, Brush.verticalGradient(
+        if (dark) listOf(Color(0x38FFFFFF), Color(0x12FFFFFF), Color(0x08FFFFFF))
+        else listOf(Color.White, Color(0x09000000), Color(0x0D000000)),
+    ))
+}
+
 @Composable
 fun IrisCard(
     modifier: Modifier = Modifier,
@@ -187,17 +193,12 @@ fun IrisCard(
 ) {
     val dark = LocalIsDarkTheme.current
     val palette = IrisKeepsake.palette
-    val clickModifier = if (onClick != null) {
-        Modifier.clip(shape).clickable(role = Role.Button, onClick = onClick)
-    } else {
-        Modifier
-    }
     Surface(
-        modifier = modifier.tabSwitchGroup().then(clickModifier),
+        modifier = modifier.tabSwitchGroup().irisPress(onClick),
         shape = shape,
         color = palette.card,
         contentColor = palette.ink,
-        border = if (dark) BorderStroke(0.5.dp, palette.hairline) else BorderStroke(0.5.dp, Color(0x0A000000)),
+        border = irisRim(dark),
     ) {
         Box(content = content)
     }
@@ -256,10 +257,6 @@ fun IosGroupedSection(
     }
 }
 
-/**
- * Signature Iris Keepsake focus wash card (`#524FD0 -> #6F6CE0` Light / `#373789 -> #534DA8` Dark)
- * with subtle concentric white arc rings and soft top-left glow.
- */
 @Composable
 fun IrisFocusWashCard(
     modifier: Modifier = Modifier,
@@ -267,57 +264,21 @@ fun IrisFocusWashCard(
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val dark = LocalIsDarkTheme.current
     val palette = IrisKeepsake.palette
-    val washBrush = Brush.linearGradient(
-        colors = listOf(palette.washTop, palette.washBottom),
-    )
-    val shadowModifier = Modifier.shadow(
-        elevation = if (dark) 12.dp else 14.dp,
-        shape = shape,
-        clip = false,
-        ambientColor = palette.washTop.copy(alpha = if (dark) 0.36f else 0.28f),
-        spotColor = palette.washTop.copy(alpha = if (dark) 0.36f else 0.32f),
-    )
-    val clickModifier = if (onClick != null) {
-        Modifier.clickable(role = Role.Button, onClick = onClick)
-    } else {
-        Modifier
-    }
-
+    val washBrush = remember(palette) { Brush.linearGradient(listOf(palette.washTop, palette.washBottom)) }
     Box(
-        modifier = modifier
-            .tabSwitchGroup()
-            .then(shadowModifier)
-            .clip(shape)
+        modifier = modifier.tabSwitchGroup().irisPress(onClick).clip(shape)
             .background(washBrush)
-            .then(clickModifier),
+            .drawWithCache {
+                val center = Offset(size.width * 0.96f, size.height * 0.94f)
+                val unit = size.maxDimension
+                val stroke = Stroke(width = 0.5.dp.toPx())
+                onDrawBehind {
+                    drawCircle(Color(0x1AFFFFFF), unit * 0.22f, center, style = stroke)
+                    drawCircle(Color(0x12FFFFFF), unit * 0.38f, center, style = stroke)
+                }
+            },
     ) {
-        Canvas(Modifier.matchParentSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.14f), Color.Transparent),
-                    center = Offset(size.width * 0.05f, size.height * 0.02f),
-                    radius = size.maxDimension * 0.48f,
-                ),
-                radius = size.maxDimension * 0.48f,
-                center = Offset(size.width * 0.05f, size.height * 0.02f),
-            )
-            val ringCenter = Offset(size.width * 0.94f, size.height * 0.98f)
-            listOf(
-                0.22f to 0.12f,
-                0.36f to 0.10f,
-                0.50f to 0.07f,
-                0.64f to 0.045f,
-            ).forEach { (ratio, alpha) ->
-                drawCircle(
-                    color = Color.White.copy(alpha = alpha),
-                    radius = size.maxDimension * ratio,
-                    center = ringCenter,
-                    style = Stroke(width = 1.dp.toPx()),
-                )
-            }
-        }
         CompositionLocalProvider(LocalContentColor provides Color.White) {
             content()
         }

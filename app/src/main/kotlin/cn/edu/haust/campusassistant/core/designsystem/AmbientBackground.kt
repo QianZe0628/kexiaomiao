@@ -31,10 +31,7 @@ internal fun rememberOpticalBackdrop() = if (
     null
 }
 
-/**
- * Iris Keepsake cool-pearl / deep-ink ground with subtle Iris & Teal corner halos,
- * recorded into a LayerBackdrop so floating Liquid Glass controls refract cleanly.
- */
+/** Record only the decorative ground. WebViews remain siblings of this layer. */
 @Composable
 fun AmbientGlassBackground(
     modifier: Modifier = Modifier,
@@ -62,26 +59,19 @@ fun AmbientGlassBackground(
     Box(modifier.fillMaxSize()) {
         Box(
             Modifier.matchParentSize().then(source).drawWithCache {
+                if (dark || effectMode == VisualEffectMode.LOW_POWER) {
+                    return@drawWithCache onDrawBehind { drawRect(palette.ground) }
+                }
                 val span = maxOf(size.width, size.height, 1f)
-                val baseWash = Brush.verticalGradient(
-                    0f to palette.groundTop,
-                    1f to palette.ground,
-                )
-                // Ultra-subtle iOS 26 top ambient whisper in Light mode; pure OLED #000000 in Dark mode.
-                val whisperAlpha = if (effectMode == VisualEffectMode.LOW_POWER) 0f else 0.035f
+                val baseWash = Brush.verticalGradient(listOf(palette.groundTop, palette.ground))
                 val irisHalo = Brush.radialGradient(
-                    colors = listOf(
-                        palette.iris.copy(alpha = whisperAlpha),
-                        palette.iris.copy(alpha = 0f),
-                    ),
+                    colors = listOf(palette.iris.copy(alpha = 0.028f), palette.iris.copy(alpha = 0f)),
                     center = Offset(size.width * 0.18f, size.height * 0.04f),
                     radius = span * 0.48f,
                 )
                 onDrawBehind {
                     drawRect(baseWash)
-                    if (!dark && whisperAlpha > 0f) {
-                        drawRect(irisHalo)
-                    }
+                    drawRect(irisHalo)
                 }
             },
         )

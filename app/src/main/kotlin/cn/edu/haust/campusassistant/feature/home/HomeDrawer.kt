@@ -42,7 +42,7 @@ import androidx.compose.material.icons.outlined.LocalLaundryService
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MeetingRoom
-import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.QrCode2
@@ -128,7 +128,7 @@ internal enum class HomeModule(val title: String, val icon: ImageVector, val col
     GRADES("成绩与绩点", Icons.Outlined.WorkspacePremium, Color(0xFF4F46E5), "grades"),
     ELECTIVES("选课中心", Icons.Outlined.Checklist, Color(0xFF2563EB), "electives"),
     HEKEHUI("河科汇", Icons.Outlined.AutoStories, Color(0xFFE11D48), "hekehui"),
-    GUIDE("生存指北", Icons.Outlined.MenuBook, Color(0xFF0D9488), "guide"),
+    GUIDE("生存指北", Icons.AutoMirrored.Outlined.MenuBook, Color(0xFF0D9488), "guide"),
     ASSISTANT("科小喵助手", Icons.Outlined.SmartToy, Color(0xFF7650BB), "assistant"),
 }
 

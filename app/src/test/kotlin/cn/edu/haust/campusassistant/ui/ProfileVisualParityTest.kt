@@ -7,6 +7,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -45,7 +48,7 @@ class ProfileVisualParityTest {
 
     private fun setProfile(
         dark: Boolean = false,
-        data: CampusSnapshot = CampusSnapshot(username = "231401010101"),
+        data: CampusSnapshot = CampusSnapshot(username = "test-user"),
         refreshing: () -> Boolean = { false },
         onLogin: () -> Unit = {},
         onLogout: () -> Unit = {},
@@ -107,8 +110,8 @@ class ProfileVisualParityTest {
         setProfile()
         composeRule.onNodeWithText("关于应用 ›").performClick()
         composeRule.onNodeWithText("关于应用").assertIsDisplayed()
-        composeRule.onNodeWithText("GitHub 开源仓库").assertIsDisplayed()
-        composeRule.onNodeWithText("隐私声明与开源许可").assertIsDisplayed()
+        composeRule.onNodeWithText("项目仓库").assertIsDisplayed()
+        composeRule.onNodeWithText("隐私政策与数据安全声明").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/profile_about_light.png")
     }
 
@@ -136,7 +139,7 @@ class ProfileVisualParityTest {
             composeRule.onNodeWithText(title).assertIsDisplayed()
         }
         composeRule.onNodeWithText("外观主题").performClick()
-        composeRule.onNodeWithText("跟随系统").assertIsDisplayed()
+        composeRule.onNode(hasText("跟随系统") and hasAnyAncestor(isDialog())).assertIsDisplayed()
         composeRule.onNodeWithText("浅色模式").assertIsDisplayed()
         composeRule.onNodeWithText("深色纯黑").assertIsDisplayed()
         composeRule.onNodeWithText("凝光流光").assertIsDisplayed()
@@ -145,7 +148,15 @@ class ProfileVisualParityTest {
     }
 
     @Test
-    fun accountOpensLoginDirectlyAndSignedInSyncShowsProgress() {
+    fun signedOutAccountOpensLoginDirectly() {
+        var loginCount = 0
+        setProfile(data = CampusSnapshot(), onLogin = { loginCount++ })
+        composeRule.onNodeWithText("教务账号").performClick()
+        composeRule.runOnIdle { assertEquals(1, loginCount) }
+    }
+
+    @Test
+    fun signedInAccountOpensManagementAndShowsSyncProgress() {
         var loginCount = 0
         var refreshCount = 0
         val refreshing = mutableStateOf(false)
@@ -154,16 +165,18 @@ class ProfileVisualParityTest {
             onLogin = { loginCount++ },
             onRefresh = { refreshCount++ },
         )
-        composeRule.onNodeWithText("教务账号").performClick()
         composeRule.onNodeWithText("数据同步").performClick()
         composeRule.runOnIdle {
-            assertEquals(1, loginCount)
+            assertEquals(0, loginCount)
             assertEquals(1, refreshCount)
             refreshing.value = true
         }
         composeRule.onNodeWithText("正在同步…").assertIsDisplayed()
         composeRule.onNodeWithText("数据同步").performClick()
         composeRule.runOnIdle { assertEquals(1, refreshCount) }
+        composeRule.onNodeWithText("教务账号").performClick()
+        composeRule.onNodeWithText("切换账号").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(0, loginCount) }
     }
 
     @Test
@@ -202,7 +215,7 @@ class ProfileVisualParityTest {
             KeXiaoMiaoTheme(darkTheme = false) {
                 CompositionLocalProvider(LocalManualSchoolLogin provides { username -> manualUsername = username }) {
                     LoginSheet(
-                        state = CampusLoginState(visible = true, username = "231401010101"),
+                        state = CampusLoginState(visible = true, username = "test-user"),
                         rememberPassword = true,
                         onSubmit = { _, _, _ -> error("Unexpected password submission") },
                         onDismiss = {},
@@ -216,6 +229,6 @@ class ProfileVisualParityTest {
         composeRule.onNodeWithContentDescription("显示密码").performClick()
         composeRule.onNodeWithContentDescription("隐藏密码").assertIsDisplayed()
         composeRule.onNodeWithText("手动统一认证（网页登录）").performClick()
-        composeRule.runOnIdle { assertEquals("231401010101", manualUsername) }
+        composeRule.runOnIdle { assertEquals("test-user", manualUsername) }
     }
 }

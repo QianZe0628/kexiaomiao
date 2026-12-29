@@ -4,45 +4,32 @@ import android.graphics.RuntimeShader
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -54,24 +41,24 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * 1:1 复刻 SleepDown-Schedule `DetailPageNavigationEasing`：
@@ -95,6 +82,8 @@ class SleepDownDetailEasing(
     }
 
     override fun transform(fraction: Float): Float {
+        if (fraction <= 0f) return 0f
+        if (fraction >= 1f) return 1f
         val time = fraction.toDouble()
         val attenuation = exp(decay * time)
         return (attenuation * (-cos(frequency * time) + phase * sin(frequency * time)) + 1.0).toFloat()
@@ -105,10 +94,13 @@ class SleepDownDetailEasing(
  * 1:1 对标 SleepDown-Schedule & Apple Fluid Interfaces 的原生 Compose 弹簧动效规范。
  */
 object SleepDownMotionSpecs {
+    val press = spring<Float>(dampingRatio = 0.86f, stiffness = 880f)
+    val release = spring<Float>(dampingRatio = 0.76f, stiffness = 460f)
+    val pageSettle = spring<Float>(dampingRatio = 1f, stiffness = 470f, visibilityThreshold = 0.0005f)
     val homeReveal = tween<Float>(520, easing = CubicBezierEasing(0.24f, 0.48f, 0.20f, 1f))
     val detailEasing = SleepDownDetailEasing(response = 0.72f, damping = 0.95f)
-    val detailSlideSpec = tween<IntOffset>(durationMillis = 460, easing = detailEasing)
-    val detailFloatSpec = tween<Float>(durationMillis = 460, easing = detailEasing)
+    val detailSlideSpec = tween<IntOffset>(durationMillis = 360, easing = detailEasing)
+    val detailFloatSpec = tween<Float>(durationMillis = 360, easing = detailEasing)
 
     val spatialSpring: SpringSpec<Float> = spring(
         dampingRatio = 0.84f,
@@ -173,10 +165,7 @@ internal class OpticalPress(private val scope: CoroutineScope) {
         animation = scope.launch {
             spring.animateTo(
                 if (pressed) 1f else 0f,
-                androidx.compose.animation.core.spring(
-                    dampingRatio = if (pressed) 0.68f else 0.78f,
-                    stiffness = if (pressed) 520f else 300f,
-                ),
+                if (pressed) SleepDownMotionSpecs.press else SleepDownMotionSpecs.release,
             )
         }
     }
@@ -189,7 +178,7 @@ internal class OpticalPress(private val scope: CoroutineScope) {
             try {
                 while (true) {
                     val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
-                    if (change == null || !change.pressed) break
+                    if (change == null || !change.pressed || (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
                     touch = change.position
                 }
             } finally {
@@ -302,13 +291,6 @@ fun Modifier.hapticOverscroll(
         .graphicsLayer { translationY = offset.value }
 }
 
-/**
- * 对标 SleepDown-Schedule `PaneTransitions.kt` + `SoftBlurEnter.kt`：
- * 取代生硬直出的 Dialog，提供：
- * - 右侧物理弹簧推入 + 微缩放 + 柔光淡入；
- * - 左侧边缘 1:1 跟手右滑返回手势（含快滑惯性与橡皮筋回弹）；
- * - 原生返回键拦截。
- */
 @Composable
 fun FluidSubpageOverlay(
     visible: Boolean,
@@ -316,79 +298,84 @@ fun FluidSubpageOverlay(
     enableEdgeSwipeBack: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val dismiss by rememberUpdatedState(onDismiss)
+    BackHandler(enabled = visible) { dismiss() }
+
+    // Use one displacement for both back swipes and page transitions. On release
+    // the exit starts exactly at the finger rather than restarting at x = 0.
+    var mounted by remember { mutableStateOf(false) }
+    if (!visible && !mounted) return
     val view = LocalView.current
-    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-    var isDragging by remember { mutableStateOf(false) }
-    val animatedDrag by animateFloatAsState(
-        targetValue = if (isDragging) dragOffsetPx else 0f,
-        animationSpec = SleepDownMotionSpecs.spatialSpring,
-        label = "Subpage edge swipe",
-    )
-
-    BackHandler(enabled = visible, onBack = onDismiss)
-
-    AnimatedVisibility(
-        visible = visible,
-        enter = slideInHorizontally(
-            animationSpec = SleepDownMotionSpecs.detailSlideSpec,
-            initialOffsetX = { fullWidth -> fullWidth },
-        ),
-        exit = slideOutHorizontally(
-            animationSpec = SleepDownMotionSpecs.detailSlideSpec,
-            targetOffsetX = { fullWidth -> fullWidth },
-        ),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        val currentOffset = if (isDragging) dragOffsetPx else animatedDrag
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    translationX = currentOffset.coerceAtLeast(0f)
-                    val progress = (currentOffset / (size.width.coerceAtLeast(1f))).coerceIn(0f, 1f)
-                    val scale = 1f - progress * 0.035f
-                    scaleX = scale
-                    scaleY = scale
-                    shadowElevation = if (currentOffset > 1f) 24.dp.toPx() else 12.dp.toPx()
-                }
-                .clip(if (currentOffset > 2f) RoundedCornerShape(28.dp) else RoundedCornerShape(0.dp)),
-        ) {
-            content()
-            if (enableEdgeSwipeBack) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .fillMaxHeight()
-                        .width(24.dp)
-                        .pointerInput(onDismiss) {
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    isDragging = true
-                                    dragOffsetPx = 0f
-                                },
-                                onHorizontalDrag = { _, dragAmount ->
-                                    dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
-                                },
-                                onDragEnd = {
-                                    val threshold = view.width * 0.26f
-                                    if (dragOffsetPx > threshold) {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        isDragging = false
-                                        dragOffsetPx = 0f
-                                        onDismiss()
-                                    } else {
-                                        isDragging = false
-                                        dragOffsetPx = 0f
-                                    }
-                                },
-                                onDragCancel = {
-                                    isDragging = false
-                                    dragOffsetPx = 0f
-                                },
-                            )
-                        },
-                )
-            }
+    val offset = remember { Animatable(1f) }
+    var drag by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var interaction by remember { mutableIntStateOf(0) }
+    LaunchedEffect(visible, interaction) {
+        if (visible) mounted = true
+        if (dragging) {
+            offset.snapTo(drag)
+            dragging = false
         }
+        offset.animateTo(
+            if (visible) 0f else 1f,
+            if (visible && interaction == 0) SleepDownMotionSpecs.detailFloatSpec
+            else SleepDownMotionSpecs.pageSettle,
+        )
+        if (!visible) mounted = false
     }
+    val shape = remember { RoundedCornerShape(24.dp) }
+    val edge = with(LocalDensity.current) { 24.dp.toPx() }
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer {
+                val p = (if (dragging) drag else offset.value).coerceIn(0f, 1f)
+                translationX = p * size.width
+                shadowElevation = 6.dp.toPx() * (p * 10f).coerceIn(0f, 1f)
+                clip = p > 0.002f && enableEdgeSwipeBack
+                this.shape = if (clip) shape else RectangleShape
+            }
+            .then(if (enableEdgeSwipeBack && visible) Modifier.pointerInput(edge) {
+                // Observe the page instead of putting a transparent strip over its controls.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.position.x > edge || offset.isRunning) return@awaitEachGesture
+                    val width = size.width.coerceAtLeast(1).toFloat()
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(down.uptimeMillis, down.position)
+                    var finish = false
+                    try {
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            val delta = change.position - down.position
+                            if (!dragging && (change.isConsumed || abs(delta.y) > viewConfiguration.touchSlop)) break
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            if (!change.pressed) {
+                                if (dragging) {
+                                    finish = shouldDismissPage(drag, tracker.calculateVelocity().x / width)
+                                    change.consume()
+                                }
+                                break
+                            }
+                            if (!dragging && delta.x > viewConfiguration.touchSlop) dragging = true
+                            if (dragging) {
+                                drag = ((delta.x - viewConfiguration.touchSlop) / width).coerceIn(0f, 1f)
+                                change.consume()
+                            }
+                        }
+                    } finally {
+                        if (dragging) {
+                            interaction++
+                            if (finish) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                dismiss()
+                            }
+                        }
+                    }
+                }
+            } else Modifier),
+        content = content,
+    )
 }
+
+internal fun shouldDismissPage(progress: Float, widthsPerSecond: Float): Boolean =
+    (progress + widthsPerSecond.coerceIn(-2f, 2f) * 0.12f >= 0.30f && progress > 0.06f)

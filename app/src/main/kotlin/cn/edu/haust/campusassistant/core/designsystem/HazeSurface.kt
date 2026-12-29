@@ -34,7 +34,7 @@ fun HazeGlassCard(
     val isDark = MaterialTheme.colorScheme.background.red < 0.2f
     val supportsHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hazeState != null
     val fallbackContainer = if (isDark) {
-        Color(0xCC171E2E)
+        Color(0xEB1C1C22)
     } else {
         Color(0xE6FFFFFF)
     }
@@ -44,7 +44,7 @@ fun HazeGlassCard(
         Color.White.copy(alpha = 0.72f)
     }
 
-    val blurModifier = if (supportsHardwareBlur && hazeState != null) {
+    val blurModifier = if (supportsHardwareBlur) {
         Modifier
             .clip(shape)
             .hazeEffect(
@@ -60,7 +60,7 @@ fun HazeGlassCard(
         shape = shape,
         color = if (supportsHardwareBlur) fallbackContainer.copy(alpha = 0.56f) else fallbackContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(0.5.dp, borderColor),
         tonalElevation = 0.dp,
     ) {
         Box(content = content)

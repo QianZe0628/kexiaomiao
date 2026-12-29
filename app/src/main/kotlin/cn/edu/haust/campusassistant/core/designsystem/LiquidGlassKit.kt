@@ -6,28 +6,25 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,27 +37,28 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -125,11 +123,11 @@ import com.kyant.backdrop.shadow.Shadow
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sign
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 enum class AppTab(
     val label: String,
@@ -137,7 +135,7 @@ enum class AppTab(
     val activeIcon: ImageVector,
 ) {
     HOME("首页", Icons.Outlined.Home, Icons.Rounded.Home),
-    STUDY("学习通", Icons.Outlined.MenuBook, Icons.Rounded.MenuBook),
+    STUDY("学习通", Icons.AutoMirrored.Outlined.MenuBook, Icons.AutoMirrored.Rounded.MenuBook),
     RESOURCES("资料", Icons.Outlined.Folder, Icons.Rounded.Folder),
     CHARGERS("充电桩", Icons.Outlined.Bolt, Icons.Rounded.Bolt),
     PROFILE("我的", Icons.Outlined.PersonOutline, Icons.Rounded.Person),
@@ -155,10 +153,10 @@ fun LiquidFloatingTabBar(
 
     val dark = LocalIsDarkTheme.current
     // 1:1 SleepDown-Schedule HomeChromeTokens.kt dock colors
-    val activeTint = if (dark) Color(0xFF0A84FF) else Color(0xFF006FD6)
+    val activeTint = if (dark) Color(0xFF9DCFFF) else Color(0xFF004F9F)
     val inactiveTint = if (dark) Color.White.copy(alpha = 0.78f) else Color.Black.copy(alpha = 0.78f)
     LiquidSelectionTrack(
-        labels = tabs.map { it.label },
+        labels = remember(tabs) { tabs.map { it.label } },
         selectedIndex = tabs.indexOf(selected),
         onSelect = { onSelect(tabs[it]) },
         modifier = modifier,
@@ -223,7 +221,7 @@ fun LiquidSegmentedControl(
         Text(
             text = items[index],
             modifier = Modifier.padding(horizontal = 8.dp),
-            color = iris.ink.copy(alpha = 0.72f),
+            color = iris.body,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = if (index == selectedIndex) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
@@ -258,7 +256,8 @@ internal fun LiquidSelectionTrack(
     val hasPager by rememberUpdatedState(pagerPosition != null)
     var dragging by remember(animation) { mutableStateOf(false) }
     var pendingPage by remember(animation) { mutableStateOf<Int?>(null) }
-    val offsetAnimation = remember(animation) { Animatable(0f) }
+    var panelDrag by remember(animation) { mutableFloatStateOf(0f) }
+    val panelReturn = remember(animation) { Animatable(0f) }
     LaunchedEffect(pageSlot, dragging, pendingPage) {
         if (!dragging && pendingPage?.let { abs(pageSlot - it) > 0.04f } != true) {
             pendingPage = null
@@ -301,10 +300,12 @@ internal fun LiquidSelectionTrack(
         val pillWidth = slotWidth.roundToInt().toFloat()
         val pressExpansionPx = with(density) { (if (dock) LiquidOpticalTokens.PressExpansion else 4.dp).toPx() }
         val showPill = selectedIndex in labels.indices || dragging
-        val lifted = indicatorBackdrop != null && animation.pressProgress > 0.001f
+        val lifted by remember(animation, indicatorBackdrop) {
+            derivedStateOf { indicatorBackdrop != null && animation.pressProgress > 0.001f }
+        }
 
-        val panelOffset = if (dock) {
-            val fraction = (offsetAnimation.value / barWidthPx).coerceIn(-1f, 1f)
+        fun panelOffset(): Float = if (dock) {
+            val fraction = ((if (dragging) panelDrag else panelReturn.value) / barWidthPx).coerceIn(-1f, 1f)
             with(density) { 4.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction)) }
         } else 0f
 
@@ -363,7 +364,7 @@ internal fun LiquidSelectionTrack(
                 Modifier
                     .matchParentSize()
                     .graphicsLayer {
-                        translationX = panelOffset
+                        translationX = panelOffset()
                         val scale = panelPressScale(size.width)
                         scaleX = scale
                         scaleY = scale
@@ -379,7 +380,7 @@ internal fun LiquidSelectionTrack(
                 Modifier
                     .fillMaxWidth()
                     .graphicsLayer {
-                        translationX = panelOffset
+                        translationX = panelOffset()
                         val scale = panelPressScale(size.width)
                         scaleX = scale
                         scaleY = scale
@@ -393,7 +394,7 @@ internal fun LiquidSelectionTrack(
                         selectionPath(path, size.width, size.height)
                         val rest = LiquidOpticalTokens.dockIndicatorFill(dark)
                         val tint = if (dock) rest
-                        else if (dark) Color.White.copy(alpha = 0.16f) else Color.White
+                        else LiquidOpticalTokens.segmentFill(dark)
                         drawPath(path, tint)
                     }
                 }
@@ -470,7 +471,7 @@ internal fun LiquidSelectionTrack(
                                 val panelScale = panelPressScale(barWidthPx)
                                 val barCenterX = barWidthPx / 2f
                                 val localCenterX = centerX(barWidthPx)
-                                translationX = barCenterX + panelOffset + (localCenterX - barCenterX) * panelScale - size.width / 2f
+                                translationX = barCenterX + panelOffset() + (localCenterX - barCenterX) * panelScale - size.width / 2f
                                 scaleX = thumbScaleX() * panelScale
                                 scaleY = thumbScaleY() * panelScale
                             },
@@ -505,6 +506,7 @@ internal fun LiquidSelectionTrack(
                                     change.consume()
                                 }
                                 if (start != null) {
+                                    panelDrag = panelReturn.value
                                     dragging = true
                                     var dragRaw = animation.value
                                     fun scrub(deltaX: Float, x: Float) {
@@ -516,7 +518,7 @@ internal fun LiquidSelectionTrack(
                                         if (next != preview) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         preview = next
                                         animation.updateValue(applyDockOverscroll(dragRaw, lastIndex))
-                                        scope.launch { offsetAnimation.snapTo(offsetAnimation.value + deltaX) }
+                                        panelDrag += deltaX
                                     }
                                     scrub(0f, start.position.x)
                                     completed = horizontalDrag(start.id) { change ->
@@ -530,8 +532,12 @@ internal fun LiquidSelectionTrack(
                                     val changed = completed && preview != latestSelected
                                     if (changed && hasPager) pendingPage = preview
                                     animation.settleToValue(if (completed) preview.toFloat() else latestPageSlot)
+                                    val end = panelDrag
+                                    scope.launch {
+                                        panelReturn.snapTo(end)
+                                        panelReturn.animateTo(0f, spring(1f, 300f, 0.5f))
+                                    }
                                     dragging = false
-                                    scope.launch { offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f)) }
                                     if (changed) latestSelect(preview)
                                 }
                                 animation.release()
@@ -600,7 +606,7 @@ private fun liquidTrackChrome(backdrop: Backdrop?, dock: Boolean, spotlight: Opt
     val mode = LocalVisualEffectMode.current
     val coupledShape = CouiShape(100.dp)
     val haze = LocalAmbientHaze.current
-    val shadow = if (dock) 14.dp else 4.dp
+    val shadow = if (dock) 6.dp else 2.dp
     return when {
         mode == VisualEffectMode.LIQUID_GLASS && backdrop != null && dock -> Modifier.drawBackdrop(
             backdrop = backdrop,
@@ -614,7 +620,7 @@ private fun liquidTrackChrome(backdrop: Backdrop?, dock: Boolean, spotlight: Opt
                     lensHeight = 14.dp,
                     lensAmount = 18.dp,
                     rimAlpha = if (dark) 0.54f else 0.44f,
-                    rimWidth = 1.8.dp,
+                    rimWidth = 0.5.dp,
                     rimInnerGlow = if (dark) 0.03f else 0.07f,
                     saturation = 1.15f,
                 )
@@ -636,7 +642,7 @@ private fun liquidTrackChrome(backdrop: Backdrop?, dock: Boolean, spotlight: Opt
                     lensHeight = 10.dp,
                     lensAmount = 18.dp,
                     rimAlpha = if (dark) 0.50f else 0.40f,
-                    rimWidth = 1.8.dp,
+                    rimWidth = 0.5.dp,
                     rimInnerGlow = if (dark) 0.03f else 0.07f,
                     saturation = 1.2f,
                 )
@@ -662,7 +668,7 @@ private fun liquidTrackChrome(backdrop: Backdrop?, dock: Boolean, spotlight: Opt
                 .hazeEffect(haze, HazeMaterials.ultraThin())
                 .background(LiquidOpticalTokens.chromeFill(dark))
         else -> Modifier
-            .shadow(if (dock) 10.dp else 0.dp, coupledShape, clip = false, ambientColor = Color(0x18000000), spotColor = Color(0x22000000))
+            .shadow(if (dock) 5.dp else 0.dp, coupledShape, clip = false, ambientColor = Color(0x18000000), spotColor = Color(0x22000000))
             .background(if (dock) iris.card else iris.chip, coupledShape)
             .border(0.5.dp, iris.hairline, coupledShape)
     }
@@ -834,7 +840,7 @@ fun LiquidExpandableSearchBar(
                             }
                         },
                     )
-                    IconButton(
+                    IrisIconAction(
                         onClick = { if (query.isEmpty()) collapse() else onQueryChange("") },
                         modifier = Modifier.size(36.dp),
                     ) {
@@ -885,24 +891,9 @@ private fun LiquidSurface(
     val renderedShape = if (mode == VisualEffectMode.COUI_GLOW) glowShape else shape
     val solid = if (selected) lerp(iris.card, iris.iris, if (dark) 0.28f else 0.12f) else iris.card
     val press = if (onClick != null) rememberOpticalPress() else null
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressSpring by animateFloatAsState(
-        targetValue = if (onClick != null && isPressed) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
-        label = "liquidChromePress",
-    )
-    val bloom: (GraphicsLayerScope.() -> Unit)? = if (onClick != null) {
-        {
-            val p = maxOf(pressSpring, press?.progress ?: 0f)
-            val scale = if (mode == VisualEffectMode.LOW_POWER) {
-                1f - 0.035f * p
-            } else {
-                1f + 0.055f * p
-            }
-            scaleX = scale
-            scaleY = scale
-        }
+    val haptics = LocalHapticFeedback.current
+    val bloom: (GraphicsLayerScope.() -> Unit)? = if (press != null) {
+        { pressScale(press.progress) }
     } else null
     val opticalShadow = if (shadowElevation > 0.dp) {
         { LiquidOpticalTokens.chromeShadow(dark) }
@@ -927,9 +918,9 @@ private fun LiquidSurface(
                     lensHeight = LiquidOpticalTokens.PillLensHeight,
                     lensAmount = LiquidOpticalTokens.PillLensAmount,
                     rimAlpha = if (dark) 0.62f else 0.48f,
-                    rimWidth = 2.2.dp,
+                    rimWidth = 0.5.dp,
                     rimInnerGlow = if (dark) 0.04f else 0.095f,
-                    saturation = 1.5f,
+                    saturation = 1.12f,
                 )
             },
             layerBlock = bloom,
@@ -955,13 +946,16 @@ private fun LiquidSurface(
     }
     val hasOptics = useLiquid || useGlow
     val fallbackShadow = if (!hasOptics && shadowElevation > 0.dp) {
-        Modifier.shadow(shadowElevation, renderedShape, clip = false)
+        Modifier.shadow(shadowElevation.coerceAtMost(if (dark) 2.dp else 5.dp), renderedShape, clip = false)
     } else Modifier
     val followLight = if (press != null && mode != VisualEffectMode.LOW_POWER) {
         Modifier.followLightSurface(press, renderedShape)
     } else Modifier
     val click = if (onClick != null) {
-        Modifier.clickable(interactionSource = interactionSource, indication = null, role = role, onClick = onClick)
+        Modifier.clickable(interactionSource = null, indication = null, role = role) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        }
     } else Modifier
     Surface(
         modifier = modifier

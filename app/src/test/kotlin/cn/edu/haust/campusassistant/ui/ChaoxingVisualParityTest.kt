@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -150,7 +151,9 @@ class ChaoxingVisualParityTest {
         }
 
         composeRule.onNodeWithText("学习通").assertIsDisplayed()
-        composeRule.onNodeWithText("打开 App").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("更多操作").performClick()
+        composeRule.onNodeWithText("打开学习通 App").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("24 小时内截止").assertIsDisplayed()
         composeRule.onNodeWithText("剩 3h 20m").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chaoxing_todos_light.png")

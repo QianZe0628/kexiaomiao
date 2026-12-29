@@ -1,5 +1,6 @@
 package cn.edu.haust.campusassistant.core.network
 
+import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.os.Handler
@@ -26,7 +27,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -416,7 +416,7 @@ fun SchoolAuthWebViewDialog(
                         modifier = Modifier.fillMaxWidth().weight(1f),
                     )
                 }
-                TextButton(onClick = cancel, modifier = Modifier.padding(horizontal = 8.dp)) { Text("取消") }
+                LiquidButton(primary = false, height = 38.dp, onClick = cancel, modifier = Modifier.padding(horizontal = 8.dp)) { Text("取消") }
             }
         }
     }
@@ -475,7 +475,7 @@ fun SchoolAuthWebViewHost(
                         factory = { context -> FrameLayout(context).also { session.attach(it) } },
                         modifier = Modifier.fillMaxWidth().weight(1f),
                     )
-                    TextButton(onClick = cancel, modifier = Modifier.padding(horizontal = 8.dp)) { Text("取消") }
+                    LiquidButton(primary = false, height = 38.dp, onClick = cancel, modifier = Modifier.padding(horizontal = 8.dp)) { Text("取消") }
                 }
             }
         }

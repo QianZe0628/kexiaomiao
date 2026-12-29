@@ -1,5 +1,6 @@
 package cn.edu.haust.campusassistant.feature.profile
 
+import cn.edu.haust.campusassistant.core.designsystem.LiquidSwitch
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -61,7 +62,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Launch
+import androidx.compose.material.icons.automirrored.outlined.Launch
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Verified
@@ -73,7 +74,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -844,7 +844,7 @@ internal fun ChangelogHistoryPage(includeBeta: Boolean, onBack: () -> Unit) {
     ProfileDetailPage("历史发布日志", onBack) {
         LiquidButton(
             "查看 GitHub Releases", { context.openProfileLink("$RepositoryUrl/releases") }, Modifier.fillMaxWidth(),
-            primary = false, trailingIcon = Icons.Outlined.Launch,
+            primary = false, trailingIcon = Icons.AutoMirrored.Outlined.Launch,
         )
         val history = entries
         when {
@@ -920,7 +920,7 @@ internal fun FeedbackExchangePage(onOpenDiagnostics: () -> Unit, onBack: () -> U
                 )
             }
         }
-        LiquidButton("打开 GitHub Issues", { context.openProfileLink("$RepositoryUrl/issues") }, Modifier.fillMaxWidth(), primary = false, trailingIcon = Icons.Outlined.Launch)
+        LiquidButton("打开 GitHub Issues", { context.openProfileLink("$RepositoryUrl/issues") }, Modifier.fillMaxWidth(), primary = false, trailingIcon = Icons.AutoMirrored.Outlined.Launch)
     }
 }
 
@@ -1010,7 +1010,7 @@ internal fun SupportDeveloperPage(onBack: () -> Unit) {
         ProfileSection {
             ProfileSectionTitle("开源与社区致谢")
             ProfileDescription("感谢 COUI-Kit (MPL-2.0)、Kyant Backdrop (Apache-2.0)、SleepDown-Schedule 视觉启发、HAUST-guide 以及每一位提交适配反馈与资料的河科大同学。")
-            LiquidButton("前往 GitHub 开源仓库", { context.openProfileLink(RepositoryUrl) }, Modifier.fillMaxWidth(), primary = false, trailingIcon = Icons.Outlined.Launch)
+            LiquidButton("前往 GitHub 开源仓库", { context.openProfileLink(RepositoryUrl) }, Modifier.fillMaxWidth(), primary = false, trailingIcon = Icons.AutoMirrored.Outlined.Launch)
         }
     }
 
@@ -1132,7 +1132,7 @@ internal fun InAppWebGuidePage(onBack: () -> Unit) {
             { context.openProfileLink(GuideUrl) },
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             primary = false,
-            trailingIcon = Icons.Outlined.Launch,
+            trailingIcon = Icons.AutoMirrored.Outlined.Launch,
         )
     }
 }
@@ -1202,7 +1202,7 @@ internal fun ProfileToggle(title: String, checked: Boolean, onChange: (Boolean) 
             Text(title, style = MaterialTheme.typography.titleSmall, color = IrisKeepsake.palette.ink)
             if (description != null) ProfileDescription(description)
         }
-        Switch(checked, onChange)
+        LiquidSwitch(checked, onChange)
     }
 }
 

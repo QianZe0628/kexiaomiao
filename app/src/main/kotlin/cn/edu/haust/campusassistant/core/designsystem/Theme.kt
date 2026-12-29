@@ -49,6 +49,7 @@ private val LightColors = lightColorScheme(
     outline = LightIrisPalette.outline,
     outlineVariant = LightIrisPalette.hairline,
     error = LightIrisPalette.hueRose,
+    onError = Color.White,
 )
 
 private val DarkColors = darkColorScheme(
@@ -72,6 +73,7 @@ private val DarkColors = darkColorScheme(
     outline = DarkIrisPalette.outline,
     outlineVariant = DarkIrisPalette.hairline,
     error = DarkIrisPalette.hueRose,
+    onError = Color.Black,
 )
 
 @Composable
@@ -92,7 +94,7 @@ fun KeXiaoMiaoTheme(
     val irisPalette = if (darkTheme) DarkIrisPalette else LightIrisPalette
     val couiColors = CouiColorScheme(
         accent = irisPalette.iris,
-        onAccent = Color.White,
+        onAccent = irisPalette.iris.readableInk(),
         surface = irisPalette.card,
         container = irisPalette.card,
         onSurface = irisPalette.ink,
@@ -116,7 +118,7 @@ fun KeXiaoMiaoTheme(
             LocalCouiMaterialEnabled provides enableCouiMaterial,
             LocalOverscrollFactory provides couiOverscrollFactory,
         ) {
-            MaterialTheme(colorScheme = colorScheme, content = content)
+            MaterialTheme(colorScheme = colorScheme, typography = IrisTypography, content = content)
         }
     }
 }

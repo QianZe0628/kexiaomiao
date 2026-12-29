@@ -96,14 +96,12 @@ class TabSwitchWaveMotion(initialPage: Int) {
         activeTargetPage = targetPage
         tracks.forEach { it.floatValue = 0f }
 
-        val followers = List(SleepDownTabMotionSpec.FollowGroups) {
-            TargetBasedAnimation(
-                animationSpec = SleepDownTabMotionSpec.followerSpring,
-                typeConverter = Float.VectorConverter,
-                initialValue = 0f,
-                targetValue = 1f,
-            )
-        }
+        val follower = TargetBasedAnimation(
+            animationSpec = SleepDownTabMotionSpec.followerSpring,
+            typeConverter = Float.VectorConverter,
+            initialValue = 0f,
+            targetValue = 1f,
+        )
         running = true
         var playTime = 0L
         var previousTime = withFrameNanos { it }
@@ -111,11 +109,11 @@ class TabSwitchWaveMotion(initialPage: Int) {
             val scale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
             if (scale <= 0f) break
             var complete = true
-            followers.forEachIndexed { group, anim ->
+            for (group in tracks.indices) {
                 val delayNs = group * SleepDownTabMotionSpec.FollowDelayMillis * 1_000_000L
                 val time = (playTime - delayNs).coerceAtLeast(0L)
-                val done = playTime >= delayNs && anim.isFinishedFromNanos(time)
-                tracks[group].floatValue = if (playTime < delayNs) 0f else anim.getValueFromNanos(time)
+                val done = playTime >= delayNs && follower.isFinishedFromNanos(time)
+                tracks[group].floatValue = if (playTime < delayNs) 0f else follower.getValueFromNanos(time)
                 complete = complete && done
             }
             if (complete) break
@@ -169,7 +167,7 @@ fun Modifier.tabSwitchPaneSeam(
 }
 
 /**
- * 轻柔自然的纵向 5 段错峰落位：仅作用于新进入页面，最大位移 24dp，绘制期零重组。
+ * 轻柔自然的纵向 5 段错峰落位：仅作用于新进入页面，最大位移 16dp，绘制期零重组。
  */
 @Composable
 fun Modifier.tabSwitchGroup(): Modifier {
@@ -193,7 +191,7 @@ fun Modifier.tabSwitchGroup(): Modifier {
             if (!motion.running || band.intValue < 0 || pageIndex != motion.activeTargetPage) {
                 translationX = 0f
             } else {
-                val maxTravelPx = 24.dp.toPx()
+                val maxTravelPx = 16.dp.toPx()
                 translationX = wave.direction * motion.incomingOffsetPx(pageIndex, band.intValue, maxTravelPx)
             }
             clip = false

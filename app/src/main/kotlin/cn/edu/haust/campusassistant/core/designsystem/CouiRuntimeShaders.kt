@@ -47,7 +47,7 @@ internal fun Modifier.couiContourGlowEdge(
 ): Modifier {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || backdrop == null) {
         return background(fallbackFill, shape).border(
-            1.dp,
+            0.5.dp,
             Brush.verticalGradient(
                 listOf(Color.White.copy(alpha = if (dark) 0.28f else 0.85f), Color.Transparent),
             ),
@@ -130,9 +130,9 @@ private const val ContourShader = """
         // As in CouiEdge, the sharper near edge and broader far edge have independent masks.
         float2 uv = p / max(halfSize, float2(1.0));
         float direction = clamp((-uv.x - uv.y) * 0.5 + 0.5, 0.0, 1.0);
-        float nearLine = smoothstep(-1.85, -0.2, d) * (0.24 + 0.56 * direction);
-        float farLine = smoothstep(-5.5, -0.6, d) * (0.08 + 0.22 * (1.0 - direction));
-        float halo = pow(smoothstep(-26.0, 0.0, d), 3.2) * mix(0.17, 0.28, dark);
+        float nearLine = smoothstep(-0.75, -0.1, d) * (0.24 + 0.56 * direction);
+        float farLine = smoothstep(-5.5, -0.6, d) * (0.04 + 0.10 * (1.0 - direction));
+        float halo = pow(smoothstep(-26.0, 0.0, d), 3.2) * mix(0.10, 0.04, dark);
         float3 background = mix(float3(tint.rgb), raw.rgb / max(raw.a, 0.001), raw.a);
         float luminance = dot(background, float3(0.2126, 0.7152, 0.0722));
         float3 edge = mix(background, float3(1.0), mix(0.78, 0.53, dark));

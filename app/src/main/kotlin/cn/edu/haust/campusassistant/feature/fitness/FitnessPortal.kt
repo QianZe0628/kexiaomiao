@@ -1,5 +1,6 @@
 package cn.edu.haust.campusassistant.feature.fitness
 
+import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
@@ -33,7 +34,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -282,7 +282,7 @@ internal fun FitnessPortal(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(onClick = {
+            LiquidButton(primary = false, height = 38.dp, onClick = {
                 val nextDirect = !usingDirect
                 usingDirect = nextDirect
                 val target = if (nextDirect) fitnessDirectHome else fitnessHome

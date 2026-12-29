@@ -9,6 +9,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -23,9 +26,12 @@ import cn.edu.haust.scraper.resources.AiNewsItem
 import cn.edu.haust.scraper.resources.CampusCatalog
 import cn.edu.haust.scraper.resources.ResourceItem
 import com.github.takahirom.roborazzi.captureRoboImage
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -37,6 +43,8 @@ class ResourcesVisualParityTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    @get:Rule val temp = TemporaryFolder()
 
     private fun sampleState(): ResourcesUiState {
         val resources = listOf(
@@ -116,13 +124,15 @@ class ResourcesVisualParityTest {
 
         composeRule.onNodeWithText("成绩绩点").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("登录教务同步真实成绩").assertIsDisplayed()
-        composeRule.onNodeWithText("本地手动试算（非官方成绩）").assertIsDisplayed()
+        composeRule.onNodeWithText("登录教务同步真实成绩与 GPA").assertIsDisplayed()
+        composeRule.onNodeWithText("离线手动 GPA 试算（非官方成绩）").assertIsDisplayed()
+        composeRule.onNodeWithText("目标 GPA 反推").assertDoesNotExist()
+        composeRule.onNodeWithText("展开试算").performClick()
         composeRule.onNodeWithText("目标 GPA 反推").assertIsDisplayed()
         composeRule.onNodeWithText("5.0 试算绩点").assertDoesNotExist()
         composeRule.onNodeWithText("3.667").assertDoesNotExist()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/resources_gpa_light.png")
-        composeRule.onNodeWithText("登录教务").performClick()
+        composeRule.onNodeWithText("登录教务系统").performClick()
         composeRule.runOnIdle { assertTrue(loginOpened) }
 
         composeRule.onNodeWithText("AI资讯").performClick()
@@ -135,6 +145,12 @@ class ResourcesVisualParityTest {
     @Test
     fun resourcesList_darkThemeAndDocxPreview() {
         val state = sampleState()
+        val document = temp.newFile("offline.docx")
+        ZipOutputStream(document.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("word/document.xml"))
+            zip.write("<document><p><t>公差与配合</t></p></document>".toByteArray())
+            zip.closeEntry()
+        }
         composeRule.setContent {
             KeXiaoMiaoTheme(darkTheme = true) {
                 Box(Modifier.fillMaxSize().background(IrisKeepsake.palette.ground)) {
@@ -142,12 +158,17 @@ class ResourcesVisualParityTest {
                         state = state,
                         initialTab = ResourcesHubTab.RESOURCES,
                         initialPreviewResource = state.catalog.resources[1],
+                        onDownloadDocument = { Result.success(document) },
                     )
                 }
             }
         }
-        composeRule.onNodeWithText("DOCX 原生文档").assertIsDisplayed()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodes(hasText("公差与配合")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNode(hasText("DOCX") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        composeRule.onNodeWithText("公差与配合").assertIsDisplayed()
         composeRule.onNodeWithText("系统应用打开").assertIsDisplayed()
-        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/resources_preview_dark.png")
+        composeRule.onNode(isDialog()).captureRoboImage("src/test/snapshots/images/resources_preview_dark.png")
     }
 }

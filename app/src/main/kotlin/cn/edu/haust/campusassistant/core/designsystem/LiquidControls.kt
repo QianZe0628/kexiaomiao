@@ -200,32 +200,19 @@ private fun LiquidControl(
     val renderedShape = if (useGlow || (lowPower && shape == CircleShape)) glowShape else shape
     val hasAccent = accentColor.isSpecified
     val accent = if (hasAccent) accentColor else iris.iris
-    val ink = when {
-        emphasized -> Color.White
-        hasAccent -> accent
-        else -> iris.ink
-    }
     val solid = when {
         emphasized -> accent
         hasAccent -> lerp(iris.card, accent, if (dark) 0.20f else 0.11f)
-        selected != null -> iris.chip
-        else -> if (dark) iris.chip else Color(0xFFE9E9EE)
+        else -> iris.chip
     }
 
+    val ink = solid.readableInk(when {
+        emphasized -> Color.White
+        hasAccent -> accent
+        else -> iris.ink
+    })
     val press = rememberOpticalPress()
-    val pressExpansion = if (lowPower) (-2).dp else 2.dp
-    val pressLayer: GraphicsLayerScope.() -> Unit = {
-        if (lowPower) {
-            val scale = 1f + (pressExpansion.toPx() / size.minDimension.coerceAtLeast(1f))
-                .coerceAtLeast(-0.04f) * press.progress
-            scaleX = scale
-            scaleY = scale
-        } else {
-            val spread = pressExpansion.toPx() * press.progress
-            scaleX = 1f + spread / size.width.coerceAtLeast(1f)
-            scaleY = 1f + spread / size.height.coerceAtLeast(1f)
-        }
-    }
+    val pressLayer: GraphicsLayerScope.() -> Unit = { pressScale(press.progress) }
     val shadow = { LiquidOpticalTokens.chromeShadow(dark).copy(radius = 8.dp, offset = DpOffset(0.dp, 3.dp)) }
     val rimBorder = if (emphasized) {
         Color.White.copy(alpha = if (dark) 0.16f else 0.22f)
@@ -258,7 +245,7 @@ private fun LiquidControl(
             onDrawSurface = {
                 if (emphasized) {
                     drawRect(accent.copy(alpha = 0.24f), blendMode = BlendMode.Hue)
-                    drawRect(accent.copy(alpha = if (dark) 0.72f else 0.82f))
+                    drawRect(accent.copy(alpha = if (dark) 0.94f else 0.96f))
                 } else {
                     drawRect(LiquidOpticalTokens.chromeFill(dark))
                     if (hasAccent) drawRect(accent.copy(alpha = if (dark) 0.16f else 0.10f))
@@ -269,7 +256,7 @@ private fun LiquidControl(
             backdrop = backdrop,
             shape = glowShape,
             tint = when {
-                emphasized -> accent.copy(alpha = if (dark) 0.78f else 0.86f)
+                emphasized -> accent.copy(alpha = if (dark) 0.94f else 0.96f)
                 hasAccent -> solid.copy(alpha = 0.58f)
                 else -> LiquidOpticalTokens.glowSurfaceFill(dark)
             },
@@ -280,7 +267,7 @@ private fun LiquidControl(
         )
         else -> Modifier
             .background(solid, renderedShape)
-            .border(0.75.dp, rimBorder, renderedShape)
+            .border(0.5.dp, rimBorder, renderedShape)
     }
     val haptics = LocalHapticFeedback.current
     val tap = {
@@ -298,11 +285,13 @@ private fun LiquidControl(
         modifier = modifier.heightIn(min = height)
             .then(if (interactive) press.input else Modifier)
             .then(interaction)
-            .then(if (useLiquid || (useGlow && backdrop != null)) Modifier else Modifier.graphicsLayer(pressLayer))
+            .then(if (useLiquid || useGlow) Modifier else Modifier.graphicsLayer(pressLayer))
             .then(opticalSurface),
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.matchParentSize().followLightSurface(press, renderedShape, useRuntimeShader = floating && !lowPower))
+        if (interactive && !lowPower) {
+            Box(Modifier.matchParentSize().followLightSurface(press, renderedShape, useRuntimeShader = floating))
+        }
         CompositionLocalProvider(LocalContentColor provides if (enabled) ink else ink.copy(alpha = 0.48f)) {
             ProvideTextStyle(if (selected == null) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium) {
                 Row(

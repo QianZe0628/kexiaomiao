@@ -75,7 +75,7 @@ internal class LiveCourseController @Inject constructor(
     }
 
     private fun mutedKeys(): JSONObject =
-        runCatching { JSONObject(prefs.getString(MUTED_KEYS, "{}")) }.getOrElse { JSONObject() }
+        runCatching { JSONObject(prefs.getString(MUTED_KEYS, null) ?: "{}") }.getOrElse { JSONObject() }
 
     fun saveConfig(
         editor: SharedPreferences.Editor,

@@ -19,7 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -133,7 +133,7 @@ fun ElectricityScreen(
                     onClick = { openCampusApp(context) },
                     modifier = Modifier.weight(1f),
                     primary = false,
-                    trailingIcon = Icons.Outlined.OpenInNew,
+                    trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
                     contentPadding = PaddingValues(horizontal = 10.dp),
                 )
             }

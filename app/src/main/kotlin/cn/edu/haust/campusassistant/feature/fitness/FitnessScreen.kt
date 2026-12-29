@@ -19,7 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.HorizontalDivider
@@ -220,7 +220,7 @@ internal fun FitnessScreen(
                         LiquidButton(
                             text = "打开体测网", onClick = { portalUrl = fitnessHome },
                             enabled = owner != null, modifier = Modifier.weight(1f),
-                            leadingIcon = Icons.Outlined.OpenInNew, contentPadding = PaddingValues(horizontal = 8.dp),
+                            leadingIcon = Icons.AutoMirrored.Outlined.OpenInNew, contentPadding = PaddingValues(horizontal = 8.dp),
                         )
                         LiquidButton(
                             text = if (syncing) "同步中…" else "同步成绩", onClick = ::triggerSync,

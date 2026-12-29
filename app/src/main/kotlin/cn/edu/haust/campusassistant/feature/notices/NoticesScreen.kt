@@ -1,5 +1,6 @@
 package cn.edu.haust.campusassistant.feature.notices
 
+import cn.edu.haust.campusassistant.core.designsystem.LiquidSwitch
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
@@ -55,7 +56,7 @@ import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
@@ -68,7 +69,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -549,7 +549,7 @@ private fun DigestSettingsSheet(
             Text("午报设置", style = MaterialTheme.typography.titleLarge)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("每日 ${state.digestTime} 校园通知午报", Modifier.weight(1f))
-                Switch(checked = state.digestEnabled, onCheckedChange = onEnabledChange, enabled = !state.testingDigest)
+                LiquidSwitch(checked = state.digestEnabled, onCheckedChange = onEnabledChange, enabled = !state.testingDigest)
             }
             LiquidButton(
                 text = if (state.testingDigest) "正在测试午报…" else "立即测试午报",
@@ -704,7 +704,7 @@ private fun NoticeReaderSheet(detail: NoticeDetailState, onDismiss: () -> Unit, 
                             text = "浏览器打开",
                             onClick = { context.openNoticeUrl(originalUrl) },
                             primary = false,
-                            trailingIcon = Icons.Outlined.OpenInNew,
+                            trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         )
@@ -786,7 +786,7 @@ private fun NoticeInlineImageCard(
                         text = "浏览器打开",
                         onClick = onOpenExternal,
                         primary = false,
-                        trailingIcon = Icons.Outlined.OpenInNew,
+                        trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     )
@@ -879,7 +879,7 @@ private fun NoticeImageLightboxDialog(
                     text = "浏览器打开",
                     onClick = onOpenExternal,
                     primary = false,
-                    trailingIcon = Icons.Outlined.OpenInNew,
+                    trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
                     height = 38.dp,
                 )
                 LiquidCircleButton(onClick = onDismiss, size = 40.dp, contentDescription = "关闭图片预览") {

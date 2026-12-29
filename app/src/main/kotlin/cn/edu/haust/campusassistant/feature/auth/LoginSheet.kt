@@ -1,5 +1,6 @@
 package cn.edu.haust.campusassistant.feature.auth
 
+import cn.edu.haust.campusassistant.core.designsystem.LiquidSwitch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,12 +24,11 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import cn.edu.haust.campusassistant.core.designsystem.IrisIconAction
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -143,7 +143,7 @@ fun LoginSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(shape = CircleShape, color = iris.card, border = BorderStroke(Dp.Hairline, iris.outline)) {
-                            IconButton(onClick = dismiss, enabled = !state.submitting, modifier = Modifier.size(46.dp)) {
+                            IrisIconAction(onClick = dismiss, enabled = !state.submitting, modifier = Modifier.size(46.dp)) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                             }
                         }
@@ -222,7 +222,7 @@ fun LoginSheet(
                                             colors = fieldColors,
                                             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                             trailingIcon = {
-                                                IconButton(onClick = { passwordVisible = !passwordVisible }, enabled = !state.submitting) {
+                                                IrisIconAction(onClick = { passwordVisible = !passwordVisible }, enabled = !state.submitting) {
                                                     Icon(
                                                         imageVector = if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                                         contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
@@ -239,7 +239,7 @@ fun LoginSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text("记住密码（本机加密存储）", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                        Switch(
+                                        LiquidSwitch(
                                             checked = rememberPasswordChoice,
                                             onCheckedChange = { rememberPasswordChoice = it },
                                             enabled = !state.submitting,
@@ -278,7 +278,7 @@ fun LoginSheet(
                                         primary = false,
                                         enabled = onManualLogin != null && !state.submitting,
                                     )
-                                } else if (onChaoxingLogin != null) {
+                                } else {
                                     Text(
                                         chaoxingLoginUnavailableReason ?: "在学习通官方页面完成登录。",
                                         style = MaterialTheme.typography.bodyMedium,

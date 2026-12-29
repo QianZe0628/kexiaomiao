@@ -10,11 +10,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import cn.edu.haust.campusassistant.core.designsystem.AppTab
@@ -169,7 +174,7 @@ class HomeVisualParityTest {
             KeXiaoMiaoTheme(darkTheme = false) {
                 Box(Modifier.fillMaxSize().background(IrisKeepsake.palette.ground)) {
                     HomeDrawerContent(
-                        data = CampusSnapshot(username = "231401010101"),
+                        data = CampusSnapshot(username = "test-user"),
                         chaoxingSummary = chaoxing,
                         chargerSnapshot = chargers,
                         today = today,
@@ -204,6 +209,9 @@ class HomeVisualParityTest {
                 }
             }
         }
+        val cards = composeRule.onNode(hasScrollToIndexAction() and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+        cards.performScrollToNode(hasText("4 项"))
         composeRule.onNodeWithText("学习通待办").assertIsDisplayed()
         composeRule.onNodeWithText("4 项").assertIsDisplayed()
         composeRule.onNodeWithText("642 空闲 / 81 站").assertIsDisplayed()

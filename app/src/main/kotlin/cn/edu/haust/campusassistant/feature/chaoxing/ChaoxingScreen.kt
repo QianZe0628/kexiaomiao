@@ -1,5 +1,6 @@
 package cn.edu.haust.campusassistant.feature.chaoxing
 
+import cn.edu.haust.campusassistant.core.designsystem.LiquidSwitch
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -46,9 +47,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.Login
+import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
@@ -63,8 +64,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -489,7 +488,7 @@ fun ChaoxingContent(
                     ),
                     LiquidMorphMenuItem(
                         label = "打开学习通 App",
-                        icon = Icons.Outlined.OpenInNew,
+                        icon = Icons.AutoMirrored.Outlined.OpenInNew,
                         onClick = onLaunchApp,
                     ),
                     LiquidMorphMenuItem(
@@ -502,7 +501,7 @@ fun ChaoxingContent(
                     ),
                     LiquidMorphMenuItem(
                         label = if (loggedIn) "重新登录学习通" else "登录学习通",
-                        icon = Icons.Outlined.Login,
+                        icon = Icons.AutoMirrored.Outlined.Login,
                         onClick = onLogin,
                     ),
                 ),
@@ -2321,10 +2320,9 @@ private fun ChaoxingSettingsDialog(
                                 color = iris.ink,
                                 modifier = Modifier.weight(1f),
                             )
-                            Switch(
+                            LiquidSwitch(
                                 checked = settings.examSafeMode,
                                 onCheckedChange = onToggleExamSafeMode,
-                                colors = SwitchDefaults.colors(checkedTrackColor = iris.iris),
                             )
                         }
                         Text(
@@ -2400,10 +2398,9 @@ private fun SettingsSwitchRow(label: String, checked: Boolean, onCheckedChange: 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = iris.body, modifier = Modifier.weight(1f))
-        Switch(
+        LiquidSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = iris.iris),
         )
     }
 }

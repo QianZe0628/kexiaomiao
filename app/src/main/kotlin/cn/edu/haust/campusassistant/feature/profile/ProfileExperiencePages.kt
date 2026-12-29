@@ -1,5 +1,6 @@
 package cn.edu.haust.campusassistant.feature.profile
 
+import cn.edu.haust.campusassistant.core.designsystem.LiquidSwitch
 import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationManager
@@ -38,8 +39,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -460,7 +459,7 @@ internal fun ChaoxingDdlSheet(onDismiss: () -> Unit) {
     } else null
     val dashboard = study?.dashboard
     val upcoming = remember(dashboard, study?.settings?.ignoredCourses, study?.manualDone, now) {
-        if (dashboard == null || study == null || dashboard.fetchedAtEpochMs <= 0L) {
+        if (dashboard == null || dashboard.fetchedAtEpochMs <= 0L) {
             null
         } else {
             val works = ChaoxingParser.filterByIgnoredCourses(dashboard.works, study.settings.ignoredCourses) {
@@ -480,7 +479,7 @@ internal fun ChaoxingDdlSheet(onDismiss: () -> Unit) {
     val leads = listOf("截止前 3 小时", "截止前 1 小时")
 
     fun syncDdlAlarms(showToast: Boolean = false) {
-        val count = if (dashboard != null && study != null) {
+        val count = if (dashboard != null) {
             DdlAlertScheduler.sync(
                 context = context,
                 works = dashboard.works,
@@ -833,9 +832,8 @@ private fun ProfileSwitch(
             ExperienceText(title)
             description?.let { ExperienceText(it, secondary = true) }
         }
-        Switch(checked, onCheckedChange = onChange, enabled = enabled,
-            modifier = Modifier.semantics { contentDescription = title },
-            colors = SwitchDefaults.colors(checkedTrackColor = IrisKeepsake.palette.iris))
+        LiquidSwitch(checked, onCheckedChange = onChange, enabled = enabled,
+            modifier = Modifier.semantics { contentDescription = title })
     }
 }
 
