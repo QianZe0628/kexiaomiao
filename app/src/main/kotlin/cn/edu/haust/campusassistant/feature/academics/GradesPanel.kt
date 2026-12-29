@@ -46,12 +46,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.edu.haust.campusassistant.core.designsystem.HapticKind
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisFocusWashCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
+import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.scraper.eams.CourseItem
 import cn.edu.haust.scraper.eams.GradeItem
@@ -198,7 +200,8 @@ internal fun LazyListScope.gradesPanelItems(
         item(key = "${keyPrefix}_forecast_summary") {
             ForecastSummary(grades, rows, forecast.draft.target, forecast::setTarget)
         }
-        item(key = "${keyPrefix}_forecast_toolbar") {
+    item(key = "${keyPrefix}_forecast_toolbar") {
+            val haptics = rememberNativeHaptics()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -212,7 +215,10 @@ internal fun LazyListScope.gradesPanelItems(
                 )
                 LiquidButton(
                     text = "＋ 手动加课",
-                    onClick = forecast::addCourse,
+                    onClick = {
+                        haptics.perform(HapticKind.CLICK)
+                        forecast.addCourse()
+                    },
                     primary = false,
                     height = 36.dp,
                 )

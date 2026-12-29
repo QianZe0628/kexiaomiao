@@ -66,6 +66,8 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidFloatingTabBar
 import cn.edu.haust.campusassistant.core.designsystem.LocalAmbientHaze
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
+import cn.edu.haust.campusassistant.core.designsystem.LocalNativeHaptics
+import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.core.designsystem.LocalTabSwitchPageIndex
 import cn.edu.haust.campusassistant.core.designsystem.LocalTabSwitchWave
 import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
@@ -118,6 +120,40 @@ import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+internal enum class ShellRouteTarget {
+    HOME,
+    STUDY,
+    RESOURCES,
+    CHARGERS,
+    PROFILE,
+    NOTICES,
+    SCHEDULE,
+    MENTORS,
+    EXAMS,
+    GRADES,
+    ELECTIVES,
+    EVALUATION,
+}
+
+internal fun resolveShellRoute(rawRoute: String?): ShellRouteTarget? {
+    val clean = rawRoute?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val key = clean.substringBefore('/').substringBefore('?').lowercase(java.util.Locale.ROOT)
+    return when (key) {
+        "notices", "notice" -> ShellRouteTarget.NOTICES
+        "schedule", "courses" -> ShellRouteTarget.SCHEDULE
+        "mentors", "mentor" -> ShellRouteTarget.MENTORS
+        "exams", "exam" -> ShellRouteTarget.EXAMS
+        "grades", "academics" -> ShellRouteTarget.GRADES
+        "electives", "course_selection" -> ShellRouteTarget.ELECTIVES
+        "evaluation", "evaluate" -> ShellRouteTarget.EVALUATION
+        "chaoxing", "dashboard", "study" -> ShellRouteTarget.STUDY
+        "resources" -> ShellRouteTarget.RESOURCES
+        "chargers" -> ShellRouteTarget.CHARGERS
+        "profile", "settings" -> ShellRouteTarget.PROFILE
+        else -> ShellRouteTarget.HOME
+    }
+}
 
 @Composable
 fun MainShellScreen(
@@ -206,48 +242,47 @@ fun MainShellScreen(
     val busy = activity.starting || activity.changingAccount
     val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 82.dp
 
+    fun closeAllSubpages() {
+        showMap = false
+        showClassrooms = false
+        showNotices = false
+        showElectricity = false
+        showSchedule = false
+        showAcademics = false
+        showFitness = false
+        showFood = false
+        showParcels = false
+        showMentors = false
+        showAssistant = false
+        showElectives = false
+        showEvaluation = false
+        showGuide = false
+        showDiagnostics = false
+    }
+
     LaunchedEffect(route) {
-        val destination = route ?: return@LaunchedEffect
-        val key = destination.substringBefore('/').substringBefore('?')
-        if (key == "notices" || key == "notice") {
-            showNotices = true
-            viewModel.consumeRoute()
-            return@LaunchedEffect
+        val target = resolveShellRoute(route) ?: return@LaunchedEffect
+        closeAllSubpages()
+        when (target) {
+            ShellRouteTarget.NOTICES -> showNotices = true
+            ShellRouteTarget.SCHEDULE -> showSchedule = true
+            ShellRouteTarget.MENTORS -> showMentors = true
+            ShellRouteTarget.EXAMS -> {
+                showExams = true
+                showAcademics = true
+            }
+            ShellRouteTarget.GRADES -> {
+                showExams = false
+                showAcademics = true
+            }
+            ShellRouteTarget.ELECTIVES -> showElectives = true
+            ShellRouteTarget.EVALUATION -> showEvaluation = true
+            ShellRouteTarget.STUDY -> pager.scrollToPage(AppTab.STUDY.ordinal)
+            ShellRouteTarget.RESOURCES -> pager.scrollToPage(AppTab.RESOURCES.ordinal)
+            ShellRouteTarget.CHARGERS -> pager.scrollToPage(AppTab.CHARGERS.ordinal)
+            ShellRouteTarget.PROFILE -> pager.scrollToPage(AppTab.PROFILE.ordinal)
+            ShellRouteTarget.HOME -> pager.scrollToPage(AppTab.HOME.ordinal)
         }
-        if (key == "schedule" || key == "courses") {
-            showSchedule = true
-            viewModel.consumeRoute()
-            return@LaunchedEffect
-        }
-        if (key == "mentors" || key == "mentor") {
-            showMentors = true
-            viewModel.consumeRoute()
-            return@LaunchedEffect
-        }
-        if (key == "exams" || key == "exam" || key == "grades" || key == "academics") {
-            showExams = key == "exams" || key == "exam"
-            showAcademics = true
-            viewModel.consumeRoute()
-            return@LaunchedEffect
-        }
-        if (key == "electives" || key == "course_selection") {
-            showElectives = true
-            viewModel.consumeRoute()
-            return@LaunchedEffect
-        }
-        if (key == "evaluation" || key == "evaluate") {
-            showEvaluation = true
-            viewModel.consumeRoute()
-            return@LaunchedEffect
-        }
-        val tab = when (key) {
-            "chaoxing", "dashboard", "study" -> AppTab.STUDY
-            "resources" -> AppTab.RESOURCES
-            "chargers" -> AppTab.CHARGERS
-            "profile", "settings" -> AppTab.PROFILE
-            else -> AppTab.HOME
-        }
-        pager.scrollToPage(tab.ordinal)
         viewModel.consumeRoute()
     }
     LaunchedEffect(activity.message) {
@@ -314,7 +349,9 @@ fun MainShellScreen(
         label = "Shell depth dim",
     )
     val rootGround = if (LocalIsDarkTheme.current) Color.Black else IrisKeepsake.palette.ground
+    val shellHaptics = rememberNativeHaptics()
 
+    CompositionLocalProvider(LocalNativeHaptics provides shellHaptics) {
     Box(Modifier.fillMaxSize().background(rootGround)) {
         // 主容器随二级页弹出同步 SleepDown 视差退让 + 景深微缩 + 柔暗遮罩
         Box(
@@ -814,6 +851,7 @@ fun MainShellScreen(
                 },
             )
         }
+    }
     }
 
     if (login.visible) {

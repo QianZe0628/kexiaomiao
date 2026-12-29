@@ -1,6 +1,7 @@
 package cn.edu.haust.campusassistant.feature.evaluation
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,12 +62,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.edu.haust.campusassistant.core.designsystem.HapticKind
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
+import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import com.itos.coui.shape.CouiShape
 import java.util.Locale
 import kotlin.math.abs
@@ -444,8 +448,17 @@ fun EvaluationScreen(
     }
     var activePreset by remember(state.rows) { mutableStateOf<EvaluationPresetUi?>(null) }
     var confirmOpen by remember { mutableStateOf(false) }
+    val haptics = rememberNativeHaptics()
 
-    BackHandler(enabled = confirmOpen) { confirmOpen = false }
+    PredictiveBackHandler(enabled = confirmOpen) { progressFlow ->
+        try {
+            progressFlow.collect { }
+            haptics.perform(HapticKind.TICK)
+            confirmOpen = false
+        } catch (_: CancellationException) {
+            // keep dialog open
+        }
+    }
 
     val subtitle = state.term.ifBlank {
         if (state.demoMode) "演示模式 · 模拟数据" else "直连教务 · 合规辅助"
@@ -507,20 +520,27 @@ fun EvaluationScreen(
                 comments = comments + (field to value)
             },
             onApplyPreset = { preset ->
+                haptics.perform(HapticKind.CLICK)
                 scores = generateEvaluationPresetScores(state.rows, preset, state.rules)
                 activePreset = preset
             },
             onFillComments = {
+                haptics.perform(HapticKind.CLICK)
                 comments = generateDefaultEvaluationComments(state.rows)
             },
             onClearComments = {
+                haptics.perform(HapticKind.TICK)
                 comments = state.rows.associate { it.contentField to "" }
             },
             onLogin = onLogin,
             onRefresh = onRefresh,
             onOpenPortal = onOpenPortal,
             onOpenElectives = onOpenElectives,
-            onRequestSubmit = { confirmOpen = true },
+            onRequestSubmit = {
+                val check = validateEvaluationUiDraft(state.rows, scores, state.rules)
+                haptics.perform(if (check.valid) HapticKind.CLICK else HapticKind.REJECT)
+                confirmOpen = true
+            },
         )
     }
 
@@ -566,6 +586,7 @@ fun EvaluationScreen(
                 LiquidButton(
                     text = if (state.submitting) "正在提交…" else "确认提交",
                     onClick = {
+                        haptics.perform(HapticKind.CONFIRM)
                         confirmOpen = false
                         val entries = state.rows.map { row ->
                             EvaluationEntryInputUi(
@@ -604,6 +625,7 @@ fun EvaluationContent(
     onRequestSubmit: () -> Unit = {},
 ) {
     val iris = IrisKeepsake.palette
+    val evalHaptics = rememberNativeHaptics()
     val isDark = iris.ground.red < 0.2f && iris.ground.green < 0.2f && iris.ground.blue < 0.2f
     val okColor = if (isDark) Color(0xFF34D399) else Color(0xFF16A34A)
     val errColor = if (isDark) Color(0xFFFB7185) else Color(0xFFC2354A)
@@ -627,7 +649,7 @@ fun EvaluationContent(
         contentPadding
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().imePadding()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = listPadding,
@@ -952,6 +974,7 @@ fun EvaluationContent(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 StepButton("-0.5") {
+                                    evalHaptics.perform(HapticKind.TICK)
                                     onScoreChange(row.scoreField, clampEvaluationStep(rawScore, -0.5, state.rules))
                                 }
                                 Surface(
@@ -997,6 +1020,7 @@ fun EvaluationContent(
                                     }
                                 }
                                 StepButton("+0.5") {
+                                    evalHaptics.perform(HapticKind.TICK)
                                     onScoreChange(row.scoreField, clampEvaluationStep(rawScore, 0.5, state.rules))
                                 }
                             }

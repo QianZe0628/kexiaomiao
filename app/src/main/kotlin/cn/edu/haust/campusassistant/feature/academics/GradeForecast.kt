@@ -50,10 +50,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.edu.haust.campusassistant.core.designsystem.HapticKind
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisFocusWashCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.data.CampusSnapshot
 import cn.edu.haust.campusassistant.feature.schedule.SchoolLocalStorage
 import cn.edu.haust.campusassistant.feature.schedule.cleanCourseName
@@ -484,6 +486,7 @@ internal fun ForecastCourseCard(
     onRemove: (ForecastCourse) -> Unit,
 ) {
     val iris = IrisKeepsake.palette
+    val forecastHaptics = rememberNativeHaptics()
     val gp = row.score?.let(::scorePoint) ?: 0.0
     val cp = row.points
     val isReq = row.factor == 1.2
@@ -506,7 +509,10 @@ internal fun ForecastCourseCard(
             ) {
                 Checkbox(
                     checked = row.enabled,
-                    onCheckedChange = { onChange(row.copy(enabled = it)) },
+                    onCheckedChange = {
+                        forecastHaptics.perform(HapticKind.TICK)
+                        onChange(row.copy(enabled = it))
+                    },
                     modifier = Modifier
                         .size(24.dp)
                         .semantics { contentDescription = "计入试算 ${row.name}" },
@@ -530,7 +536,10 @@ internal fun ForecastCourseCard(
                     modifier = Modifier
                         .height(24.dp)
                         .clip(CircleShape)
-                        .clickable { onChange(row.copy(factor = if (isReq) 1.0 else 1.2)) },
+                        .clickable {
+                            forecastHaptics.perform(HapticKind.CLICK)
+                            onChange(row.copy(factor = if (isReq) 1.0 else 1.2))
+                        },
                 ) {
                     Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                         Text(
@@ -546,7 +555,10 @@ internal fun ForecastCourseCard(
                 }
                 if (row.manual) {
                     IconButton(
-                        onClick = { onRemove(row) },
+                        onClick = {
+                            forecastHaptics.perform(HapticKind.HEAVY)
+                            onRemove(row)
+                        },
                         modifier = Modifier.size(24.dp),
                     ) {
                         Icon(

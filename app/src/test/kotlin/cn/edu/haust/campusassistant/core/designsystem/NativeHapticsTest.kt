@@ -1,0 +1,92 @@
+package cn.edu.haust.campusassistant.core.designsystem
+
+import android.os.VibrationEffect
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NativeHapticsTest {
+    @Test
+    fun returnsNoneWhenDeviceHasNoVibrator() {
+        HapticKind.entries.forEach { kind ->
+            val plan = resolveHapticPlan(
+                kind = kind,
+                sdkInt = 36,
+                hasVibrator = false,
+                supportedPrimitives = setOf(
+                    VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                    VibrationEffect.Composition.PRIMITIVE_TICK,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK,
+                    VibrationEffect.Composition.PRIMITIVE_THUD,
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_FALL,
+                ),
+            )
+            assertEquals(HapticPlan.None, plan)
+        }
+    }
+
+    @Test
+    fun usesNativePrimitivesOnApi36WhenFullySupported() {
+        val all = setOf(
+            VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+            VibrationEffect.Composition.PRIMITIVE_TICK,
+            VibrationEffect.Composition.PRIMITIVE_CLICK,
+            VibrationEffect.Composition.PRIMITIVE_THUD,
+            VibrationEffect.Composition.PRIMITIVE_QUICK_FALL,
+        )
+
+        val tick = resolveHapticPlan(HapticKind.TICK, 36, true, all) as HapticPlan.Composition
+        assertEquals(listOf(VibrationEffect.Composition.PRIMITIVE_LOW_TICK), tick.steps.map { it.primitiveId })
+
+        val click = resolveHapticPlan(HapticKind.CLICK, 36, true, all) as HapticPlan.Composition
+        assertEquals(listOf(VibrationEffect.Composition.PRIMITIVE_CLICK), click.steps.map { it.primitiveId })
+
+        val confirm = resolveHapticPlan(HapticKind.CONFIRM, 36, true, all) as HapticPlan.Composition
+        assertEquals(
+            listOf(
+                VibrationEffect.Composition.PRIMITIVE_TICK,
+                VibrationEffect.Composition.PRIMITIVE_CLICK,
+            ),
+            confirm.steps.map { it.primitiveId },
+        )
+
+        val heavy = resolveHapticPlan(HapticKind.HEAVY, 36, true, all) as HapticPlan.Composition
+        assertEquals(listOf(VibrationEffect.Composition.PRIMITIVE_THUD), heavy.steps.map { it.primitiveId })
+
+        val reject = resolveHapticPlan(HapticKind.REJECT, 36, true, all) as HapticPlan.Composition
+        assertEquals(
+            listOf(
+                VibrationEffect.Composition.PRIMITIVE_QUICK_FALL,
+                VibrationEffect.Composition.PRIMITIVE_TICK,
+            ),
+            reject.steps.map { it.primitiveId },
+        )
+    }
+
+    @Test
+    fun fallsBackToTickAndClickPrimitivesOnApi30() {
+        val api30 = setOf(
+            VibrationEffect.Composition.PRIMITIVE_TICK,
+            VibrationEffect.Composition.PRIMITIVE_CLICK,
+        )
+
+        val tick = resolveHapticPlan(HapticKind.TICK, 30, true, api30) as HapticPlan.Composition
+        assertEquals(listOf(VibrationEffect.Composition.PRIMITIVE_TICK), tick.steps.map { it.primitiveId })
+
+        val heavy = resolveHapticPlan(HapticKind.HEAVY, 30, true, api30) as HapticPlan.Composition
+        assertEquals(listOf(VibrationEffect.Composition.PRIMITIVE_CLICK), heavy.steps.map { it.primitiveId })
+
+        val reject = resolveHapticPlan(HapticKind.REJECT, 30, true, api30) as HapticPlan.Composition
+        assertEquals(3, reject.steps.size)
+        assertTrue(reject.steps.all { it.primitiveId == VibrationEffect.Composition.PRIMITIVE_TICK })
+    }
+
+    @Test
+    fun fallsBackToOneShotAndWaveformOnApi28() {
+        assertTrue(resolveHapticPlan(HapticKind.TICK, 28, true, emptySet()) is HapticPlan.OneShot)
+        assertTrue(resolveHapticPlan(HapticKind.CLICK, 28, true, emptySet()) is HapticPlan.OneShot)
+        assertTrue(resolveHapticPlan(HapticKind.CONFIRM, 28, true, emptySet()) is HapticPlan.Waveform)
+        assertTrue(resolveHapticPlan(HapticKind.HEAVY, 28, true, emptySet()) is HapticPlan.OneShot)
+        assertTrue(resolveHapticPlan(HapticKind.REJECT, 28, true, emptySet()) is HapticPlan.Waveform)
+    }
+}

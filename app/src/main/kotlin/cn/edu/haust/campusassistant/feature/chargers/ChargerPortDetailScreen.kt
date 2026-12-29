@@ -10,6 +10,9 @@ import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -58,6 +61,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import cn.edu.haust.campusassistant.core.designsystem.HapticKind
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
@@ -65,6 +69,8 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
+import cn.edu.haust.campusassistant.core.designsystem.PredictiveBackContainer
+import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.scraper.chargers.ChargerConnector
 import cn.edu.haust.scraper.chargers.ChargerCore
@@ -128,6 +134,7 @@ internal fun canPostPromotedNotificationsCompat(context: Context): Boolean {
     }.getOrDefault(true)
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun ChargerPortDetailScreen(
     row: ChargerSiteRow,
@@ -136,6 +143,8 @@ internal fun ChargerPortDetailScreen(
     portWatched: Boolean = false,
     watchBusy: Boolean = false,
     bottomPadding: Dp = 16.dp,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onRefresh: () -> Unit = {},
     onTogglePortWatch: (() -> Unit)? = null,
     onJumpMiniProgram: (() -> Unit)? = null,
@@ -143,6 +152,7 @@ internal fun ChargerPortDetailScreen(
 ) {
     val iris = IrisKeepsake.palette
     val context = LocalContext.current
+    val haptics = rememberNativeHaptics()
     val idle = chargerIdleInk()
     val busy = chargerBusyInk()
     val fault = chargerFaultInk()
@@ -155,14 +165,14 @@ internal fun ChargerPortDetailScreen(
     var showSubscribedGuide by remember { mutableStateOf(false) }
     var showPromotedGuide by remember { mutableStateOf(false) }
 
-    BackHandler(onBack = {
+    val modalOpen = showPermissionGuide || showSubscribedGuide || showPromotedGuide
+    BackHandler(enabled = modalOpen) {
         when {
             showPermissionGuide -> showPermissionGuide = false
             showSubscribedGuide -> showSubscribedGuide = false
             showPromotedGuide -> showPromotedGuide = false
-            else -> onBack()
         }
-    })
+    }
 
     val cid = connector.connectorId.trim()
     val statusUpper = connector.status.uppercase(Locale.ROOT)
@@ -191,8 +201,10 @@ internal fun ChargerPortDetailScreen(
 
     val startLive = {
         if (cid.isEmpty()) {
+            haptics.perform(HapticKind.REJECT)
             Toast.makeText(context, "插口编号缺失", Toast.LENGTH_SHORT).show()
         } else if (isPinned) {
+            haptics.perform(HapticKind.HEAVY)
             ChargeLiveIslandController.stop(context)
             Toast.makeText(context, "已关闭 $cid 号口实况岛", Toast.LENGTH_SHORT).show()
         } else {
@@ -211,11 +223,30 @@ internal fun ChargerPortDetailScreen(
                 lastSyncAtMs = nowMs,
             )
             val started = ChargeLiveIslandController.startOrUpdate(context, target)
-            if (started) showSubscribedGuide = true else showPermissionGuide = true
+            if (started) {
+                haptics.perform(HapticKind.CONFIRM)
+                showSubscribedGuide = true
+            } else {
+                haptics.perform(HapticKind.REJECT)
+                showPermissionGuide = true
+            }
         }
     }
 
-    Box(Modifier.fillMaxSize().background(iris.ground)) {
+    val heroSharedMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
+        with(sharedTransitionScope) {
+            Modifier.sharedBounds(
+                sharedContentState = rememberSharedContentState(key = "charger_port_${device.stationId}_$cid"),
+                animatedVisibilityScope = animatedVisibilityScope,
+            )
+        }
+    } else Modifier
+
+    PredictiveBackContainer(
+        enabled = !modalOpen,
+        onBack = onBack,
+        modifier = Modifier.fillMaxSize().background(iris.ground),
+    ) { _ ->
         LiquidDetailScaffold(
             title = pageTitle,
             subtitle = "${device.stationId} · ${cid.ifBlank { "?" }} 号口",
@@ -273,7 +304,7 @@ internal fun ChargerPortDetailScreen(
                 }
 
                 item(key = "port_hero") {
-                    IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(20.dp, 2.5f)) {
+                    IrisCard(Modifier.fillMaxWidth().then(heroSharedMod), shape = CouiShape(20.dp, 2.5f)) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
