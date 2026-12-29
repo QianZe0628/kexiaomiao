@@ -9,6 +9,8 @@ import android.content.SharedPreferences
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.provider.Settings
+import androidx.annotation.RequiresApi
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import cn.edu.haust.campusassistant.LiveCourseActionReceiver
 import cn.edu.haust.campusassistant.LiveCourseForegroundService
@@ -312,34 +314,44 @@ internal class LiveCourseController @Inject constructor(
             .setUsesChronometer(false)
             .setCategory(if (beforeClass) Notification.CATEGORY_EVENT else Notification.CATEGORY_PROGRESS)
 
+        val modern = Build.VERSION.SDK_INT >= 36
+        val inBreak = phase == CoursePhase.BREAK
+        val currentIntervalProgress = progressPercent(now, interval.startAt, interval.endAt)
         if (beforeClass) {
-            builder.setStyle(Notification.BigTextStyle().bigText(if (session.preview) "还有 $chip 上课 · ${session.timeText}\n教室：${session.room}" else expanded))
-        } else {
-            val duration = interval.endAt - interval.startAt
-            val elapsed = (now - interval.startAt).coerceIn(0, duration)
-            val progress = (elapsed.toDouble() * 100 / duration).toInt()
-            if (Build.VERSION.SDK_INT >= 36) {
-                builder.setStyle(Notification.ProgressStyle()
-                    .setProgressTrackerIcon(Icon.createWithResource(context, R.drawable.ic_live_dot))
-                    .setProgressSegments(listOf(Notification.ProgressStyle.Segment(100)))
-                    .setProgress(progress))
-            } else {
-                builder.setProgress(100, progress, false)
-                builder.setStyle(Notification.BigTextStyle().bigText(expanded))
+            builder.setStyle(Notification.BigTextStyle().bigText(
+                if (session.preview) "还有 $chip 上课 · ${session.timeText}\n教室：${session.room}" else expanded,
+            ))
+            countdownTarget(session, now, Build.VERSION.SDK_INT)?.let {
+                builder.setWhen(it)
+                    .setShowWhen(true)
+                    .setUsesChronometer(true)
+                    .setChronometerCountDown(true)
             }
+        } else if (modern) {
+            if (session.room.isNotBlank()) builder.setSubText(session.room)
+            builder.setColor(if (inBreak) COURSE_BREAK_COLOR else COURSE_CLASS_COLOR)
+            builder.setStyle(buildCourseProgressStyle(context, session, now))
+        } else {
+            builder.setProgress(100, currentIntervalProgress, false)
+            builder.setStyle(Notification.BigTextStyle().bigText(expanded))
         }
 
         if (config.showActions) addActions(builder, mute)
-        if (Build.VERSION.SDK_INT >= 36) {
+        if (modern) {
             builder.setShortCriticalText(chip)
-            // The runtime API may expose this setter even when the compile SDK stub omits it.
-            runCatching {
-                builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
-                    .invoke(builder, true)
-            }
+            builder.extras.putBoolean("android.requestPromotedOngoing", true)
+        } else {
+            XiaomiFocusIslandHelper.attachFocusParams(
+                ctx = context,
+                builder = builder,
+                business = "kexiaomiao_course",
+                title = session.name,
+                content = if (session.preview && beforeClass) "还有 $chip 上课" else subtitle,
+                shortChip = chip,
+                progress = if (beforeClass) progressPercent(now, session.remindAt, target) else currentIntervalProgress,
+                accentColorHex = if (inBreak) "#34C759" else "#5560F5",
+            )
         }
-        builder.extras.putBoolean("android.requestPromotedOngoing", true)
-        builder.extras.putCharSequence("android.shortCriticalText", chip)
         return builder.build()
     }
 
@@ -383,3 +395,55 @@ internal class LiveCourseController @Inject constructor(
         const val BEDTIME_TIME = "bedtime_time"
     }
 }
+
+
+private val COURSE_CLASS_COLOR = 0xFF5560F5.toInt()
+private val COURSE_BREAK_COLOR = 0xFF34C759.toInt()
+
+internal data class CourseProgressSegment(val length: Int, val color: Int)
+internal data class CourseProgressPoint(val position: Int, val color: Int)
+internal data class CourseProgressTimeline(
+    val progress: Int,
+    val segments: List<CourseProgressSegment>,
+    val points: List<CourseProgressPoint>,
+)
+
+private fun progressPercent(at: Long, start: Long, end: Long): Int {
+    val duration = end - start
+    if (duration <= 0L) return 0
+    return ((at - start).coerceIn(0L, duration) * 100.0 / duration).roundToInt()
+}
+
+internal fun courseProgressTimeline(session: LiveCourseSession, now: Long): CourseProgressTimeline {
+    val points = mutableListOf<CourseProgressPoint>()
+    val segments = mutableListOf<CourseProgressSegment>()
+    var cursor = 0
+    fun append(end: Int, color: Int) {
+        if (end <= cursor) return
+        segments += CourseProgressSegment(end - cursor, color)
+        if (end < 100) points += CourseProgressPoint(end, color)
+        cursor = end
+    }
+
+    val normalized = LiveCourseLogic.normalize(session)
+    for (part in normalized?.segments.orEmpty()) {
+        append(progressPercent(part.startAt, session.startAt, session.endAt), COURSE_BREAK_COLOR)
+        append(progressPercent(part.endAt, session.startAt, session.endAt), COURSE_CLASS_COLOR)
+    }
+    append(100, COURSE_CLASS_COLOR)
+    return CourseProgressTimeline(progressPercent(now, session.startAt, session.endAt), segments, points)
+}
+
+@RequiresApi(36)
+internal fun buildCourseProgressStyle(context: Context, session: LiveCourseSession, now: Long): Notification.ProgressStyle {
+    val timeline = courseProgressTimeline(session, now)
+    return Notification.ProgressStyle()
+        .setProgressSegments(timeline.segments.map { Notification.ProgressStyle.Segment(it.length).setColor(it.color) })
+        .setProgressPoints(timeline.points.map { Notification.ProgressStyle.Point(it.position).setColor(it.color) })
+        .setStyledByProgress(true)
+        .setProgressTrackerIcon(Icon.createWithResource(context, R.drawable.ic_live_dot))
+        .setProgress(timeline.progress)
+}
+
+internal fun countdownTarget(session: LiveCourseSession, now: Long, sdk: Int): Long? =
+    session.startAt.takeIf { sdk >= 36 && !session.preview && now < it }
