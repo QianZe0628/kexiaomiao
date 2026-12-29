@@ -21,6 +21,7 @@ import cn.edu.haust.campusassistant.core.network.CampusService
 import cn.edu.haust.campusassistant.core.network.CredentialsStore
 import cn.edu.haust.campusassistant.core.network.HttpOutcome
 import cn.edu.haust.campusassistant.core.network.RouteMode
+import cn.edu.haust.campusassistant.core.network.SavedCredentials
 import cn.edu.haust.campusassistant.core.network.SchoolAuthService
 import cn.edu.haust.campusassistant.core.network.SchoolHttpClient
 import cn.edu.haust.campusassistant.core.network.SchoolLoginOutcome
@@ -384,6 +385,16 @@ class CampusRepository @Inject constructor(
         }
     }
 
+    suspend fun readSavedSchoolCredentials(expectedUsername: String? = null): SavedCredentials? =
+        withContext(Dispatchers.IO) {
+            runCatching { credentials.readSchool() }.getOrNull()?.takeIf { saved ->
+                expectedUsername.isNullOrBlank() || saved.username.trim() == expectedUsername.trim()
+            }
+        }
+
+    suspend fun readSavedSchoolUsername(): String? =
+        readSavedSchoolCredentials()?.username?.trim()?.takeIf(String::isNotBlank)
+
     // Interactive authentication may produce a different identity from the one typed in the sheet.
     // Require the student ID returned by EAMS before binding any local records or credentials.
     suspend fun finishInteractiveLogin(
@@ -404,14 +415,17 @@ class CampusRepository @Inject constructor(
             return@withLock SchoolLoginOutcome.NetworkError("无法确认教务登录，请重新认证")
         }
 
-        val (timetable, meta) = fetchTimetable(mode)
-        val studentId = meta?.studentId.orEmpty().ifBlank {
-            withContext(Dispatchers.Default) { CourseTableParser.extractMeta(home.body).studentId }
-        }
-        if (timetable is ScrapeResult.AuthExpired) {
-            if (!silent) discardInteractiveSession()
-            else pendingSilentInteractive = null
-            return@withLock SchoolLoginOutcome.NetworkError("网页认证尚未建立教务会话，请重试")
+        val homeMeta = withContext(Dispatchers.Default) { CourseTableParser.extractMeta(home.body) }
+        val studentId = if (homeMeta.studentId.isNotBlank()) {
+            homeMeta.studentId
+        } else {
+            val (timetable, meta) = fetchTimetable(mode)
+            if (timetable is ScrapeResult.AuthExpired) {
+                if (!silent) discardInteractiveSession()
+                else pendingSilentInteractive = null
+                return@withLock SchoolLoginOutcome.NetworkError("网页认证尚未建立教务会话，请重试")
+            }
+            meta?.studentId.orEmpty()
         }
         if (manual && studentId.isBlank()) {
             discardInteractiveSession()
@@ -501,8 +515,24 @@ class CampusRepository @Inject constructor(
     }
 
     private fun showAccount(username: String) {
-        if (snapshot.value.username != username) snapshot.value = CampusSnapshot(username = username)
+        val current = snapshot.value
+        if (current.username != username) {
+            snapshot.value = CampusSnapshot(username = username)
+        } else if (current.authExpired) {
+            snapshot.value = current.copy(
+                courses = current.courses.clearAuthExpired(),
+                grades = current.grades.clearAuthExpired(),
+                exams = current.exams.clearAuthExpired(),
+            )
+        }
     }
+
+    private fun <T> CampusData<T>.clearAuthExpired(): CampusData<T> =
+        if (trust == DataTrustLevel.AUTH_EXPIRED) {
+            copy(trust = if (hasSnapshot) DataTrustLevel.STALE_CACHE else null, message = null)
+        } else {
+            this
+        }
 
     suspend fun setLiveCourseEnabled(enabled: Boolean) = operations.withLock {
         preferences.setLiveCourseEnabled(enabled)

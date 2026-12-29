@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -89,7 +91,16 @@ fun LoginSheet(
     var rememberPasswordChoice by rememberSaveable { mutableStateOf(rememberPassword) }
     var selectedMode by rememberSaveable { mutableIntStateOf(0) }
     val schoolMode = selectedMode == 0 || onChaoxingLogin == null || state.submitting
-    val canSubmit = username.isNotBlank() && password.isNotEmpty()
+    LaunchedEffect(state.username) {
+        if (username.isBlank() && state.username.isNotBlank()) {
+            username = state.username
+        }
+    }
+    val usingSavedPassword = state.hasSavedPassword &&
+        state.savedUsername.isNotBlank() &&
+        username.trim() == state.savedUsername &&
+        password.isEmpty()
+    val canSubmit = username.isNotBlank() && (password.isNotEmpty() || usingSavedPassword)
     val dismiss = { if (!state.submitting) onDismiss() }
 
     DisposableEffect(Unit) {
@@ -227,6 +238,17 @@ fun LoginSheet(
                                             singleLine = true,
                                             shape = fieldShape,
                                             colors = fieldColors,
+                                            placeholder = if (usingSavedPassword) {
+                                                {
+                                                    Text(
+                                                        "已记住密码，可直接登录",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = iris.iris,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            } else null,
                                             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                             trailingIcon = {
                                                 IconButton(onClick = { passwordVisible = !passwordVisible }, enabled = !state.submitting) {
@@ -266,6 +288,7 @@ fun LoginSheet(
                                         text = when {
                                             state.submitting -> "正在认证…"
                                             state.error != null -> "重试"
+                                            usingSavedPassword -> "使用已记住密码登录"
                                             else -> "登录教务"
                                         },
                                         onClick = submit,

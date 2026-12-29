@@ -3,6 +3,7 @@ package cn.edu.haust.campusassistant.feature.electives
 import android.webkit.CookieManager
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveCalculator
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Cookie
 import okhttp3.FormBody
 import okhttp3.HttpUrl
@@ -55,6 +56,13 @@ data class ElectiveDataResponse(
     val queryStdCountUrl: String? = null,
     val projectId: String? = null,
     val semesterId: String? = null,
+    val hisCourseStates: Map<String, String> = emptyMap(),
+    val courseSubstitutions: Map<String, Set<String>> = emptyMap(),
+    val checkTimeConflict: Boolean? = null,
+    val noRetake: Boolean = false,
+    val limitGradeByLesson: Map<String, String> = emptyMap(),
+    val limitMajorsByLesson: Map<String, String> = emptyMap(),
+    val limitAdminclassesByLesson: Map<String, String> = emptyMap(),
 )
 
 data class ElectiveOperateResponse(
@@ -99,12 +107,49 @@ object EamsElectivesClient {
 
     @Volatile var recoverSession: (suspend () -> Boolean)? = null
     private val identityGate = Any()
+    private val backgroundSyncMutex = Mutex()
+    @Volatile private var lastBackgroundSyncMs = 0L
     private val http = EamsSchoolHttp()
     private val service = ElectiveService(http, {
         (recoverSession?.invoke() == true).also { if (it) http.adoptBrowserIdentity() }
     }, http::reset)
 
-    fun resetElectiveMemoryState() = service.reset()
+    fun resetElectiveMemoryState() {
+        lastBackgroundSyncMs = 0L
+        service.reset(clearSessionStore = true)
+    }
+
+    fun onAuthSessionRefreshed() {
+        lastBackgroundSyncMs = 0L
+        synchronized(identityGate) {
+            service.reset(clearSessionStore = false)
+            http.adoptBrowserIdentity()
+        }
+    }
+
+    suspend fun syncPublicElectiveSelectionsInMemory(force: Boolean = false): Boolean =
+        backgroundSyncMutex.withLock {
+            val now = System.nanoTime() / 1_000_000
+            if (!force && ElectiveSessionStore.roundElectedCourses.value.isNotEmpty() &&
+                lastBackgroundSyncMs > 0L && now - lastBackgroundSyncMs < 60_000L
+            ) {
+                return@withLock true
+            }
+            val profilesRes = fetchProfiles(force = false)
+            if (!profilesRes.ok || profilesRes.profiles.isEmpty()) return@withLock false
+            val publicRegex = Regex("公选|通识")
+            val wholeSchoolRegex = Regex("全校课表|全校")
+            val target = profilesRes.profiles.firstOrNull { it.open && publicRegex.containsMatchIn(it.name) }
+                ?: profilesRes.profiles.firstOrNull { publicRegex.containsMatchIn(it.name) }
+                ?: profilesRes.profiles.firstOrNull { it.open && !wholeSchoolRegex.containsMatchIn(it.name) }
+                ?: return@withLock false
+            val dataRes = fetchProfileCourses(target.id, force = force, reuseCatalog = true)
+            if (dataRes.ok) {
+                lastBackgroundSyncMs = System.nanoTime() / 1_000_000
+            }
+            dataRes.ok
+        }
+
     suspend fun fetchProfiles(force: Boolean = false): ElectiveProfilesResponse {
         invalidateIfIdentityChanged()
         return service.fetchProfiles(force)
@@ -121,7 +166,7 @@ object EamsElectivesClient {
     }
 
     private fun invalidateIfIdentityChanged() = synchronized(identityGate) {
-        if (http.adoptBrowserIdentity()) service.reset()
+        if (http.adoptBrowserIdentity()) service.reset(clearSessionStore = false)
     }
 
     internal fun urlFor(action: String, param: String, id: String): String {
@@ -129,16 +174,33 @@ object EamsElectivesClient {
         return "${BASE}stdElectCourse!$action.action?$param=$id"
     }
 
+    private val rateLimitFastRegex = Regex("请不要过快点击|操作(?:过于)?频繁|请求过于频繁")
+    private val evalHintRegex = Regex("""((?:请先完成|尚未完成|未完成)[^。；\n]{0,48}评教[^。；\n]{0,12})""")
+    private val termCreditsLimitRegex = Regex("""本学期学分上限\s*[:：]?\s*(\d+(?:\.\d+)?)""")
+    private val termCreditsElectedIdRegex = Regex("""id=['"]plan-termCreditsCons-elected['"][^>]*>\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+    private val termCreditsElectedFallbackRegex = Regex("""本学期学分上限[^(\n]{0,20}[(（]\s*已选\s*[:：]\s*(\d+(?:\.\d+)?)""")
+
     internal fun failure(response: EamsHttpResponse): Pair<String, String>? {
-        val plain = eamsVisibleText(response.body)
-        val evaluation = Regex("""((?:请先完成|尚未完成|未完成)[^。；\n]{0,48}评教[^。；\n]{0,12})""").find((listOf(plain) + eamsAlerts(response.body)).joinToString(" "))?.value
+        val body = response.body
         return when {
             eamsRateLimited(response) -> "rate_limited" to "教务提示点击过快，请稍后再试"
             eamsAuthRequired(response) -> "auth_required" to "教务登录已过期，请重新登录"
-            evaluation != null -> "eval_required" to evaluation
-            captchaPattern.containsMatchIn(response.body) -> "captcha_required" to "请在官方原页完成验证码"
+            "评教" in body -> {
+                val combined = (listOf(eamsVisibleText(body)) + eamsAlerts(body)).joinToString(" ")
+                val evaluation = evalHintRegex.find(combined)?.value
+                when {
+                    evaluation != null -> "eval_required" to evaluation
+                    captchaPattern.containsMatchIn(body) -> "captcha_required" to "请在官方原页完成验证码"
+                    response.code !in 200..299 -> "error" to "教务接口返回 HTTP ${response.code}"
+                    notOpenPattern.containsMatchIn(body) && notOpenPattern.containsMatchIn(eamsVisibleText(body)) ->
+                        "not_open" to "该轮次当前不在选课开放时间"
+                    else -> null
+                }
+            }
+            captchaPattern.containsMatchIn(body) -> "captcha_required" to "请在官方原页完成验证码"
             response.code !in 200..299 -> "error" to "教务接口返回 HTTP ${response.code}"
-            notOpenPattern.containsMatchIn(plain) -> "not_open" to "该轮次当前不在选课开放时间"
+            notOpenPattern.containsMatchIn(body) && notOpenPattern.containsMatchIn(eamsVisibleText(body)) ->
+                "not_open" to "该轮次当前不在选课开放时间"
             else -> null
         }
     }
@@ -288,8 +350,10 @@ object EamsElectivesClient {
         value
     }
 
-    private fun assigned(source: String, names: String): JsonElement? {
-        val script = stripEamsJsComments(source)
+    private fun assigned(source: String, names: String): JsonElement? =
+        assignedClean(stripEamsJsComments(source), names)
+
+    private fun assignedClean(script: String, names: String): JsonElement? {
         val found = Regex("""(?:^|[^\w$])(?:$names)\s*=\s*(?!=)""").find(script) ?: return null
         val tail = script.drop(found.range.last + 1)
         val reader = EamsLiteral(tail)
@@ -300,8 +364,11 @@ object EamsElectivesClient {
         return value
     }
 
-    private fun assignedIds(source: String): List<String> {
-        val literal = runCatching { assigned(source, "electedIds|electedLessonIds|electedLessonJSONs|selectedLessonIds") }.getOrNull()
+    private fun assignedIds(source: String): List<String> =
+        assignedIdsClean(stripEamsJsComments(source))
+
+    private fun assignedIdsClean(script: String): List<String> {
+        val literal = runCatching { assignedClean(script, "electedIds|electedLessonIds|electedLessonJSONs|selectedLessonIds") }.getOrNull()
         val direct = when (literal) {
             is JsonArray -> literal.map { if (it is JsonObject) it.optString("id").ifBlank { it.optString("lessonId") }
                 else (it as? JsonPrimitive)?.contentOrNull.orEmpty() }
@@ -309,17 +376,24 @@ object EamsElectivesClient {
             is JsonPrimitive -> literal.contentOrNull.orEmpty().split(Regex("[,;\\s]+"))
             else -> emptyList()
         }
-        return (direct + indexedIds(source, "electedIds", false)).filter(validIdRegex::matches).distinct()
+        return (direct + indexedIdsClean(script, "electedIds", false)).filter(validIdRegex::matches).distinct()
     }
 
-    private fun indexedIds(source: String, key: String, pre: Boolean): List<String> {
+    private fun indexedIds(source: String, key: String, pre: Boolean): List<String> =
+        indexedIdsClean(stripEamsJsComments(source), key, pre)
+
+    private fun indexedIdsClean(script: String, key: String, pre: Boolean): List<String> {
+        if (key !in script) return emptyList()
         val pattern = Regex("""\b$key\s*\[\s*['"]?l?(\d{1,20})['"]?\s*\]\s*=\s*(true|\d+)\s*(?=;|$|</script>)""")
-        return pattern.findAll(stripEamsJsComments(source)).filter { pre || it.groupValues[2] in setOf("true", "1") }
+        return pattern.findAll(script).filter { pre || it.groupValues[2] in setOf("true", "1") }
             .map { it.groupValues[1] }.distinct().toList()
     }
 
-    private fun embeddedRows(html: String, key: String): JsonArray {
-        val node = runCatching { assigned(html, key) }.getOrNull()
+    private fun embeddedRows(html: String, key: String): JsonArray =
+        embeddedRowsClean(stripEamsJsComments(html), key)
+
+    private fun embeddedRowsClean(script: String, key: String): JsonArray {
+        val node = runCatching { assignedClean(script, key) }.getOrNull()
         return when (node) {
             is JsonArray -> node
             is JsonPrimitive -> runCatching { parseJsLiteral(node.content) as? JsonArray }.getOrNull()
@@ -327,11 +401,96 @@ object EamsElectivesClient {
         } ?: JsonArray(emptyList())
     }
 
+    private val limitMapRegex = Regex("""\blimit(Grade|Majors|Adminclass)Map\s*\[\s*['"](\d{1,20})['"]\s*\]\s*=\s*['"]([^'"]*)['"]""")
+    private val hisCourseRegex = Regex("""\bhisCourses\s*\[\s*['"]c?(\d{1,20})['"]\s*\]\s*=\s*['"](true|false|TAKING)['"]""", RegexOption.IGNORE_CASE)
+    private val roundFlagsRegex = Regex("""\}\s*,\s*(\{[^}]*conflictTimeCount[^}]*\}|true|false)\s*,\s*(true|false)\s*,\s*hisCourses\b""")
+    private val csvSplitRegex = Regex("[,，、]")
+    private val courseKeyIdRegex = Regex("""^c?(\d{1,20})$""", RegexOption.IGNORE_CASE)
+
+    private fun normalizeCsvField(raw: String): String =
+        raw.split(csvSplitRegex).map(String::trim).filter(String::isNotBlank).distinct().joinToString(",")
+
+    internal fun parseLimitMaps(html: String): Triple<Map<String, String>, Map<String, String>, Map<String, String>> =
+        parseLimitMapsClean(stripEamsJsComments(html))
+
+    private fun parseLimitMapsClean(clean: String): Triple<Map<String, String>, Map<String, String>, Map<String, String>> {
+        val grades = linkedMapOf<String, String>()
+        val majors = linkedMapOf<String, String>()
+        val adminclasses = linkedMapOf<String, String>()
+        for (match in limitMapRegex.findAll(clean)) {
+            val id = match.groupValues[2]
+            val value = normalizeCsvField(decodeEamsHtml(match.groupValues[3]))
+            if (value.isEmpty()) continue
+            when (match.groupValues[1]) {
+                "Grade" -> grades[id] = value
+                "Majors" -> majors[id] = value
+                "Adminclass" -> adminclasses[id] = value
+            }
+        }
+        return Triple(grades, majors, adminclasses)
+    }
+
+    internal fun parseHisCourses(html: String): Map<String, String> =
+        parseHisCoursesClean(stripEamsJsComments(html))
+
+    private fun parseHisCoursesClean(clean: String): Map<String, String> {
+        if ("hisCourses" !in clean) return emptyMap()
+        val out = linkedMapOf<String, String>()
+        for (match in hisCourseRegex.findAll(clean)) {
+            val rawState = match.groupValues[2]
+            val normalized = when {
+                rawState.equals("true", ignoreCase = true) -> "true"
+                rawState.equals("false", ignoreCase = true) -> "false"
+                else -> "TAKING"
+            }
+            out[match.groupValues[1]] = normalized
+        }
+        return out
+    }
+
+    internal fun parseCourseSubstitutions(html: String): Map<String, Set<String>> =
+        parseCourseSubstitutionsClean(stripEamsJsComments(html))
+
+    private fun parseCourseSubstitutionsClean(clean: String): Map<String, Set<String>> {
+        if ("courseSubstitutions" !in clean) return emptyMap()
+        val arr = runCatching { assignedClean(clean, "courseSubstitutions") as? JsonArray }.getOrNull() ?: return emptyMap()
+        val out = linkedMapOf<String, MutableSet<String>>()
+        for (item in arr) {
+            val obj = item as? JsonObject ?: continue
+            val origins = (obj["origins"] as? JsonObject)?.keys.orEmpty()
+                .mapNotNull { courseKeyIdRegex.find(it)?.groupValues?.get(1) }
+            val substitutes = (obj["substitutes"] as? JsonObject)?.keys.orEmpty()
+                .mapNotNull { courseKeyIdRegex.find(it)?.groupValues?.get(1) }
+            if (origins.isEmpty() || substitutes.isEmpty()) continue
+            for (origin in origins) {
+                out.getOrPut(origin) { linkedSetOf() }.addAll(substitutes)
+            }
+        }
+        return out
+    }
+
+    internal fun parseRoundFlags(html: String): Pair<Boolean?, Boolean> =
+        parseRoundFlagsClean(stripEamsJsComments(html))
+
+    private fun parseRoundFlagsClean(clean: String): Pair<Boolean?, Boolean> {
+        if ("hisCourses" !in clean) return null to false
+        val match = roundFlagsRegex.find(clean) ?: return null to false
+        val conflictRaw = match.groupValues[1].trim()
+        val checkTimeConflict = when {
+            conflictRaw.equals("false", ignoreCase = true) -> false
+            conflictRaw.equals("true", ignoreCase = true) || conflictRaw.startsWith("{") -> true
+            else -> null
+        }
+        val noRetake = match.groupValues[2].equals("true", ignoreCase = true)
+        return checkTimeConflict to noRetake
+    }
+
     internal fun parseDefaultPage(html: String, profileId: String): ElectiveDataResponse {
+        val cleanScript = stripEamsJsComments(html)
         val scripts = Regex("""<script\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html)
             .map { eamsAttributes(it.value) }.filter { it["src"]?.contains("stdElectCourse!queryStdCount.action") == true }
             .sortedBy { if (it["id"] == "qr_script") 0 else 1 }
-        val inlineUrl = (runCatching { assigned(html, "qrScriptSrc") }.getOrNull() as? JsonPrimitive)?.contentOrNull
+        val inlineUrl = (runCatching { assignedClean(cleanScript, "qrScriptSrc") }.getOrNull() as? JsonPrimitive)?.contentOrNull
         val query = (scripts.mapNotNull { it["src"] } + listOfNotNull(inlineUrl)).firstNotNullOfOrNull { source ->
             runCatching {
                 val resolved = urlFor("defaultPage", "electionProfile.id", profileId).toHttpUrl().resolve(source)
@@ -346,24 +505,62 @@ object EamsElectivesClient {
         fun param(name: String, alias: String): String? = query?.queryParameter(name)
             ?: inputs.firstOrNull { it["name"] in setOf(name, alias) }?.get("value")
             ?: Regex("""(?:\b$name|\b${Regex.escape(alias)})['"]?\s*[:=]\s*['"]?(\d{1,20})(?!\d)""").find(html)?.groupValues?.get(1)
-        val pre = indexedIds(html, "preElectIds", true)
-        val elected = (assignedIds(html) + pre).distinct()
-        val own = parseRows(embeddedRows(html, "takedLessonsStr"), elected.toMutableSet()).map {
-            it.copy(elected = true, preElected = it.lessonId in pre)
+        val (limitGrades, limitMajors, limitAdminclasses) = parseLimitMapsClean(cleanScript)
+        val hisCourseStates = parseHisCoursesClean(cleanScript)
+        val courseSubstitutions = parseCourseSubstitutionsClean(cleanScript)
+        val (checkTimeConflict, noRetake) = parseRoundFlagsClean(cleanScript)
+        val pre = indexedIdsClean(cleanScript, "preElectIds", true)
+        val elected = (assignedIdsClean(cleanScript) + pre).distinct()
+        val own = parseRows(embeddedRowsClean(cleanScript, "takedLessonsStr"), elected.toMutableSet()).map {
+            it.copy(
+                elected = true,
+                preElected = it.lessonId in pre,
+                limitGrade = limitGrades[it.lessonId].orEmpty().ifBlank { it.limitGrade },
+                limitMajors = limitMajors[it.lessonId].orEmpty().ifBlank { it.limitMajors },
+                limitAdminclasses = limitAdminclasses[it.lessonId].orEmpty().ifBlank { it.limitAdminclasses },
+            )
         }
-        val other = parseRows(embeddedRows(html, "otherTakedLessonsStr"), mutableSetOf()).map {
-            it.copy(elected = true, fromOtherRound = true, preElected = it.lessonId in pre)
+        val other = parseRows(embeddedRowsClean(cleanScript, "otherTakedLessonsStr"), mutableSetOf()).map {
+            it.copy(
+                elected = true,
+                fromOtherRound = true,
+                preElected = it.lessonId in pre,
+                limitGrade = limitGrades[it.lessonId].orEmpty().ifBlank { it.limitGrade },
+                limitMajors = limitMajors[it.lessonId].orEmpty().ifBlank { it.limitMajors },
+                limitAdminclasses = limitAdminclasses[it.lessonId].orEmpty().ifBlank { it.limitAdminclasses },
+            )
         }
         val title = Regex("""<h[1-3]\b[^>]*>([\s\S]*?)</h[1-3]>""", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.get(1)?.let(::visibleText).orEmpty()
-        val plain = visibleText(html)
-        val limit = Regex("""本学期学分上限\s*[:：]?\s*(\d+(?:\.\d+)?)""").find(plain)?.groupValues?.get(1)?.toDoubleOrNull()
-        val used = Regex("""id=['"]plan-termCreditsCons-elected['"][^>]*>\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.get(1)?.toDoubleOrNull()
-            ?: Regex("""本学期学分上限[^(\n]{0,20}[(（]\s*已选\s*[:：]\s*(\d+(?:\.\d+)?)""").find(plain)?.groupValues?.get(1)?.toDoubleOrNull()
-        return ElectiveDataResponse(true, profileId, title, own, electedIds = (elected + own.map { it.lessonId }).distinct(),
-            preElectedIds = pre, otherElectedCourses = other, termCreditLimit = limit, termCreditsElected = used,
-            queryStdCountUrl = query?.toString(), projectId = param("projectId", "project.id"), semesterId = param("semesterId", "semester.id"))
+        val limitIdx = html.indexOf("本学期学分上限")
+        val limitWindow = if (limitIdx >= 0) {
+            visibleText(html.substring(limitIdx, (limitIdx + 240).coerceAtMost(html.length)))
+        } else ""
+        val limit = termCreditsLimitRegex.find(limitWindow)?.groupValues?.get(1)?.toDoubleOrNull()
+            ?: termCreditsLimitRegex.find(html)?.groupValues?.get(1)?.toDoubleOrNull()
+        val used = termCreditsElectedIdRegex.find(html)?.groupValues?.get(1)?.toDoubleOrNull()
+            ?: termCreditsElectedFallbackRegex.find(limitWindow)?.groupValues?.get(1)?.toDoubleOrNull()
+        return ElectiveDataResponse(
+            ok = true,
+            profileId = profileId,
+            profileName = title,
+            courses = own,
+            electedIds = (elected + own.map { it.lessonId }).distinct(),
+            preElectedIds = pre,
+            otherElectedCourses = other,
+            termCreditLimit = limit,
+            termCreditsElected = used,
+            queryStdCountUrl = query?.toString(),
+            projectId = param("projectId", "project.id"),
+            semesterId = param("semesterId", "semester.id"),
+            hisCourseStates = hisCourseStates,
+            courseSubstitutions = courseSubstitutions,
+            checkTimeConflict = checkTimeConflict,
+            noRetake = noRetake,
+            limitGradeByLesson = limitGrades,
+            limitMajorsByLesson = limitMajors,
+            limitAdminclassesByLesson = limitAdminclasses,
+        )
     }
 
     private fun decodeWeekState(state: String): Set<Int> {
@@ -373,9 +570,13 @@ object EamsElectivesClient {
         }
     }
 
+    private fun fastVisibleText(raw: String): String =
+        if ('<' !in raw && '&' !in raw) raw.trim() else visibleText(raw)
+
     internal fun parseElectiveDataScript(source: String): Pair<List<ElectiveCourse>, List<String>> {
-        val rows = assigned(source, "lessonJSONs") as? JsonArray ?: throw IOException("无法识别教务课程列表")
-        val elected = assignedIds(source).toMutableSet()
+        val clean = stripEamsJsComments(source)
+        val rows = assignedClean(clean, "lessonJSONs") as? JsonArray ?: throw IOException("无法识别教务课程列表")
+        val elected = assignedIdsClean(clean).toMutableSet()
         val courses = parseRows(rows, elected)
         require(rows.isEmpty() || courses.isNotEmpty()) { "无法识别教务课程字段" }
         return courses to elected.toList()
@@ -387,9 +588,9 @@ object EamsElectivesClient {
             val row = value as? JsonObject ?: continue
             val id = row.optString("id").ifBlank { row.optString("lessonId") }
             val courseObj = (row["course"] as? JsonObject)
-            val baseName = visibleText(row.optString("courseName").ifBlank { courseObj?.optString("name").orEmpty() }.ifBlank { row.optString("name") })
+            val baseName = fastVisibleText(row.optString("courseName").ifBlank { courseObj?.optString("name").orEmpty() }.ifBlank { row.optString("name") })
             if (!validIdRegex.matches(id) || baseName.isBlank()) continue
-            val subName = visibleText(row.optString("subCourseName"))
+            val subName = fastVisibleText(row.optString("subCourseName"))
             val name = if (subName.isNotEmpty() && !baseName.contains(subName)) "$baseName · $subName" else baseName
             val code = row.optString("courseCode").ifBlank { courseObj?.optString("code").orEmpty() }.ifBlank { row.optString("code") }.trim()
             val category = readLabel(row, "courseTypeName", "courseType", "courseCategory", "category")
@@ -434,6 +635,10 @@ object EamsElectivesClient {
             val std = row.optInt("stdCount", -1).takeIf { it >= 0 }
                 ?: row.optInt("studentCount", -1).takeIf { it >= 0 }
                 ?: row.optInt("sc", -1).takeIf { it >= 0 }
+            val courseId = row.optString("courseId").ifBlank { courseObj?.optString("id").orEmpty() }.trim()
+            val limitGrade = normalizeCsvField(row.optString("limitGrade"))
+            val limitMajors = normalizeCsvField(row.optString("limitMajors"))
+            val limitAdminclasses = normalizeCsvField(row.optString("limitAdminclasses"))
             list += ElectiveCourse(
                 lessonId = id,
                 no = row.optString("no").ifBlank { row.optString("lessonNo") }.ifBlank { row.optString("lessonCode") },
@@ -456,6 +661,10 @@ object EamsElectivesClient {
                 scheduled = (row["scheduled"] as? JsonPrimitive)?.booleanOrNull,
                 teachClass = teachClass,
                 weeks = weeks,
+                courseId = courseId,
+                limitGrade = limitGrade,
+                limitMajors = limitMajors,
+                limitAdminclasses = limitAdminclasses,
             )
         }
         return list.distinctBy { it.lessonId }
@@ -476,15 +685,17 @@ object EamsElectivesClient {
             val capacity = (value as? JsonObject)?.let { it.optInt("lc", it.optInt("limitCount", it.optInt("maxStdCount", it.optInt("capacity", -1)))).takeIf { n -> n >= 0 } }
             out[id] = selected to capacity
         }
-        (runCatching { assigned(clean, "lessonId2Counts") }.getOrNull() as? JsonObject)?.forEach(::record)
+        (runCatching { assignedClean(clean, "lessonId2Counts") }.getOrNull() as? JsonObject)?.forEach(::record)
         val indexed = Regex("""\blessonId2Counts\s*\[\s*['"]?l?(\d{1,20})['"]?\s*\]\s*=\s*(?!=)""")
-        for (match in indexed.findAll(clean)) {
-            val tail = clean.drop(match.range.last + 1)
-            val reader = EamsLiteral(tail)
-            val value = runCatching { reader.value() }.getOrNull() ?: continue
-            val remaining = tail.drop(reader.offset).trimStart()
-            if (remaining.isEmpty() || remaining.startsWith(';') || remaining.startsWith("</script"))
-                record(match.groupValues[1], value)
+        if ('[' in clean && "lessonId2Counts[" in clean || "lessonId2Counts [" in clean) {
+            for (match in indexed.findAll(clean)) {
+                val tail = clean.drop(match.range.last + 1)
+                val reader = EamsLiteral(tail)
+                val value = runCatching { reader.value() }.getOrNull() ?: continue
+                val remaining = tail.drop(reader.offset).trimStart()
+                if (remaining.isEmpty() || remaining.startsWith(';') || remaining.startsWith("</script"))
+                    record(match.groupValues[1], value)
+            }
         }
         return out
     }
@@ -544,20 +755,62 @@ internal fun checkedEamsUrl(url: String): HttpUrl {
     return parsed
 }
 
+internal fun mergeEamsCookieHeader(browserHeader: String, moduleCookies: List<Cookie>): String {
+    val browserPairs = browserHeader.split(';').mapNotNull { part ->
+        val index = part.indexOf('=')
+        if (index < 1) null else part.take(index).trim() to part.drop(index + 1).trim()
+    }.toMutableList()
+    val gsessionValue = browserPairs.firstOrNull { it.first.equals("GSESSIONID", ignoreCase = true) }?.second
+    if (!gsessionValue.isNullOrEmpty()) {
+        val firstJsidIdx = browserPairs.indexOfFirst { it.first.equals("JSESSIONID", ignoreCase = true) }
+        if (firstJsidIdx >= 0 && browserPairs[firstJsidIdx].second != gsessionValue) {
+            val matchingIdx = browserPairs.indexOfFirst {
+                it.first.equals("JSESSIONID", ignoreCase = true) && it.second == gsessionValue
+            }
+            if (matchingIdx > firstJsidIdx) {
+                val tmp = browserPairs[firstJsidIdx]
+                browserPairs[firstJsidIdx] = browserPairs[matchingIdx]
+                browserPairs[matchingIdx] = tmp
+            }
+        }
+    }
+    val moduleOverrides = linkedMapOf<String, String>()
+    for (cookie in moduleCookies.sortedByDescending { it.path.length }) {
+        moduleOverrides.putIfAbsent(cookie.name, cookie.value)
+    }
+    val overriddenOnce = mutableSetOf<String>()
+    val finalPairs = mutableListOf<Pair<String, String>>()
+    for ((name, value) in browserPairs) {
+        val override = moduleOverrides[name]
+        if (override != null && overriddenOnce.add(name)) {
+            finalPairs += name to override
+        } else {
+            finalPairs += name to value
+        }
+    }
+    for ((name, value) in moduleOverrides) {
+        if (name !in overriddenOnce) finalPairs += name to value
+    }
+    return finalPairs.joinToString("; ") { "${it.first}=${it.second}" }
+}
+
 internal class EamsSchoolHttp(
     private val browserCookies: (String) -> String = { CookieManager.getInstance().getCookie(it).orEmpty() },
 ) : EamsTransport {
     private val cookies = linkedMapOf<String, Cookie>()
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false).connectTimeout(12, TimeUnit.SECONDS).readTimeout(18, TimeUnit.SECONDS).build()
+        .retryOnConnectionFailure(false).connectTimeout(12, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS).build()
 
     private var activeBrowserIdentity: String? = null
     private var generation = 0L
 
     private fun readBrowserIdentity(): String = browserCookies(EamsElectivesClient.BASE)
         .split(';').map(String::trim).filter { pair ->
-            pair.substringBefore('=').equals("JSESSIONID", ignoreCase = true)
-        }.sorted().joinToString(";")
+            val name = pair.substringBefore('=')
+            name.equals("JSESSIONID", ignoreCase = true) ||
+                name.equals("GSESSIONID", ignoreCase = true) ||
+                name.equals("sdp_user_token", ignoreCase = true)
+        }.joinToString(";")
 
     /** The browser login belongs to the app account. Module response cookies live only in this client. */
     fun adoptBrowserIdentity(): Boolean = synchronized(cookies) {
@@ -577,21 +830,17 @@ internal class EamsSchoolHttp(
         val request = Request.Builder().url(target)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Cache-Control", "no-store")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
         val current = browserCookies(target.toString())
-        val pairs = current.split(';').mapNotNull {
-            val index = it.indexOf('=')
-            if (index < 1) null else it.take(index).trim() to it.drop(index + 1).trim()
-        }.toMap().toMutableMap()
-        val epoch = synchronized(cookies) {
+        val (matchingModuleCookies, epoch) = synchronized(cookies) {
             if (activeBrowserIdentity != browserIdentity || readBrowserIdentity() != browserIdentity)
                 throw CancellationException("教务会话已变化")
-            cookies.values.filter { it.expiresAt > System.currentTimeMillis() && it.matches(target) }
-                .forEach { pairs[it.name] = it.value }
-            generation
+            val now = System.currentTimeMillis()
+            cookies.values.filter { it.expiresAt > now && it.matches(target) } to generation
         }
-        if (pairs.isNotEmpty()) request.header("Cookie", pairs.entries.joinToString("; ") { "${it.key}=${it.value}" })
-        if (referer != null) request.header("Referer", checkedEamsUrl(referer).toString())
+        val cookieHeader = mergeEamsCookieHeader(current, matchingModuleCookies)
+        if (cookieHeader.isNotEmpty()) request.header("Cookie", cookieHeader)
+        request.header("Referer", checkedEamsUrl(referer ?: EamsElectivesClient.PORTAL_URL).toString())
         if (xhr) request.header("X-Requested-With", "XMLHttpRequest")
         if (form != null) request.post(FormBody.Builder(Charsets.UTF_8).apply { form.forEach { (k, v) -> add(k, v) } }.build())
         return suspendCancellableCoroutine { continuation ->
@@ -610,15 +859,18 @@ internal class EamsSchoolHttp(
                                 continuation.cancel(CancellationException("教务会话已变化"))
                                 return
                             }
-                            synchronized(cookies) {
-                                if (generation == epoch && activeBrowserIdentity == browserIdentity && continuation.isActive) {
-                                    Cookie.parseAll(target, result.headers).forEach { cookie ->
-                                        val key = cookie.name + "|" + cookie.path + "|" + cookie.domain
-                                        if (cookie.expiresAt <= System.currentTimeMillis()) cookies.remove(key) else cookies[key] = cookie
+                            val eamsResp = EamsHttpResponse(result.code, body, result.header("Location"))
+                            if (result.code in 200..299 && !eamsAuthRequired(eamsResp)) {
+                                synchronized(cookies) {
+                                    if (generation == epoch && activeBrowserIdentity == browserIdentity && continuation.isActive) {
+                                        Cookie.parseAll(target, result.headers).forEach { cookie ->
+                                            val key = cookie.name + "|" + cookie.path + "|" + cookie.domain
+                                            if (cookie.expiresAt <= System.currentTimeMillis()) cookies.remove(key) else cookies[key] = cookie
+                                        }
                                     }
                                 }
                             }
-                            continuation.resume(EamsHttpResponse(result.code, body, result.header("Location")))
+                            continuation.resume(eamsResp)
                         } catch (_: IOException) {
                             if (continuation.isActive) continuation.resumeWithException(IOException("读取教务响应失败"))
                         }
@@ -657,9 +909,13 @@ internal fun eamsAlerts(html: String): List<String> =
     Regex("""\balert\(\s*(['"])([^'"\\]*)\1\s*\)""").findAll(html)
         .map { decodeEamsHtml(it.groupValues[2]) }.toList()
 
-internal fun eamsRateLimited(response: EamsHttpResponse) = response.code == 429 ||
-    Regex("请不要过快点击|操作(?:过于)?频繁|请求过于频繁")
-        .containsMatchIn((listOf(eamsVisibleText(response.body)) + eamsAlerts(response.body)).joinToString(" "))
+private val eamsRateLimitRegex = Regex("请不要过快点击|操作(?:过于)?频繁|请求过于频繁")
+
+internal fun eamsRateLimited(response: EamsHttpResponse): Boolean {
+    if (response.code == 429) return true
+    if (!eamsRateLimitRegex.containsMatchIn(response.body)) return false
+    return eamsRateLimitRegex.containsMatchIn((listOf(eamsVisibleText(response.body)) + eamsAlerts(response.body)).joinToString(" "))
+}
 
 private fun JsonObject.optString(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
 private fun JsonObject.optInt(key: String, default: Int) = (get(key) as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: default
@@ -693,7 +949,20 @@ private class EamsLiteral(private val input: String) {
     }
     private fun quoted(): String {
         val quote = input[offset++]
-        val result = StringBuilder()
+        val start = offset
+        var scan = start
+        while (scan < input.length) {
+            val c = input[scan]
+            if (c == quote) {
+                offset = scan + 1
+                return input.substring(start, scan)
+            }
+            if (c == '\\' || c == '\r' || c == '\n') break
+            scan++
+        }
+        val result = StringBuilder(scan - start + 8)
+        result.append(input, start, scan)
+        offset = scan
         while (offset < input.length) {
             val c = input[offset++]
             if (c == quote) return result.toString()
@@ -723,10 +992,43 @@ private class EamsLiteral(private val input: String) {
     }
 
     private fun bare(): String {
-        val token = tokenRegex.find(input, offset)
-        require(token != null && token.range.first == offset) { "教务数据包含非字面量表达式" }
-        offset = token.range.last + 1
-        return token.value
+        val start = offset
+        val first = input.getOrNull(offset) ?: throw IllegalArgumentException("教务数据包含非字面量表达式")
+        if (first in 'A'..'Z' || first in 'a'..'z' || first == '_' || first == '$') {
+            offset++
+            while (offset < input.length) {
+                val c = input[offset]
+                if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '_' || c == '$') offset++ else break
+            }
+            return input.substring(start, offset)
+        }
+        if (first == '-' || first in '0'..'9') {
+            if (first == '-') offset++
+            val d0 = input.getOrNull(offset) ?: throw IllegalArgumentException("教务数据包含非字面量表达式")
+            require(d0 in '0'..'9') { "教务数据包含非字面量表达式" }
+            if (d0 == '0') {
+                offset++
+            } else {
+                while (offset < input.length && input[offset] in '0'..'9') offset++
+            }
+            if (input.getOrNull(offset) == '.') {
+                offset++
+                val fd = input.getOrNull(offset) ?: throw IllegalArgumentException("教务数据包含非字面量表达式")
+                require(fd in '0'..'9') { "教务数据包含非字面量表达式" }
+                while (offset < input.length && input[offset] in '0'..'9') offset++
+            }
+            val exp = input.getOrNull(offset)
+            if (exp == 'e' || exp == 'E') {
+                offset++
+                val sign = input.getOrNull(offset)
+                if (sign == '+' || sign == '-') offset++
+                val ed = input.getOrNull(offset) ?: throw IllegalArgumentException("教务数据包含非字面量表达式")
+                require(ed in '0'..'9') { "教务数据包含非字面量表达式" }
+                while (offset < input.length && input[offset] in '0'..'9') offset++
+            }
+            return input.substring(start, offset)
+        }
+        throw IllegalArgumentException("教务数据包含非字面量表达式")
     }
 
     fun value(depth: Int = 0): JsonElement {
@@ -831,7 +1133,7 @@ internal class ElectiveService(
     private val catalogCache = mutableMapOf<String, Cached<Catalog>>()
     private val profileTerms = mutableMapOf<String, String>()
 
-    fun reset() {
+    fun reset(clearSessionStore: Boolean = true) {
         synchronized(gate) {
             session.cancel()
             clearTransport()
@@ -841,17 +1143,20 @@ internal class ElectiveService(
             dataCache.clear()
             catalogCache.clear()
             profileTerms.clear()
-            ElectiveSessionStore.clear()
+            if (clearSessionStore) ElectiveSessionStore.clear()
             session = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         }
     }
 
     private suspend fun read(url: String, referer: String? = null, xhr: Boolean = false): EamsHttpResponse {
         val target = checkedEamsUrl(url).toString()
-        val first = transport.request(target, null, referer, xhr)
-        if (!eamsRateLimited(first)) return first
-        wait(2200)
-        return transport.request(target, null, referer, xhr)
+        var response = transport.request(target, null, referer, xhr)
+        repeat(2) {
+            if (!eamsRateLimited(response)) return response
+            wait(2200)
+            response = transport.request(target, null, referer, xhr)
+        }
+        return response
     }
 
     private suspend fun recoverIfNeeded(read: suspend () -> EamsHttpResponse): EamsHttpResponse {
@@ -927,9 +1232,11 @@ internal class ElectiveService(
                     synchronized(gate) {
                         if (session === owner && dataCalls[profileId] === self && result.ok) {
                             dataCache[profileId] = Cached(result, clock())
-                            val term = profileTerms[profileId].orEmpty()
-                            ElectiveSessionStore.replaceRound(profileId, (result.courses.filter { it.elected } + result.otherElectedCourses)
-                                .map { RoundElectedCourseRef(it.code, it.name, it.category, it.credits, term, it.lessonId, profileId) })
+                            val term = profileTerms[profileId].orEmpty().ifBlank { result.profileName }
+                            val selectedRefs = (result.courses.filter { it.elected || it.preElected } + result.otherElectedCourses)
+                                .distinctBy { it.lessonId }
+                                .map { RoundElectedCourseRef(it.code, it.name, it.category, it.credits, term, it.lessonId, profileId) }
+                            ElectiveSessionStore.replaceRound(profileId, selectedRefs)
                         }
                     }
                     result
@@ -947,11 +1254,12 @@ internal class ElectiveService(
         val data = async {
             previousCatalog ?: requireRead(read(client.urlFor("data", "profileId", profileId), defaultUrl, true)).let { source ->
                 val (courses, electedIds) = client.parseElectiveDataScript(source)
-                Catalog(courses, electedIds, client.parseCountsScript(source))
+                val inlineCounts = if ("lessonId2Counts" in source) client.parseCountsScript(source) else emptyMap()
+                Catalog(courses, electedIds, inlineCounts)
             }
         }
         val counts = async {
-            val inline = client.parseCountsScript(html)
+            val inline = if ("lessonId2Counts" in html) client.parseCountsScript(html) else emptyMap()
             if (inline.isNotEmpty()) return@async inline
             val candidates = buildList {
                 page.queryStdCountUrl?.let(::add)
@@ -979,8 +1287,15 @@ internal class ElectiveService(
         val rows = (catalog.courses + page.courses).distinctBy { it.lessonId }
         val courses = rows.map { course ->
             val count = remaining[course.lessonId]
-            course.copy(stdCount = count?.first ?: course.stdCount, limitCount = count?.second ?: course.limitCount,
-                elected = course.lessonId in elected, preElected = course.lessonId in page.preElectedIds)
+            course.copy(
+                stdCount = count?.first ?: course.stdCount,
+                limitCount = count?.second ?: course.limitCount,
+                elected = course.lessonId in elected,
+                preElected = course.lessonId in page.preElectedIds,
+                limitGrade = page.limitGradeByLesson[course.lessonId].orEmpty().ifBlank { course.limitGrade },
+                limitMajors = page.limitMajorsByLesson[course.lessonId].orEmpty().ifBlank { course.limitMajors },
+                limitAdminclasses = page.limitAdminclassesByLesson[course.lessonId].orEmpty().ifBlank { course.limitAdminclasses },
+            )
         }
         val current = currentCoroutineContext()
         synchronized(gate) {
@@ -990,7 +1305,13 @@ internal class ElectiveService(
         val catalogIds = rows.mapTo(hashSetOf()) { it.lessonId }
         val other = page.otherElectedCourses.filter { it.lessonId !in catalogIds }.map { course ->
             val count = remaining[course.lessonId]
-            course.copy(stdCount = count?.first ?: course.stdCount, limitCount = count?.second ?: course.limitCount)
+            course.copy(
+                stdCount = count?.first ?: course.stdCount,
+                limitCount = count?.second ?: course.limitCount,
+                limitGrade = page.limitGradeByLesson[course.lessonId].orEmpty().ifBlank { course.limitGrade },
+                limitMajors = page.limitMajorsByLesson[course.lessonId].orEmpty().ifBlank { course.limitMajors },
+                limitAdminclasses = page.limitAdminclassesByLesson[course.lessonId].orEmpty().ifBlank { course.limitAdminclasses },
+            )
         }
         page.copy(courses = courses, electedIds = elected.toList(), otherElectedCourses = other,
             message = if (courses.isNotEmpty() && courses.all { it.stdCount == null || it.limitCount == null }) "教务暂未返回实时余量，可打开官方原页核对" else "")

@@ -75,4 +75,59 @@ class SchoolAuthServiceTest {
             assertTrue("Expected marker to match: $marker", eamsAccountNav.containsMatchIn(marker))
         }
     }
+
+    @Test
+    fun casAndEamsLandingPathsHandleMatrixParams() {
+        for (path in listOf(
+            "/cas/login",
+            "/cas/login/",
+            "/cas/login;jsessionid=ABC123.node1",
+            "/authserver/login",
+            "/authserver/login;jsessionid=XYZ",
+        )) {
+            assertTrue("Expected CAS login path: $path", isCasLoginPath(path))
+        }
+        for (path in listOf("/cas/logout", "/eams/homeExt.action")) {
+            assertFalse("Unexpected CAS login path: $path", isCasLoginPath(path))
+        }
+
+        for (path in listOf(
+            "/eams/loginExt.action",
+            "/eams/loginExt.action;jsessionid=14FAC537.node1",
+            "/eams/login.action",
+        )) {
+            assertTrue("Expected EAMS landing path: $path", isEamsLandingPath(path))
+        }
+        for (path in listOf("/eams/sso/login.action", "/eams/homeExt.action")) {
+            assertFalse("Unexpected EAMS landing path: $path", isEamsLandingPath(path))
+        }
+    }
+
+    @Test
+    fun isAuthRedirectHandlesJsessionIdAndWebVpnShortcut() {
+        assertTrue(
+            SchoolHttpClient.isAuthRedirect(
+                "https://jwgl.haust.edu.cn/eams/loginExt.action;jsessionid=ABC.node1",
+                "",
+            ),
+        )
+        assertTrue(
+            SchoolHttpClient.isAuthRedirect(
+                "https://cas.haust.edu.cn/cas/login;jsessionid=XYZ",
+                "",
+            ),
+        )
+        assertTrue(
+            SchoolHttpClient.isAuthRedirect(
+                "https://vpn.haust.edu.cn/portal/shortcut.html?dest=%23%21%2Flogin",
+                "",
+            ),
+        )
+        assertFalse(
+            SchoolHttpClient.isAuthRedirect(
+                "https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/homeExt.action",
+                "<html><body>安全退出 课表查询</body></html>",
+            ),
+        )
+    }
 }

@@ -46,6 +46,46 @@ data class ElectiveTimetableGrid(
     val unscheduledOnline: List<ElectiveCourse>,
 )
 
+enum class RetakeStatus { PENDING, ELECTED_THIS_ROUND, IN_PROGRESS }
+enum class RetakeMatchKind { EXACT_COURSE_ID, EXACT_CODE, SUBSTITUTION, NAME_FALLBACK }
+data class RetakeCandidate(
+    val annotated: AnnotatedElectiveCourse,
+    val matchKind: RetakeMatchKind,
+    val matchesMajor: Boolean,
+    val matchesAdminclass: Boolean,
+) {
+    val isPreferredMajor get() = matchesMajor || matchesAdminclass
+}
+data class RetakeCoursePlan(
+    val key: String,
+    val courseCode: String,
+    val courseId: String,
+    val courseName: String,
+    val credits: Double,
+    val category: String,
+    val failedSemester: String,
+    val failedScoreText: String,
+    val status: RetakeStatus,
+    val candidates: List<RetakeCandidate>,
+    val recommended: RetakeCandidate?,
+    val electedLessonId: String? = null,
+)
+data class RetakePlanSummary(
+    val inferredMajor: String,
+    val activeMajorFilter: String,
+    val items: List<RetakeCoursePlan>,
+    val strictConflictCheck: Boolean,
+    val noRetakeRound: Boolean,
+) {
+    val pendingCount get() = items.count { it.status == RetakeStatus.PENDING }
+    val electedCount get() = items.count { it.status == RetakeStatus.ELECTED_THIS_ROUND }
+    val batchTargets: List<Pair<RetakeCoursePlan, RetakeCandidate>>
+        get() = items.mapNotNull { plan ->
+            if (plan.status != RetakeStatus.PENDING) null
+            else plan.recommended?.let { plan to it }
+        }
+}
+
 object ElectivesEngine {
     private data class Target(
         val id: String, val no: String, val code: String, val name: String, val source: ElectiveConflictSource,
@@ -54,7 +94,291 @@ object ElectivesEngine {
     private data class IndexedSlot(val order: Int, val target: Target, val slot: ElectiveSlot, val periods: Set<Int>)
     private val termKey = Regex("20\\d{2}-20\\d{2}-[123]")
     private val weekSegment = Regex("(\\d{1,2})(?:\\s*[-~—–至]\\s*(\\d{1,2}))?")
+    private val majorSplitRegex = Regex("[,，、]")
+    private val majorStemSuffixRegex = Regex("(?:及自动化|与技术|工程|科学|专业|方向|类)$")
+    private val genericMajors = setOf("全校", "不限", "全院")
+    private val retakeProfileRegex = Regex("重修")
+    private val wholeSchoolProfileRegex = Regex("全校课表|全校")
+    private val majorProfileIncludeRegex = Regex("补退选|正选|专业课|班级课表")
+    private val majorProfileExcludeRegex = Regex("公选|通识|体育")
     private fun pureOnline(course: ElectiveCourse) = course.isOnline && course.onlineLabel != "线上线下"
+
+    fun isPublicElectiveCategory(category: String?): Boolean {
+        val raw = category.orEmpty().trim()
+        if (raw.isEmpty()) return false
+        return PublicElectiveCalculator.normalizeBucket(raw) != null ||
+            raw.contains("公选") || raw.contains("公共选修") || raw.contains("通识选修")
+    }
+
+    private fun splitMajorTokens(raw: String): List<String> =
+        raw.split(majorSplitRegex).map(String::trim).filter { it.isNotBlank() && it !in genericMajors }.distinct()
+
+    private fun majorStem(raw: String): String {
+        val normalized = electiveIdentity(raw)
+        if (normalized.length < 3) return normalized
+        val stripped = normalized.replace(majorStemSuffixRegex, "")
+        return if (stripped.length >= 2) stripped else normalized
+    }
+
+    fun inferStudentMajor(
+        courses: List<ElectiveCourse>,
+        otherElectedCourses: List<ElectiveCourse> = emptyList(),
+        timetableCourses: List<CourseItem> = emptyList(),
+    ): String {
+        fun vote(pool: List<ElectiveCourse>): String {
+            val scores = linkedMapOf<String, Double>()
+            for (course in pool) {
+                if (course.isPublicElective || course.limitMajors.isBlank()) continue
+                val majors = splitMajorTokens(course.limitMajors)
+                if (majors.isEmpty() || majors.size > 6) continue
+                val weight = if (majors.size == 1) 2.0 else 1.0 / majors.size
+                for (major in majors) {
+                    scores[major] = (scores[major] ?: 0.0) + weight
+                }
+            }
+            return scores.maxByOrNull { it.value }?.key.orEmpty()
+        }
+
+        val primaryPool = (courses.filter { it.elected || it.preElected } + otherElectedCourses)
+            .distinctBy { it.lessonId }
+        val primary = vote(primaryPool)
+        if (primary.isNotBlank()) return primary
+
+        val ttMatcher = ElectiveCourseMatcher()
+        timetableCourses
+            .filterNot { isPublicElectiveCategory(it.category) }
+            .forEach { ttMatcher.add(it.code, it.name) }
+        val fallbackPool = courses.filter { !it.isPublicElective && it.limitMajors.isNotBlank() && ttMatcher.contains(it.code, it.name) }
+        return vote(fallbackPool)
+    }
+
+    fun findPreferredRetakeProfile(profiles: List<ElectiveProfile>, activeProfileId: String?): ElectiveProfile? {
+        val active = profiles.firstOrNull { it.id == activeProfileId }
+        if (active != null && retakeProfileRegex.containsMatchIn(active.name)) return null
+        val others = profiles.filter { it.id != activeProfileId }
+        val pool = others.filter { it.open }.ifEmpty { others }
+        val explicitRetake = pool.firstOrNull { retakeProfileRegex.containsMatchIn(it.name) }
+        if (explicitRetake != null) return explicitRetake
+        if (active != null && wholeSchoolProfileRegex.containsMatchIn(active.name)) return null
+        return pool.firstOrNull { wholeSchoolProfileRegex.containsMatchIn(it.name) }
+            ?: pool.firstOrNull {
+                majorProfileIncludeRegex.containsMatchIn(it.name) && !majorProfileExcludeRegex.containsMatchIn(it.name)
+            }
+    }
+
+    private data class RetakeSeed(
+        val key: String,
+        val courseCode: String,
+        val courseId: String,
+        val courseName: String,
+        val credits: Double,
+        val category: String,
+        val failedSemester: String,
+        val failedScoreText: String,
+    )
+
+    fun buildRetakePlan(
+        annotatedCourses: List<AnnotatedElectiveCourse>,
+        grades: List<GradeItem>,
+        timetableCourses: List<CourseItem> = emptyList(),
+        otherElectedCourses: List<ElectiveCourse> = emptyList(),
+        hisCourseStates: Map<String, String> = emptyMap(),
+        courseSubstitutions: Map<String, Set<String>> = emptyMap(),
+        targetTerm: String = "",
+        timetableTerm: String = "",
+        checkTimeConflict: Boolean? = null,
+        profileNotice: String = "",
+        noRetake: Boolean = false,
+        manualMajorFilter: String = "",
+    ): RetakePlanSummary {
+        val passedMatcher = ElectiveCourseMatcher()
+        grades.filter { it.passed }.forEach { passedMatcher.add(it.courseCode, it.courseName) }
+        val passedCourseIds = hisCourseStates.filterValues { it.equals("true", ignoreCase = true) }.keys
+        val failedCourseIds = hisCourseStates.filterValues { it.equals("false", ignoreCase = true) }.keys
+        val takingCourseIds = hisCourseStates.filterValues { it.equals("TAKING", ignoreCase = true) }.keys
+
+        val seeds = linkedMapOf<String, RetakeSeed>()
+        for (grade in grades) {
+            if (grade.passed || isPublicElectiveCategory(grade.category)) continue
+            if (passedMatcher.contains(grade.courseCode, grade.courseName)) continue
+            val normCode = electiveIdentity(grade.courseCode)
+            val normName = electiveIdentity(stripCourseSectionSuffix(grade.courseName))
+            val key = normCode.ifBlank { normName }
+            if (key.isBlank()) continue
+            val normTerm = PublicElectiveEngine.normalizeTerm(grade.semester)
+            val existing = seeds[key]
+            val existingTerm = existing?.let { PublicElectiveEngine.normalizeTerm(it.failedSemester) }.orEmpty()
+            if (existing == null || (termKey.matches(normTerm) && (!termKey.matches(existingTerm) || normTerm >= existingTerm))) {
+                seeds[key] = RetakeSeed(
+                    key = key,
+                    courseCode = grade.courseCode.trim(),
+                    courseId = existing?.courseId.orEmpty(),
+                    courseName = stripCourseSectionSuffix(grade.courseName),
+                    credits = grade.credits,
+                    category = grade.category,
+                    failedSemester = grade.semester,
+                    failedScoreText = grade.scoreText.ifBlank { "未通过" },
+                )
+            }
+        }
+
+        val nonPublicAnnotated = annotatedCourses.filter { !it.course.isPublicElective && it.course.courseId !in passedCourseIds }
+        for (cid in failedCourseIds) {
+            val matching = nonPublicAnnotated.filter { it.course.courseId == cid }
+            val sample = matching.firstOrNull()?.course ?: continue
+            val normCode = electiveIdentity(sample.code)
+            val normName = electiveIdentity(stripCourseSectionSuffix(sample.name))
+            val existingKey = seeds.entries.firstOrNull { (_, s) ->
+                s.courseId == cid ||
+                    (normCode.isNotBlank() && electiveIdentity(s.courseCode) == normCode) ||
+                    (normCode.isBlank() && electiveIdentity(stripCourseSectionSuffix(s.courseName)) == normName)
+            }?.key
+            if (existingKey != null) {
+                val cur = seeds.getValue(existingKey)
+                if (cur.courseId.isBlank()) seeds[existingKey] = cur.copy(courseId = cid)
+            } else if (!passedMatcher.contains(sample.code, sample.name)) {
+                val key = normCode.ifBlank { "cid:$cid" }
+                seeds[key] = RetakeSeed(
+                    key = key,
+                    courseCode = sample.code,
+                    courseId = cid,
+                    courseName = stripCourseSectionSuffix(sample.name),
+                    credits = sample.credits,
+                    category = sample.category,
+                    failedSemester = "",
+                    failedScoreText = "教务标记未通过",
+                )
+            }
+        }
+
+        val inferredMajor = inferStudentMajor(
+            courses = annotatedCourses.map { it.course },
+            otherElectedCourses = otherElectedCourses,
+            timetableCourses = timetableCourses,
+        )
+        val activeMajorFilter = manualMajorFilter.trim().ifBlank { inferredMajor }
+        val needle = electiveIdentity(activeMajorFilter)
+        val stem = majorStem(activeMajorFilter)
+
+        fun matchMajor(course: ElectiveCourse): Pair<Boolean, Boolean> {
+            if (needle.isEmpty()) return false to false
+            val majorMatch = splitMajorTokens(course.limitMajors).any { token ->
+                val t = electiveIdentity(token)
+                t == needle || (needle.length >= 2 && t.contains(needle)) || (t.length >= 2 && needle.contains(t))
+            }
+            val adminNorm = electiveIdentity(course.limitAdminclasses)
+            val teachNorm = electiveIdentity(course.teachClass)
+            val adminMatch = (needle.length >= 2 && (adminNorm.contains(needle) || teachNorm.contains(needle))) ||
+                (stem.length >= 2 && (adminNorm.contains(stem) || teachNorm.contains(stem)))
+            return majorMatch to adminMatch
+        }
+
+        val ttNormTerm = PublicElectiveEngine.normalizeTerm(timetableTerm)
+        val ttMatcher = ElectiveCourseMatcher().also { matcher ->
+            timetableCourses.filterNot { isPublicElectiveCategory(it.category) }
+                .forEach { matcher.add(it.code, it.name) }
+        }
+        val otherMatcher = otherElectedCourses
+        val collator = Collator.getInstance(Locale.SIMPLIFIED_CHINESE)
+
+        val plans = seeds.values.map { seed ->
+            val seedCode = electiveIdentity(seed.courseCode)
+            val seedName = electiveIdentity(stripCourseSectionSuffix(seed.courseName))
+            val substitutions = if (seed.courseId.isNotBlank()) courseSubstitutions[seed.courseId].orEmpty() else emptySet()
+
+            val primaryCandidates = nonPublicAnnotated.mapNotNull { annotated ->
+                val c = annotated.course
+                val kind = when {
+                    seed.courseId.isNotBlank() && c.courseId == seed.courseId -> RetakeMatchKind.EXACT_COURSE_ID
+                    seedCode.isNotBlank() && electiveIdentity(c.code) == seedCode -> RetakeMatchKind.EXACT_CODE
+                    c.courseId.isNotBlank() && c.courseId in substitutions -> RetakeMatchKind.SUBSTITUTION
+                    else -> null
+                } ?: return@mapNotNull null
+                val (mMajor, mAdmin) = matchMajor(c)
+                RetakeCandidate(annotated, kind, mMajor, mAdmin)
+            }
+            val candidates = (if (primaryCandidates.isNotEmpty()) primaryCandidates else nonPublicAnnotated.mapNotNull { annotated ->
+                val c = annotated.course
+                if (seedName.isBlank() || electiveIdentity(stripCourseSectionSuffix(c.name)) != seedName) return@mapNotNull null
+                val (mMajor, mAdmin) = matchMajor(c)
+                RetakeCandidate(annotated, RetakeMatchKind.NAME_FALLBACK, mMajor, mAdmin)
+            }).sortedWith(
+                compareBy<RetakeCandidate>(
+                    { !it.annotated.isSelected },
+                    { it.matchKind.ordinal },
+                    { !it.isPreferredMajor },
+                    { !it.matchesMajor },
+                    { it.annotated.hasConflict },
+                    { it.annotated.isFull },
+                    { -(it.annotated.remainingSeats ?: -1) },
+                    { it.annotated.course.no },
+                ),
+            )
+
+            val resolvedCourseId = seed.courseId.ifBlank {
+                candidates.firstOrNull { it.matchKind == RetakeMatchKind.EXACT_CODE && it.annotated.course.courseId.isNotBlank() }
+                    ?.annotated?.course?.courseId.orEmpty()
+            }
+
+            val electedInRound = candidates.firstOrNull { it.annotated.isSelected }
+            val electedOther = otherMatcher.firstOrNull { c ->
+                (resolvedCourseId.isNotBlank() && c.courseId == resolvedCourseId) ||
+                    (seedCode.isNotBlank() && electiveIdentity(c.code) == seedCode) ||
+                    (seedCode.isBlank() && seedName.isNotBlank() && electiveIdentity(stripCourseSectionSuffix(c.name)) == seedName)
+            }
+            val failedNormTerm = PublicElectiveEngine.normalizeTerm(seed.failedSemester)
+            val inTimetableLaterTerm = termKey.matches(ttNormTerm) && termKey.matches(failedNormTerm) &&
+                ttNormTerm > failedNormTerm && ttMatcher.contains(seed.courseCode, seed.courseName)
+
+            val status = when {
+                electedInRound != null || electedOther != null -> RetakeStatus.ELECTED_THIS_ROUND
+                resolvedCourseId.isNotBlank() && resolvedCourseId in takingCourseIds -> RetakeStatus.IN_PROGRESS
+                inTimetableLaterTerm -> RetakeStatus.IN_PROGRESS
+                else -> RetakeStatus.PENDING
+            }
+            val recommended = when (status) {
+                RetakeStatus.ELECTED_THIS_ROUND -> electedInRound
+                RetakeStatus.PENDING -> candidates.firstOrNull()
+                RetakeStatus.IN_PROGRESS -> null
+            }
+            RetakeCoursePlan(
+                key = seed.key,
+                courseCode = seed.courseCode,
+                courseId = resolvedCourseId,
+                courseName = seed.courseName,
+                credits = seed.credits,
+                category = seed.category,
+                failedSemester = seed.failedSemester,
+                failedScoreText = seed.failedScoreText,
+                status = status,
+                candidates = candidates,
+                recommended = recommended,
+                electedLessonId = electedInRound?.annotated?.course?.lessonId ?: electedOther?.lessonId,
+            )
+        }.sortedWith { a, b ->
+            fun statusRank(p: RetakeCoursePlan) = when {
+                p.status == RetakeStatus.PENDING && p.candidates.isNotEmpty() -> 0
+                p.status == RetakeStatus.PENDING -> 1
+                p.status == RetakeStatus.IN_PROGRESS -> 2
+                else -> 3
+            }
+            val r = statusRank(a) - statusRank(b)
+            if (r != 0) r
+            else {
+                val c = b.credits.compareTo(a.credits)
+                if (c != 0) c else collator.compare(a.courseName, b.courseName)
+            }
+        }
+
+        val strictConflictCheck = checkTimeConflict ?: profileNotice.contains("冲突检查")
+        return RetakePlanSummary(
+            inferredMajor = inferredMajor,
+            activeMajorFilter = activeMajorFilter,
+            items = plans,
+            strictConflictCheck = strictConflictCheck,
+            noRetakeRound = noRetake,
+        )
+    }
 
     fun parseWeeksSet(raw: String): Set<Int> {
         val clean = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC).trim()
@@ -153,7 +477,8 @@ object ElectivesEngine {
             }) && (filter.bucket == null || c.publicBucket == filter.bucket) &&
                 (!filter.onlyMissing || a.fillsMissingBucket) && (!filter.onlyOnline || c.isOnline) &&
                 (!filter.hideConflicts || !a.hasConflict) && (!filter.onlyAvailable || (a.remainingSeats ?: 0) > 0) &&
-                listOf(c.name, c.code, c.no, c.teachers, c.category, c.campus, c.teachClass).any { electiveIdentity(it).contains(query) }
+                (query.isEmpty() || listOf(c.name, c.code, c.no, c.teachers, c.category, c.campus, c.teachClass, c.limitMajors, c.limitAdminclasses, c.limitGrade)
+                    .any { electiveIdentity(it).contains(query) })
         }.sortedWith { a, b ->
             val tier = tier(a) - tier(b)
             val group = (a.course.publicBucket?.ordinal ?: 99) - (b.course.publicBucket?.ordinal ?: 99)
