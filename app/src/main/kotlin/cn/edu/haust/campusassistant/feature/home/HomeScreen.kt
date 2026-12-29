@@ -128,6 +128,8 @@ import cn.edu.haust.campusassistant.feature.map.LocalMapViewport
 import cn.edu.haust.campusassistant.feature.map.MapCameraMode
 import cn.edu.haust.campusassistant.feature.map.MapViewport
 import cn.edu.haust.campusassistant.feature.map.PoiDetailPanel
+import cn.edu.haust.campusassistant.feature.map.campusForRoom
+import cn.edu.haust.campusassistant.feature.map.resolveRoom
 import cn.edu.haust.campusassistant.feature.schedule.cleanCourseName
 import cn.edu.haust.scraper.campusmap.CampusBuildingPoi
 import cn.edu.haust.scraper.campusmap.CampusMapCatalog

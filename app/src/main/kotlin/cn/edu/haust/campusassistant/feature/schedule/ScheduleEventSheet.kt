@@ -6,36 +6,45 @@ import android.content.Intent
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -44,13 +53,14 @@ import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
+import cn.edu.haust.campusassistant.core.designsystem.irisPress
 import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.scraper.eams.CourseItem
 import cn.edu.haust.scraper.eams.PeriodSchedule
 import com.itos.coui.shape.CouiShape
 import java.text.Normalizer
-import java.util.Calendar
 import java.time.LocalDate
+import java.util.Calendar
 import java.util.UUID
 
 internal fun newScheduleEvent(day: Int, week: Int) = CourseItem(
@@ -82,8 +92,9 @@ internal fun ScheduleEventSheet(
     var room by rememberSaveable(course.id) { mutableStateOf(course.room) }
     var teacher by rememberSaveable(course.id) { mutableStateOf(course.teacher) }
     var day by rememberSaveable(course.id) { mutableStateOf(course.dayOfWeek.coerceIn(1, 7)) }
-    var start by rememberSaveable(course.id) { mutableStateOf(course.startPeriod.coerceIn(1, PeriodSchedule.periodCount)) }
-    var end by rememberSaveable(course.id) { mutableStateOf(course.endPeriod.coerceIn(course.startPeriod.coerceIn(1, PeriodSchedule.periodCount), PeriodSchedule.periodCount)) }
+    val lastPeriod = course.endPeriod.coerceIn(PeriodSchedule.periodCount, lastEamsPeriod)
+    var start by rememberSaveable(course.id) { mutableStateOf(course.startPeriod.coerceIn(1, lastPeriod)) }
+    var end by rememberSaveable(course.id) { mutableStateOf(course.endPeriod.coerceIn(start, lastPeriod)) }
     var weeksText by rememberSaveable(course.id) { mutableStateOf(course.weeksText.ifBlank { week.toString() }) }
     var error by rememberSaveable(course.id) { mutableStateOf("") }
     var confirmDelete by rememberSaveable(course.id) { mutableStateOf(false) }
@@ -132,11 +143,11 @@ internal fun ScheduleEventSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PeriodPicker("开始", start, 1, Modifier.weight(1f)) {
+                PeriodPicker("开始", start, 1, lastPeriod, Modifier.weight(1f)) {
                     start = it
                     end = end.coerceAtLeast(start)
                 }
-                PeriodPicker("结束", end, start, Modifier.weight(1f)) { end = it }
+                PeriodPicker("结束", end, start, lastPeriod, Modifier.weight(1f)) { end = it }
             }
             OutlinedTextField(
                 weeksText, { weeksText = it; error = "" }, Modifier.fillMaxWidth(),
@@ -187,12 +198,12 @@ internal fun ScheduleEventSheet(
 }
 
 @Composable
-private fun PeriodPicker(label: String, period: Int, minimum: Int, modifier: Modifier, onSelect: (Int) -> Unit) {
+private fun PeriodPicker(label: String, period: Int, minimum: Int, maximum: Int, modifier: Modifier, onSelect: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         LiquidButton("$label · 第 $period 节", { open = true }, Modifier.fillMaxWidth(), primary = false)
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            (minimum..PeriodSchedule.periodCount).forEach { option ->
+            (minimum..maximum).forEach { option ->
                 DropdownMenuItem(text = { Text("第 $option 节") }, onClick = { onSelect(option); open = false })
             }
         }
@@ -226,16 +237,16 @@ internal fun ScheduleCalendarPicker(
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, shape = CouiShape(30.dp, 2.5f), containerColor = IrisKeepsake.palette.card) {
         LazyColumn(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
-            item {
+            item(key = "calendar-heading", contentType = "heading") {
                 Text("选择要同步的日程", Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
             }
-            items(courses) { course ->
+            items(courses, key = CourseItem::rowKey, contentType = { "calendar" }) { course ->
                 ListItem(
                     headlineContent = { Text(cleanCourseName(course.name)) },
                     supportingContent = {
                         Text("周${eventWeekdays[course.dayOfWeek - 1]} · 第 ${course.startPeriod}–${course.endPeriod} 节")
                     },
-                    modifier = Modifier.clickable { onSelect(course) },
+                    modifier = Modifier.irisPress({ onSelect(course) }),
                 )
             }
         }
@@ -247,7 +258,7 @@ internal fun ScheduleCalendarPicker(
 internal fun ScheduleCourseDetailSheet(
     course: CourseItem,
     week: Int,
-    date: LocalDate,
+    date: LocalDate?,
     isLocal: Boolean,
     conflicts: List<CourseItem>,
     onSelectConflict: (CourseItem) -> Unit,
@@ -258,10 +269,11 @@ internal fun ScheduleCourseDetailSheet(
 ) {
     val context = LocalContext.current
     val iris = IrisKeepsake.palette
-    val start = PeriodSchedule.timesFor(course.startPeriod, date)?.first
-    val end = PeriodSchedule.timesFor(course.endPeriod, date)?.second
-    val hasTime = start != null && end != null && end > start
+    val start = date?.let { PeriodSchedule.timesFor(course.startPeriod, it)?.first }
+    val end = date?.let { PeriodSchedule.timesFor(course.endPeriod, it)?.second }
+    val hasTime = date != null && start != null && end != null && end > start
     val weekday = eventWeekdays.getOrNull(course.dayOfWeek - 1)?.let { " · 周$it" }.orEmpty()
+    val day = date?.let { "${it.monthValue}月${it.dayOfMonth}日" }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -276,32 +288,57 @@ internal fun ScheduleCourseDetailSheet(
                 isLocal -> "自定义日程"
                 else -> "课程详情"
             }
-            Text("$kind · 第 $week 周$weekday", style = MaterialTheme.typography.labelLarge, color = iris.iris)
-            Text(cleanCourseName(course.name), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, color = iris.ink)
-            if (hasTime) {
-                DetailLine("上课时间", "第 " + course.startPeriod + "–" + course.endPeriod + " 节 · $start–$end")
-            } else {
-                DetailLine("上课时间", "待定")
-            }
-            if (course.room.isNotBlank()) DetailLine("地点", course.room)
-            if (course.teacher.isNotBlank()) DetailLine(if (isLocal) "教师 / 备注" else "教师", course.teacher)
-            if (course.weeksText.isNotBlank()) DetailLine("周次", course.weeksText)
-            if (conflicts.isNotEmpty()) {
-                Text("同一时段还有 " + conflicts.size + " 门课", style = MaterialTheme.typography.labelLarge, color = iris.hueRose)
-                conflicts.forEach { conflict ->
-                    LiquidButton(cleanCourseName(conflict.name), { onSelectConflict(conflict) }, Modifier.fillMaxWidth(), primary = false)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("$kind · 第 $week 周$weekday", style = MaterialTheme.typography.labelMedium, color = iris.iris)
+                Text(cleanCourseName(course.name), style = MaterialTheme.typography.headlineSmall, color = iris.ink)
+                if (hasTime) {
+                    Text("$day   $start – $end", style = MaterialTheme.typography.titleMedium, color = iris.body)
+                } else {
+                    Text(if (date == null) "上课时间待定" else "$day  ·  钟点待定", style = MaterialTheme.typography.bodyMedium, color = iris.grey)
                 }
             }
-            if (onLocate != null) LiquidButton("定位楼栋", onLocate, Modifier.fillMaxWidth())
+            Row(
+                Modifier.fillMaxWidth().irisPress(onLocate).background(iris.irisTint, CouiShape(16.dp, 2.5f))
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.LocationOn, null, tint = iris.iris)
+                Text(course.room.ifBlank { "教室待定" }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = iris.ink)
+                if (onLocate != null) {
+                    Text("定位楼栋", style = MaterialTheme.typography.labelLarge, color = iris.iris)
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp), tint = iris.iris)
+                }
+            }
+            if (course.hasPeriods()) DetailLine("节次", if (course.startPeriod == course.endPeriod) "第 ${course.startPeriod} 节"
+                else "第 ${course.startPeriod}–${course.endPeriod} 节")
+            if (course.teacher.isNotBlank()) DetailLine(if (isLocal) "备注" else "教师", course.teacher)
+            if (course.weeksText.isNotBlank()) DetailLine("周次", course.weeksText)
+            if (conflicts.isNotEmpty()) {
+                HorizontalDivider(thickness = 0.5.dp, color = iris.hairline)
+                Text("同时段还有 ${conflicts.size} 门课", style = MaterialTheme.typography.labelLarge, color = iris.hueRose)
+                conflicts.forEach { conflict ->
+                    Row(Modifier.fillMaxWidth().irisPress({ onSelectConflict(conflict) }).padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(cleanCourseName(conflict.name), style = MaterialTheme.typography.titleSmall, color = iris.ink)
+                            Text("第 ${conflict.startPeriod}–${conflict.endPeriod} 节  ${conflict.room}",
+                                style = MaterialTheme.typography.bodySmall, color = iris.grey)
+                        }
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "查看冲突课程", tint = iris.grey)
+                    }
+                }
+            }
             if (hasTime) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LiquidButton(
-                        "设为系统闹钟", { openSystemCourseAlarm(context, course, date) },
-                        Modifier.weight(1f), primary = false, contentPadding = PaddingValues(horizontal = 8.dp),
+                        "设闹钟", { openSystemCourseAlarm(context, course, date) },
+                        Modifier.weight(1f), primary = false, leadingIcon = Icons.Outlined.Alarm,
+                        contentPadding = PaddingValues(horizontal = 6.dp),
                     )
                     LiquidButton(
-                        "同步日历", onCalendar, Modifier.weight(1f), primary = false,
-                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        "同步日历", onCalendar, Modifier.weight(1f), primary = false, leadingIcon = Icons.Outlined.Event,
+                        contentPadding = PaddingValues(horizontal = 6.dp),
                     )
                 }
             }
@@ -321,8 +358,12 @@ private fun DetailLine(label: String, value: String) {
     }
 }
 
-private fun openSystemCourseAlarm(context: Context, course: CourseItem, date: LocalDate) {
-    val start = PeriodSchedule.timesFor(course.startPeriod, date)?.first ?: return
+internal fun openSystemCourseAlarm(context: Context, course: CourseItem, date: LocalDate) {
+    val start = PeriodSchedule.timesFor(course.startPeriod, date)?.first
+    if (start == null) {
+        Toast.makeText(context, "该课程缺少有效上课时间", Toast.LENGTH_SHORT).show()
+        return
+    }
     val alarmTime = date.atTime(start).minusMinutes(20)
     val weekday = alarmTime.dayOfWeek.value % 7 + Calendar.SUNDAY
     val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
@@ -360,5 +401,7 @@ internal fun openSystemCalendar(context: Context, course: CourseItem, date: Loca
         context.startActivity(intent)
     } catch (_: ActivityNotFoundException) {
         Toast.makeText(context, "未找到可编辑日程的系统日历应用", Toast.LENGTH_SHORT).show()
+    } catch (_: SecurityException) {
+        Toast.makeText(context, "无法打开系统日历", Toast.LENGTH_SHORT).show()
     }
 }

@@ -16,6 +16,7 @@ internal object ExamDismissStore {
     private const val PREFS = "haust_exam_dismissed_v1"
     private const val KEY_LIST = "dismissed_keys"
     private const val MAX_KEYS = 200
+    private val spaces = Regex("\\s+")
     private val keyPattern = Regex("^ex_[0-9a-f]{16}$")
 
     fun isExamFinished(occ: ExamOccurrence, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -30,7 +31,7 @@ internal object ExamDismissStore {
 
     fun dismissKey(exam: ExamItem): String {
         val fields = listOf(exam.semester, exam.courseName, exam.dateText, exam.timeText, exam.room)
-            .map { Normalizer.normalize(it, Normalizer.Form.NFKC).trim().lowercase().replace(Regex("\\s+"), " ") }
+            .map { Normalizer.normalize(it, Normalizer.Form.NFKC).trim().lowercase().replace(spaces, " ") }
         val bytes = fields.joinToString("|").toByteArray(Charsets.UTF_8)
         var left = 0x811c9dc5.toInt()
         var right = 0x9e3779b9.toInt()

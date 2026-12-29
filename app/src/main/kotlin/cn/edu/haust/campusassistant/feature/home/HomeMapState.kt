@@ -14,9 +14,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.location.LocationListenerCompat
-import cn.edu.haust.scraper.campusmap.CampusBuildingPoi
-import cn.edu.haust.scraper.campusmap.CampusMapCatalog
-import cn.edu.haust.scraper.campusmap.MapCampusId
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -67,23 +64,6 @@ internal fun shouldOpenDrawer(
     return if (wasOpen) offset < minOf(108f * density, height * 0.19f)
     else height - offset >= minOf(76f * density, height * 0.14f)
 }
-
-internal fun campusForRoom(room: String, fallback: MapCampusId): MapCampusId = when {
-    "西苑" in room -> MapCampusId.XIYUAN
-    "开元" in room || "公教" in room || "工科" in room -> MapCampusId.KAIYUAN
-    else -> fallback
-}
-
-private val roomSuffix = Regex("""[-－—\s]\s*\d{2,4}.*$""")
-internal fun resolveRoom(room: String, places: List<CampusBuildingPoi>): CampusBuildingPoi? {
-    val building = room.trim().replace(roomSuffix, "")
-    if (building.isBlank() || "景华" in building) return null
-    return CampusMapCatalog.matchBuilding(
-        building,
-        places.filter { it.category in roomCategories }.sortedByDescending { it.name.length },
-    )
-}
-private val roomCategories = setOf("teaching", "lab", "library", "sports", "admin")
 
 private fun Location.recent(maxSeconds: Long): Boolean =
     (SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos) in 0L..(maxSeconds * 1_000_000_000L) &&

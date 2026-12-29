@@ -5,28 +5,38 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Checklist
-import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -34,16 +44,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.runtime.mutableIntStateOf
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
+import cn.edu.haust.campusassistant.core.designsystem.IrisEmptyState
 import cn.edu.haust.campusassistant.core.designsystem.IrisFocusWashCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
+import cn.edu.haust.campusassistant.core.designsystem.IrisLoadingState
+import cn.edu.haust.campusassistant.core.designsystem.IrisPanelTransition
+import cn.edu.haust.campusassistant.core.designsystem.IrisRetryCard
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
@@ -51,6 +68,7 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuItem
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.campusassistant.core.designsystem.hapticOverscroll
+import cn.edu.haust.campusassistant.core.designsystem.irisPress
 import cn.edu.haust.campusassistant.data.CampusSnapshot
 import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.campusassistant.feature.main.DataStatus
@@ -64,6 +82,7 @@ import java.time.LocalTime
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AcademicsScreen(
     data: CampusSnapshot,
@@ -85,40 +104,54 @@ fun AcademicsScreen(
     var excludedKeys by remember(data.username) { mutableStateOf<Set<String>>(emptySet()) }
     var factorOverrides by remember(data.username) { mutableStateOf<Map<String, Double>>(emptyMap()) }
     var dismissedExamKeys by remember(data.username) { mutableStateOf(ExamDismissStore.readKeys(context)) }
-    var showDismissedExams by rememberSaveable { mutableStateOf(false) }
+    var showDismissedExams by remember(data.username) { mutableStateOf(false) }
+    val signedIn = data.username.isNotBlank()
+    val focus = LocalFocusManager.current
+    val pageData = if (signedIn) data else remember { CampusSnapshot() }
     LaunchedEffect(showExams) {
         if (showExams) activeTab = 2
         else if (activeTab == 2) activeTab = 0
     }
-    val forecast = rememberForecastDraft(data)
-    val allGrades = data.grades.items
-    val electiveAudit = remember(allGrades, data.courses.items, data.account?.semesterName) {
+    val forecast = rememberForecastDraft(pageData)
+    val allGrades = pageData.grades.items
+    val electiveAudit = remember(allGrades, pageData.courses.items, pageData.account?.semesterName) {
         PublicElectiveCalculator.compute(
             grades = allGrades,
-            enrolledCourses = data.courses.items,
-            currentTerm = data.account?.semesterName.orEmpty(),
+            enrolledCourses = pageData.courses.items,
+            currentTerm = pageData.account?.semesterName.orEmpty(),
         )
     }
-    val semesters = remember(allGrades) { allGrades.map(GradeItem::semester).distinct().sortedDescending() }
+    val semesters = remember(allGrades) {
+        allGrades.map(GradeItem::semester).distinct().sortedByDescending(PublicElectiveCalculator::normalizeTerm)
+    }
     val selected = semester?.takeIf { it in semesters }
     val displayedGrades = remember(allGrades, selected) { allGrades.filter { selected == null || it.semester == selected } }
     val includedGrades = remember(displayedGrades, excludedKeys) {
         displayedGrades.filterNot { gradeTrialKey(it) in excludedKeys }
     }
-    val exams = remember(data.exams.items) { examOccurrences(data.exams.items) }
-    val visibleExams = remember(exams, dismissedExamKeys, now) {
-        exams.filterNot { ExamDismissStore.isExamFinished(it, now) && ExamDismissStore.dismissKey(it.exam) in dismissedExamKeys }
+    val groupedGrades = remember(displayedGrades, semesters) {
+        val grouped = displayedGrades.groupBy(GradeItem::semester)
+        semesters.mapNotNull { term -> grouped[term]?.let { term to it } }
     }
-    val finishedVisibleExams = remember(visibleExams, now) {
-        visibleExams.filter { ExamDismissStore.isExamFinished(it, now) }
+    val exams = remember(pageData.exams.items, activeTab == 2) {
+        if (activeTab == 2) examOccurrences(pageData.exams.items) else emptyList()
     }
-    val dismissedFinishedExams = remember(exams, dismissedExamKeys, now) {
-        exams.filter { ExamDismissStore.isExamFinished(it, now) && ExamDismissStore.dismissKey(it.exam) in dismissedExamKeys }
+    val examMinute = if (activeTab == 2) now / 60_000L else 0L
+    val board = remember(exams, dismissedExamKeys, examMinute, activeTab) {
+        if (activeTab == 2) buildExamBoard(exams, dismissedExamKeys, examMinute * 60_000L)
+        else ExamBoard(emptyList(), emptyList(), 0)
     }
-    val activeData = if (activeTab == 2) data.exams else data.grades
+    val activeData = if (activeTab == 2) pageData.exams else pageData.grades
+    val iris = IrisKeepsake.palette
+    val rows = if (activeTab == 1) forecast.rows else emptyList()
+    val state = key(data.username, activeTab) { rememberLazyListState() }
 
     LiquidDetailScaffold(
-        title = "成绩考表",
+        title = when (activeTab) {
+            2 -> "考试安排"
+            1 -> "期末推算"
+            else -> "成绩与绩点"
+        },
         onBack = onBack,
         actions = {
             LiquidMorphMenuButton(
@@ -143,19 +176,19 @@ fun AcademicsScreen(
                             ),
                         )
                     }
-                    if (activeTab == 2 && dismissedFinishedExams.isNotEmpty()) {
+                if (activeTab == 2 && board.dismissed.isNotEmpty()) {
                         add(
                             LiquidMorphMenuItem(
                                 label = if (showDismissedExams) "收起已移除考试" else "查看已移除考试",
                                 icon = Icons.Outlined.Visibility,
-                                badge = "${dismissedFinishedExams.size}",
+                            badge = "${board.dismissed.size}",
                                 selected = showDismissedExams,
                                 dividerBefore = true,
                                 onClick = { showDismissedExams = !showDismissedExams },
                             ),
                         )
                     }
-                    if (excludedKeys.isNotEmpty() || factorOverrides.isNotEmpty() || selected != null) {
+                if (activeTab == 0 && (excludedKeys.isNotEmpty() || factorOverrides.isNotEmpty() || selected != null)) {
                         add(
                             LiquidMorphMenuItem(
                                 label = "重置筛选与试算",
@@ -175,9 +208,10 @@ fun AcademicsScreen(
         headerExtra = {
             navigation?.invoke(this)
             LiquidSegmentedControl(
-                items = listOf("成绩与绩点", "期末推算", "考试安排"),
+                items = listOf("成绩", "推算", "考试"),
                 selectedIndex = activeTab,
                 onSelect = {
+                    if (activeTab != it) focus.clearFocus()
                     activeTab = it
                     selectExams(it == 2)
                 },
@@ -186,194 +220,165 @@ fun AcademicsScreen(
         },
     ) { insets ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().hapticOverscroll(),
+            state = state,
+            modifier = Modifier.fillMaxSize().imePadding().hapticOverscroll(),
             contentPadding = PaddingValues(
                 start = IrisDimens.SidePadding, top = insets.calculateTopPadding() + 12.dp,
                 end = IrisDimens.SidePadding, bottom = bottomPadding + 12.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item { DataStatus(activeData, data.username.isNotBlank(), busy, onLogin, onRefresh) }
+            when {
+                !signedIn && activeTab != 1 -> item(key = "login", contentType = "state") {
+                    IrisRetryCard(
+                        if (activeTab == 2) "登录后同步考试安排" else "登录后同步成绩",
+                        onLogin, action = "登录教务", icon = Icons.Outlined.Checklist,
+                        detail = if (activeTab == 2) "查看倒计时、座位号和考场位置。" else "也可以前往推算，手动添加课程。",
+                    )
+                }
+                busy && !activeData.hasSnapshot -> item(key = "loading", contentType = "state") {
+                    IrisLoadingState(if (activeTab == 2) "正在同步考试…" else "正在同步成绩…")
+                }
+                signedIn && activeData.trust != DataTrustLevel.TRUSTED_LIVE && activeData.trust != DataTrustLevel.TRUSTED_EMPTY ->
+                    item(key = "status", contentType = "state") { DataStatus(activeData, true, busy, onLogin, onRefresh) }
+            }
             if (activeTab == 2) {
-                if (finishedVisibleExams.isNotEmpty()) {
-                    item(key = "dismiss_all_finished") {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "有 ${finishedVisibleExams.size} 场考试已结束",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = IrisKeepsake.palette.grey,
-                            )
-                            LiquidChip(
-                                text = "一键移除已考完",
-                                selected = false,
-                                onClick = {
-                                    dismissedExamKeys = ExamDismissStore.dismissAllFinished(context, exams, now)
-                                },
-                            )
+                if (board.visible.isEmpty() && pageData.exams.hasSnapshot) {
+                    item(key = "no-exams", contentType = "state") {
+                        IrisEmptyState(when {
+                            board.dismissed.isNotEmpty() -> "没有待考科目"
+                            pageData.exams.trust == DataTrustLevel.TRUSTED_EMPTY -> "教务系统暂无考试安排"
+                            else -> "缓存中无考试记录"
+                        })
+                    }
+                }
+                if (board.finishedCount > 1) {
+                    item(key = "dismiss_all_finished", contentType = "exam-action") {
+                        FlowRow(Modifier.fillMaxWidth().animateItem(), horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("${board.finishedCount} 场考试已结束", Modifier.padding(vertical = 8.dp),
+                                style = MaterialTheme.typography.bodySmall, color = iris.grey)
+                            LiquidChip("全部移除", false, {
+                                dismissedExamKeys = ExamDismissStore.dismissAllFinished(context, exams, now)
+                            })
                         }
                     }
                 }
-                if (visibleExams.isEmpty() && data.exams.hasSnapshot) item {
-                    Text(
-                        if (dismissedFinishedExams.isNotEmpty()) "未考考试已清空，下方可恢复已移除考试"
-                        else if (data.exams.trust == DataTrustLevel.TRUSTED_EMPTY) "教务系统暂无考试安排"
-                        else "缓存中无考试记录",
-                    )
-                }
-                items(visibleExams, key = { "ex:${ExamDismissStore.dismissKey(it.exam)}:${it.exam.id}" }) { occurrence ->
-                    val finished = ExamDismissStore.isExamFinished(occurrence, now)
+                items(board.visible, key = { it.rowKey }, contentType = { "exam" }) { row ->
                     ExamCardRow(
-                        occurrence = occurrence,
-                        countdown = occurrence.countdown(now),
-                        canDismiss = finished,
-                        onDismiss = {
-                            dismissedExamKeys = ExamDismissStore.dismissOne(context, occurrence, now)
-                        },
-                        onLocate = onLocateRoom?.takeIf { occurrence.exam.room.isNotBlank() }?.let { locate ->
-                            { locate(occurrence.exam.room) }
+                        row = row, modifier = Modifier.animateItem(),
+                        onDismiss = { dismissedExamKeys = ExamDismissStore.dismissOne(context, row.occurrence, now) },
+                        onLocate = onLocateRoom?.takeIf { row.occurrence.exam.room.isNotBlank() }?.let { locate ->
+                            { locate(row.occurrence.exam.room) }
                         },
                     )
                 }
-                if (dismissedFinishedExams.isNotEmpty()) {
-                    item(key = "dismissed_exams_drawer") {
-                        IrisCard(Modifier.fillMaxWidth()) {
-                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        "已移除的已考完考试（${dismissedFinishedExams.size}）",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = IrisKeepsake.palette.ink,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        LiquidChip(
-                                            text = if (showDismissedExams) "收起" else "展开",
-                                            selected = false,
-                                            onClick = { showDismissedExams = !showDismissedExams },
-                                        )
-                                        LiquidChip(
-                                            text = "全部恢复",
-                                            selected = false,
-                                            onClick = {
-                                                dismissedExamKeys = ExamDismissStore.restoreAll(context)
-                                                showDismissedExams = false
-                                            },
-                                        )
-                                    }
-                                }
-                                if (showDismissedExams) {
-                                    dismissedFinishedExams.forEach { occ ->
-                                        val key = ExamDismissStore.dismissKey(occ.exam)
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(occ.exam.courseName, style = MaterialTheme.typography.bodyMedium, color = IrisKeepsake.palette.grey)
-                                                Text(occ.context, style = MaterialTheme.typography.labelSmall, color = IrisKeepsake.palette.grey)
-                                            }
-                                            LiquidChip(
-                                                text = "恢复",
-                                                selected = false,
-                                                onClick = { dismissedExamKeys = ExamDismissStore.restoreOne(context, key) },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                if (board.dismissed.isNotEmpty()) {
+                    item(key = "dismissed_exams_drawer", contentType = "exam-drawer") {
+                        DismissedExamsCard(
+                            board.dismissed, showDismissedExams, Modifier.animateItem(),
+                            onToggle = { showDismissedExams = !showDismissedExams },
+                            onRestore = { id -> dismissedExamKeys = ExamDismissStore.restoreOne(context, id) },
+                            onRestoreAll = {
+                                dismissedExamKeys = ExamDismissStore.restoreAll(context)
+                                showDismissedExams = false
+                            },
+                        )
                     }
                 }
             } else if (activeTab == 1) {
-                val rows = forecast.rows
-                item { ForecastSummary(allGrades, rows, forecast.draft.target, forecast::setTarget) }
-                item {
+                item(key = "forecast", contentType = "forecast") {
+                    ForecastSummary(allGrades, rows, forecast.draft.target, forecast::setTarget)
+                }
+                item(key = "add", contentType = "forecast-controls") {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("勾选课程，修改学分与预计分数", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        LiquidButton("＋ 手动加课", forecast::addCourse, primary = false)
+                        Text("修改学分与预计分数", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = iris.grey)
+                        LiquidButton("手动加课", forecast::addCourse, primary = false, leadingIcon = Icons.Rounded.Add)
                     }
                 }
                 if (rows.isEmpty()) {
-                    item { AcademicCard("暂无待推算课程", "", "同步本学期课表，或手动添加课程。") }
+                    item(key = "no-rows", contentType = "state") {
+                        IrisEmptyState("暂无待推算课程", "同步本学期课表，或手动添加课程。")
+                    }
                 }
-                items(rows, key = { it.id }) { row ->
-                    ForecastCourseCard(row, forecast::update, forecast::remove)
+                items(rows, key = { it.id }, contentType = { "forecast-row" }) { row ->
+                    Box(Modifier.animateItem()) { ForecastCourseCard(row, forecast::update, forecast::remove) }
                 }
             } else {
-                if (allGrades.isEmpty() && data.grades.hasSnapshot) item {
-                    Text(if (data.grades.trust == DataTrustLevel.TRUSTED_EMPTY) "教务系统暂无成绩记录" else "缓存中无成绩记录")
+                if (allGrades.isEmpty() && pageData.grades.hasSnapshot) {
+                    item(key = "no-grades", contentType = "state") {
+                        IrisEmptyState(if (pageData.grades.trust == DataTrustLevel.TRUSTED_EMPTY) "教务系统暂无成绩记录" else "缓存中无成绩记录")
+                    }
                 }
                 if (allGrades.isNotEmpty()) {
-                    item(key = "public_elective_audit") {
-                        PublicElectiveCard(audit = electiveAudit, onOpenElectives = onOpenElectives)
-                    }
-                    item {
-                        SemesterSelector(semesters, selected) { semester = it }
-                        GradeSummaryCard(includedGrades, factorOverrides)
-                    if (excludedKeys.isNotEmpty() || factorOverrides.isNotEmpty()) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "试算调整：已排除 ${excludedKeys.size} 门 · 手动改系数 ${factorOverrides.size} 门",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = IrisKeepsake.palette.iris,
-                                modifier = Modifier.weight(1f),
-                            )
-                            LiquidChip(
-                                text = "重置试算",
-                                selected = false,
-                                onClick = {
-                                    excludedKeys = emptySet()
-                                    factorOverrides = emptyMap()
-                                },
-                            )
+                    item(key = "summary", contentType = "summary") {
+                        Column {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(Modifier.weight(1f)) {
+                                    SemesterSelector(semesters, selected) { semester = it }
+                                }
+                                if (excludedKeys.isNotEmpty() || factorOverrides.isNotEmpty()) {
+                                    val counts = "排除 ${excludedKeys.size} 门，调整系数 ${factorOverrides.size} 门"
+                                    LiquidChip(
+                                        text = "重置试算",
+                                        selected = false,
+                                        onClick = {
+                                            excludedKeys = emptySet()
+                                            factorOverrides = emptyMap()
+                                        },
+                                        modifier = Modifier.padding(bottom = 10.dp).semantics { stateDescription = counts },
+                                    )
+                                }
+                            }
+                            GradeSummaryContent(includedGrades, factorOverrides, excludedKeys.size)
                         }
                     }
+                    item(key = "public_elective_audit", contentType = "elective") {
+                        PublicElectiveCard(audit = electiveAudit, onOpenElectives = onOpenElectives)
+                    }
                 }
-                }
-                items(displayedGrades) { grade ->
-                    val key = gradeTrialKey(grade)
-                    val excluded = key in excludedKeys
-                    val activeFactor = factorOverrides[key] ?: courseFactor(grade.category)
-                    val attributes = listOfNotNull(
-                        grade.semester.takeIf(String::isNotBlank),
-                        "${metric(grade.credits)} 学分",
-                        gradePoint(grade)?.let { "绩点 ${metric(it)}" },
-                        factorLabel(activeFactor),
-                        grade.category.takeIf(String::isNotBlank),
-                        "重修".takeIf { grade.isRetake },
-                    )
-                    GradeTrialCard(
-                        title = grade.courseName,
-                        trailing = grade.scoreText.ifBlank { "未公布" },
-                        detail = attributes.joinToString(" · "),
-                        excluded = excluded,
-                        factor = activeFactor,
-                        onToggleExclude = {
-                            excludedKeys = if (excluded) excludedKeys - key else excludedKeys + key
-                        },
-                        onToggleFactor = {
-                            val next = if (activeFactor == 1.0) 1.2 else 1.0
-                            val defaultFactor = courseFactor(grade.category)
-                            factorOverrides = if (next == defaultFactor) factorOverrides - key else factorOverrides + (key to next)
-                        },
-                    )
+                groupedGrades.forEach { (term, grades) ->
+                    item(key = "term:$term", contentType = "term") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(term.ifBlank { "未标注学期" }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = iris.ink)
+                            Text("${grades.size} 门", style = MaterialTheme.typography.labelMedium, color = iris.grey)
+                        }
+                    }
+                    itemsIndexed(grades, key = { index, g -> "grade:$term:${g.courseCode}:$index" },
+                        contentType = { _, _ -> "grade" }) { _, grade ->
+                        val key = remember(grade) { gradeTrialKey(grade) }
+                        val excluded = key in excludedKeys
+                        val activeFactor = factorOverrides[key] ?: courseFactor(grade.category)
+                        val detail = remember(grade) {
+                            listOfNotNull(
+                                "${metric(grade.credits)} 学分",
+                                gradePoint(grade)?.let { "绩点 ${metric(it)}" },
+                                grade.category.takeIf(String::isNotBlank),
+                                "重修".takeIf { grade.isRetake },
+                            ).joinToString(" · ")
+                        }
+                        GradeTrialCard(
+                            title = grade.courseName,
+                            trailing = grade.scoreText.ifBlank { "未公布" },
+                            detail = detail,
+                            excluded = excluded,
+                            factor = activeFactor,
+                            onToggleExclude = {
+                                excludedKeys = if (excluded) excludedKeys - key else excludedKeys + key
+                            },
+                            onToggleFactor = {
+                                val next = if (activeFactor == 1.0) 1.2 else 1.0
+                                val defaultFactor = courseFactor(grade.category)
+                                factorOverrides = if (next == defaultFactor) factorOverrides - key else factorOverrides + (key to next)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -383,13 +388,13 @@ fun AcademicsScreen(
 @Composable
 internal fun SemesterSelector(semesters: List<String>, selected: String?, onSelect: (String?) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Box(Modifier.padding(bottom = 12.dp)) {
+    Box(Modifier.padding(bottom = 10.dp)) {
         LiquidButton(
             text = selected?.ifBlank { "学期未标注" } ?: "全部学期",
             onClick = { open = true }, primary = false, trailingIcon = Icons.Rounded.KeyboardArrowDown,
         )
         DropdownMenu(open, onDismissRequest = { open = false }) {
-            (listOf<String?>(null) + semesters).forEach { semester ->
+            remember(semesters) { listOf<String?>(null) + semesters }.forEach { semester ->
                 DropdownMenuItem(
                     text = { Text(semester?.ifBlank { "学期未标注" } ?: "全部学期") },
                     onClick = {
@@ -402,32 +407,65 @@ internal fun SemesterSelector(semesters: List<String>, selected: String?, onSele
     }
 }
 
+private data class GradeSummary(
+    val gpa: String,
+    val credits: String,
+    val average: String,
+    val status: String,
+)
+
+private fun summarizeGrades(grades: List<GradeItem>, overrides: Map<String, Double>): GradeSummary {
+    val totals = historicalGpa(grades, overrides)
+    val scored = grades.filter { it.credits > 0 && it.credits.isFinite() && it.numericScore?.isFinite() == true }
+    val weight = scored.sumOf(GradeItem::credits)
+    val average = if (weight > 0) scored.sumOf { it.credits * checkNotNull(it.numericScore) } / weight else null
+    val pending = grades.count { it.numericScore == null && it.gpa == null && it.scoreText.trim() in pendingScores }
+    val passed = grades.count { it.passed && (it.numericScore != null || it.gpa != null || it.scoreText.trim() !in pendingScores) }
+    val failed = (grades.size - passed - pending).coerceAtLeast(0)
+    return GradeSummary(
+        metric(totals.gpa), metric(grades.sumOf { if (it.credits.isFinite()) it.credits else 0.0 }), metric(average),
+        "通过 $passed 门 · 未通过 $failed 门" + if (pending > 0) " · 待公布 $pending 门" else "",
+    )
+}
+
 @Composable
 internal fun GradeSummaryCard(grades: List<GradeItem>, factorOverrides: Map<String, Double> = emptyMap()) {
-    val gpa = historicalGpa(grades, factorOverrides)
-    val scored = grades.filter { it.credits > 0 && it.numericScore != null }
-    val scoreCredits = scored.sumOf(GradeItem::credits)
-    val average = scored.sumOf { it.credits * checkNotNull(it.numericScore) }
-        .takeIf { scoreCredits > 0 }?.div(scoreCredits)
-    val failed = grades.count { !it.passed }
-    val passed = grades.count { it.passed && (it.numericScore != null || it.gpa != null || it.scoreText !in pendingScores) }
+    GradeSummaryContent(grades, factorOverrides, 0)
+}
+
+@Composable
+private fun GradeSummaryContent(grades: List<GradeItem>, factorOverrides: Map<String, Double>, excluded: Int) {
+    val summary = remember(grades, factorOverrides) { summarizeGrades(grades, factorOverrides) }
+    var explain by rememberSaveable { mutableStateOf(false) }
     IrisFocusWashCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GradeMetric("总学分", metric(grades.sumOf(GradeItem::credits)), Modifier.weight(1f))
-                GradeMetric("河科大 GPA", metric(gpa.gpa), Modifier.weight(1f))
-                GradeMetric("加权均分", metric(average), Modifier.weight(1f))
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("河科大 GPA", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                Row(Modifier.irisPress({ explain = !explain }).padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (explain) "收起" else "计算方法", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp).rotate(if (explain) 180f else 0f))
+                }
             }
-            Text(
-                haustGpaFormula,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.88f),
-            )
-            Text(
-                text = "通过 $passed 门 · 未通过 $failed 门",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.88f),
-            )
+            Text(summary.gpa, style = MaterialTheme.typography.displayLarge, color = Color.White)
+            Text(if (grades.isEmpty()) "没有计入试算的课程" else summary.status,
+                style = MaterialTheme.typography.bodySmall, color = Color.White)
+            HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.3f))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                GradeMetric("总学分", summary.credits, Modifier.weight(1f))
+                GradeMetric("加权均分", summary.average, Modifier.weight(1f))
+            }
+            IrisPanelTransition(explain) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (excluded > 0 || factorOverrides.isNotEmpty()) {
+                        Text("试算调整  ·  排除 $excluded 门，修改系数 ${factorOverrides.size} 门",
+                            style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    }
+                    Text(haustGpaFormula, style = MaterialTheme.typography.bodySmall, color = Color.White)
+                }
+            }
         }
     }
 }
@@ -435,103 +473,12 @@ internal fun GradeSummaryCard(grades: List<GradeItem>, factorOverrides: Map<Stri
 @Composable
 internal fun GradeMetric(label: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(value, style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"), fontWeight = FontWeight.Bold, color = Color.White)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.80f))
+        Text(value, style = MaterialTheme.typography.titleLarge, color = Color.White)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White)
     }
 }
 
-@Composable
-private fun ExamCardRow(
-    occurrence: ExamOccurrence,
-    countdown: String,
-    canDismiss: Boolean,
-    onDismiss: () -> Unit,
-    onLocate: (() -> Unit)? = null,
-) {
-    val iris = IrisKeepsake.palette
-    IrisCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    occurrence.exam.courseName,
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (canDismiss) iris.grey else iris.ink,
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (canDismiss) iris.chip else iris.irisTint)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        countdown,
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.Bold,
-                        color = if (canDismiss) iris.grey else iris.iris,
-                    )
-                }
-            }
-            if (occurrence.context.isNotBlank()) {
-                Text(occurrence.context, style = MaterialTheme.typography.bodySmall, color = iris.grey)
-            }
-            if (occurrence.exam.status.isNotBlank() || canDismiss || onLocate != null) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(occurrence.exam.status, style = MaterialTheme.typography.labelSmall, color = iris.grey)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (onLocate != null) {
-                            LiquidChip(
-                                text = "定位考场",
-                                selected = false,
-                                leadingIcon = Icons.Outlined.LocationOn,
-                                onClick = onLocate,
-                            )
-                        }
-                        if (canDismiss) {
-                            LiquidChip(text = "移除已考完", selected = false, onClick = onDismiss)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AcademicCard(title: String, trailing: String, detail: String, status: String = "") {
-    val iris = IrisKeepsake.palette
-    IrisCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = iris.ink)
-                if (trailing.isNotBlank()) Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(iris.irisTint)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(trailing, style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"), fontWeight = FontWeight.Bold, color = iris.iris)
-                }
-            }
-            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = iris.grey)
-            if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.labelSmall, color = iris.grey)
-        }
-    }
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GradeTrialCard(
     title: String,
@@ -565,14 +512,14 @@ internal fun GradeTrialCard(
                 ) {
                     Text(
                         trailing,
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = if (excluded) iris.grey else iris.iris,
                     )
                 }
             }
             if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = iris.grey)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 LiquidChip(
                     text = if (excluded) "已排除试算" else "计入 GPA",
                     selected = !excluded,
@@ -600,27 +547,27 @@ internal data class ExamOccurrence(
     val start: Long?,
     val end: Long?,
 ) {
-    val context: String get() = listOf(exam.dateText, exam.timeText, exam.room,
-        exam.seatNumber.takeIf(String::isNotBlank)?.let { "座位 $it" }.orEmpty(),
-    ).filter(String::isNotBlank).distinct().joinToString(" · ")
-
-    fun isUpcoming(now: Long): Boolean = when {
-        end != null -> now < end
-        start != null -> now <= start
-        date != null -> date >= campusDate(now)
-        else -> false
+    val dismissId: String by lazy(LazyThreadSafetyMode.PUBLICATION) { ExamDismissStore.dismissKey(exam) }
+    val context: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        listOf(exam.dateText, exam.timeText, exam.room,
+            exam.seatNumber.takeIf(String::isNotBlank)?.let { "座位 $it" }.orEmpty(),
+        ).filter(String::isNotBlank).distinct().joinToString(" · ")
     }
+
+    fun isUpcoming(now: Long): Boolean = date != null && !ExamDismissStore.isExamFinished(this, now)
 
     fun countdown(now: Long): String {
         if (date == null) return "时间待定"
-        if (!isUpcoming(now)) return "已过考试时间"
+        if (!isUpcoming(now)) return "已结束"
         val days = ChronoUnit.DAYS.between(campusDate(now), date)
         if (start == null) return if (days == 0L) "今天" else "$days 天后"
         val minutes = (start - now + 59_999) / 60_000
         return when {
             start <= now && end != null -> "考试进行中"
-            minutes <= 0 -> "即将开始"
+            start <= now -> "已开考，结束时间待定"
+            minutes >= 1_440 && minutes / 60 % 24 == 0L -> "${minutes / 1_440} 天后"
             minutes >= 1_440 -> "${minutes / 1_440} 天 ${minutes / 60 % 24} 小时后"
+            minutes >= 60 && minutes % 60 == 0L -> "${minutes / 60} 小时后"
             minutes >= 60 -> "${minutes / 60} 小时 ${minutes % 60} 分钟后"
             else -> "$minutes 分钟后"
         }

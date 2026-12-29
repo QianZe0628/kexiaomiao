@@ -1,0 +1,28 @@
+appId: ${APP_ID}
+---
+- launchApp
+- tapOn: "上滑查看卡片"
+- tapOn: "常用"
+- tapOn: "考试倒计时"
+- assertVisible: "登录后同步考试安排"
+- tapOn: "成绩"
+- assertVisible: "登录后同步成绩"
+- tapOn: "推算"
+- scrollUntilVisible:
+    element: "手动加课"
+    direction: DOWN
+- tapOn: "手动加课"
+- scrollUntilVisible:
+    element: "预计分"
+    direction: DOWN
+- tapOn: "预计分"
+- eraseText
+- inputText: "0089"
+- assertVisible: "89"
+- takeScreenshot: forecast_keyboard
+- hideKeyboard
+- tapOn: "移除"
+- assertVisible: "暂无待推算课程"
+- tapOn: "返回"
+- back
+- assertVisible: "上滑查看卡片"

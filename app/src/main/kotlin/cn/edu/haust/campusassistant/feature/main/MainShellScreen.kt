@@ -2,6 +2,8 @@ package cn.edu.haust.campusassistant.feature.main
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -38,16 +41,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -55,9 +48,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import cn.edu.haust.campusassistant.core.analytics.AnonymousDauTracker
 import cn.edu.haust.campusassistant.core.designsystem.AmbientGlassBackground
 import cn.edu.haust.campusassistant.core.designsystem.AppTab
-import cn.edu.haust.campusassistant.core.analytics.AnonymousDauTracker
 import cn.edu.haust.campusassistant.core.designsystem.FluidSubpageOverlay
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
@@ -75,13 +76,11 @@ import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
 import cn.edu.haust.campusassistant.core.designsystem.rememberOpticalBackdrop
 import cn.edu.haust.campusassistant.core.designsystem.rememberTabSwitchWaveMotion
 import cn.edu.haust.campusassistant.core.designsystem.tabSwitchPaneSeam
-import cn.edu.haust.campusassistant.feature.onboarding.OnboardingOverlay
 import cn.edu.haust.campusassistant.core.network.SchoolAuthWebViewHost
+import cn.edu.haust.campusassistant.core.shortcuts.AlipayShortcuts
 import cn.edu.haust.campusassistant.data.CampusData
 import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.campusassistant.data.termMonday
-import androidx.compose.ui.platform.LocalContext
-import cn.edu.haust.campusassistant.core.shortcuts.AlipayShortcuts
 import cn.edu.haust.campusassistant.feature.academics.AcademicsScreen
 import cn.edu.haust.campusassistant.feature.assistant.LocalAssistantScreen
 import cn.edu.haust.campusassistant.feature.auth.LocalManualSchoolLogin
@@ -91,14 +90,16 @@ import cn.edu.haust.campusassistant.feature.chaoxing.ChaoxingViewModel
 import cn.edu.haust.campusassistant.feature.chargers.ChargersScreen
 import cn.edu.haust.campusassistant.feature.classrooms.ClassroomsScreen
 import cn.edu.haust.campusassistant.feature.diagnostics.Phase0DiagnosticsScreen
-import cn.edu.haust.campusassistant.feature.electricity.ElectricityScreen
 import cn.edu.haust.campusassistant.feature.electives.CourseSelectionScreen
+import cn.edu.haust.campusassistant.feature.electricity.ElectricityScreen
 import cn.edu.haust.campusassistant.feature.fitness.FitnessScreen
 import cn.edu.haust.campusassistant.feature.food.FoodPickerScreen
 import cn.edu.haust.campusassistant.feature.home.HomeScreen
 import cn.edu.haust.campusassistant.feature.map.CampusMapScreen
+import cn.edu.haust.campusassistant.feature.map.campusForRoom
 import cn.edu.haust.campusassistant.feature.mentors.MentorsScreen
 import cn.edu.haust.campusassistant.feature.notices.NoticesScreen
+import cn.edu.haust.campusassistant.feature.onboarding.OnboardingOverlay
 import cn.edu.haust.campusassistant.feature.parcels.ParcelsScreen
 import cn.edu.haust.campusassistant.feature.profile.InAppWebGuidePage
 import cn.edu.haust.campusassistant.feature.profile.LocalProfileServices
@@ -107,6 +108,7 @@ import cn.edu.haust.campusassistant.feature.profile.ProfileScreen
 import cn.edu.haust.campusassistant.feature.profile.ProfileServices
 import cn.edu.haust.campusassistant.feature.resources.ResourcesScreen
 import cn.edu.haust.campusassistant.feature.schedule.ScheduleScreen
+import cn.edu.haust.scraper.campusmap.MapCampusId
 import cn.edu.haust.scraper.model.DataTrustLevel
 import com.kyant.backdrop.backdrops.layerBackdrop
 import dev.chrisbanes.haze.HazeState
@@ -651,7 +653,7 @@ fun MainShellScreen(
                     onRefresh = viewModel::refresh,
                     onBack = { showSchedule = false },
                     onLocateRoom = { room ->
-                        mapCampusHint = if (room.contains("西苑") || room.contains("南院") || room.contains("北院")) "西苑" else "开元"
+                        mapCampusHint = campusForRoom(room, MapCampusId.KAIYUAN).shortLabel
                         mapBuildingHint = room
                         showSchedule = false
                         showMap = true
@@ -673,7 +675,7 @@ fun MainShellScreen(
                     onBack = { showAcademics = false },
                     onOpenElectives = { showElectives = true },
                     onLocateRoom = { room ->
-                        mapCampusHint = if (room.contains("西苑") || room.contains("南院") || room.contains("北院")) "西苑" else "开元"
+                        mapCampusHint = campusForRoom(room, MapCampusId.KAIYUAN).shortLabel
                         mapBuildingHint = room
                         showAcademics = false
                         showMap = true

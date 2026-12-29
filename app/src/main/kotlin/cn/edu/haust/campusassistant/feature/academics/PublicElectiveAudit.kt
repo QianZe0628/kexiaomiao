@@ -1,11 +1,10 @@
 package cn.edu.haust.campusassistant.feature.academics
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,13 +31,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
+import cn.edu.haust.campusassistant.core.designsystem.IrisPanelTransition
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
+import cn.edu.haust.campusassistant.core.designsystem.irisPress
 import cn.edu.haust.scraper.eams.CourseItem
 import cn.edu.haust.scraper.eams.GradeItem
 import com.itos.coui.shape.CouiShape
@@ -224,6 +223,7 @@ object PublicElectiveCalculator {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PublicElectiveCard(
     audit: PublicElectiveAudit,
@@ -240,22 +240,22 @@ fun PublicElectiveCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                modifier = Modifier.fillMaxWidth().irisPress({ expanded = !expanded }),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "公选课毕业核查（12 学分 · 5 桶）",
+                        text = "公选课毕业核查",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = iris.ink,
                     )
                     Text(
-                        text = if (audit.remainingTotal <= 1e-6) {
-                            "5 个公选类别已全部达标（已修 ${fmtCredit(audit.earnedCappedTotal)} / 预计 ${fmtCredit(audit.projectedCappedTotal)}）"
-                        } else {
-                            "已修 ${fmtCredit(audit.earnedCappedTotal)} · 预计 ${fmtCredit(audit.projectedCappedTotal)} / ${fmtCredit(audit.requiredTotal)} 学分 · 仍缺 ${fmtCredit(audit.remainingTotal)} 学分"
+                        text = when {
+                            audit.earnedCappedTotal >= audit.requiredTotal -> "5 类公选课已修满 ${fmtCredit(audit.requiredTotal)} 学分"
+                            audit.remainingTotal <= 1e-6 -> "已修 ${fmtCredit(audit.earnedCappedTotal)} 学分，在修课程通过后达标"
+                            else -> "已修 ${fmtCredit(audit.earnedCappedTotal)} · 预计 ${fmtCredit(audit.projectedCappedTotal)} / ${fmtCredit(audit.requiredTotal)} 学分 · 还差 ${fmtCredit(audit.remainingTotal)}"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = iris.grey,
@@ -277,7 +277,7 @@ fun PublicElectiveCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 audit.buckets.forEach { b ->
                     val accent = when (b.status) {
@@ -286,13 +286,13 @@ fun PublicElectiveCard(
                         BucketProgressStatus.MISSING -> iris.hueApricot
                     }
                     Surface(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(if (b.bucket == PublicElectiveBucketId.HUMANITIES_SCIENCE) 1.75f else 1f),
                         shape = CouiShape(12.dp, 2.5f),
-                        color = accent.copy(alpha = 0.10f),
-                        border = BorderStroke(0.75.dp, accent.copy(alpha = 0.25f)),
+                        color = accent.copy(alpha = 0.065f),
+                        border = BorderStroke(0.5.dp, accent.copy(alpha = 0.20f)),
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 1.dp, vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
@@ -300,22 +300,19 @@ fun PublicElectiveCard(
                                 text = b.bucket.shortLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = iris.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "${fmtCredit(b.projectedCredits)}/${fmtCredit(b.bucket.requiredCredits)}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.Bold,
                                 color = accent,
-                                maxLines = 1,
                             )
                         }
                     }
                 }
             }
 
-            if (expanded) {
+            IrisPanelTransition(expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     audit.buckets.forEach { b ->
                         val (icon, tint, statusText) = when (b.status) {
@@ -330,10 +327,10 @@ fun PublicElectiveCard(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
@@ -350,8 +347,6 @@ fun PublicElectiveCard(
                                             text = "• ${ref.name}（${fmtCredit(ref.credits)} 学分${if (ref.inProgress) " · 在修" else ""}）",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = iris.body,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -363,10 +358,10 @@ fun PublicElectiveCard(
 
             if (onOpenElectives != null) {
                 LiquidButton(
-                    text = if (audit.remainingTotal > 1e-6) "前往教务选课中心补选公选课" else "打开教务直连选课中心",
+                    text = if (audit.remainingTotal > 1e-6) "去选课中心补选" else "打开选课中心",
                     onClick = onOpenElectives,
                     primary = false,
-                    height = 38.dp,
+                    height = 44.dp,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

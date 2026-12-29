@@ -58,8 +58,9 @@ fun IrisRetryCard(
     modifier: Modifier = Modifier,
     detail: String? = null,
     action: String = "重试",
+    icon: ImageVector = Icons.Outlined.Refresh,
 ) {
-    IrisStateCard(title, detail, modifier, Icons.Outlined.Refresh) {
+    IrisStateCard(title, detail, modifier, icon) {
         LiquidButton(action, onRetry, primary = false, height = 40.dp, floating = false)
     }
 }

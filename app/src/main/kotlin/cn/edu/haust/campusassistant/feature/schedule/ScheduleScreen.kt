@@ -1,10 +1,6 @@
 package cn.edu.haust.campusassistant.feature.schedule
 
-import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
-import android.provider.AlarmClock
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -13,20 +9,20 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,42 +44,54 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.ColorUtils
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
+import cn.edu.haust.campusassistant.core.designsystem.IrisEmptyState
+import cn.edu.haust.campusassistant.core.designsystem.IrisIconAction
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
+import cn.edu.haust.campusassistant.core.designsystem.IrisLoadingState
+import cn.edu.haust.campusassistant.core.designsystem.IrisRetryCard
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
@@ -91,6 +99,8 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuItem
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.core.designsystem.irisPress
+import cn.edu.haust.campusassistant.core.designsystem.readableInk
 import cn.edu.haust.campusassistant.data.CampusData
 import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.campusassistant.feature.main.DataStatus
@@ -99,23 +109,23 @@ import cn.edu.haust.scraper.eams.CourseItem
 import cn.edu.haust.scraper.eams.PeriodSchedule
 import cn.edu.haust.scraper.model.DataTrustLevel
 import com.itos.coui.shape.CouiShape
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
-import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.cbrt
 import kotlin.math.pow
 import kotlin.math.sqrt
+import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 private val shortWeekdays = listOf("一", "二", "三", "四", "五", "六", "日")
 private val fullWeekdays = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 private val shortDayFmt = DateTimeFormatter.ofPattern("M/d")
-private val periodHeight = 64.dp
-private val timeGutterWidth = 38.dp
-private val courseShape = CouiShape(12.dp, 2.5f)
+private val courseShape = CouiShape(9.dp, 2.5f)
+private val spaceRuns = Regex("\\s+")
 private val dayCardShape = CouiShape(16.dp, 2.5f)
 private val controlCardShape = CouiShape(20.dp, 2.5f)
 private val weekCellShape = CouiShape(12.dp, 2.5f)
@@ -123,19 +133,34 @@ private val dayPillShape = CouiShape(15.dp, 2.5f)
 private val htmlTagRegex = Regex("<[^>]+>")
 private val eamsSectionCodeRegex = Regex("""\s*[(\uFF08]\s*(?:[A-Za-z0-9_-]*\d+\.\d+[A-Za-z0-9_.-]*|[A-Za-z]?\d{5,})\s*[)\uFF09]\s*$""")
 
-private val CuratedCoursePalette = listOf(
-    Color(0xFF64B5F6),
-    Color(0xFFF48FB1),
-    Color(0xFF81C784),
-    Color(0xFFFFD166),
-    Color(0xFFB39DDB),
-    Color(0xFF4DD0E1),
-    Color(0xFFFFAB91),
-    Color(0xFF9FA8DA),
+// A hue stays with the course across weeks. Adjacent courses get separated in OKLab.
+internal val courseSeeds = listOf(
+    Color(0xFF557AC8), Color(0xFFBA6780), Color(0xFF428374), Color(0xFFB37C3B),
+    Color(0xFF8266BF), Color(0xFF357F99), Color(0xFFC46C51), Color(0xFF6078A0),
 )
+private val courseDistances by lazy {
+    Array(courseSeeds.size) { i ->
+        DoubleArray(courseSeeds.size) { j -> courseCardPerceptualDistance(courseSeeds[i], courseSeeds[j]) }
+    }
+}
+
+@Immutable
+internal data class CourseSwatch(val fill: Color, val title: Color, val room: Color)
+
+internal fun courseSwatch(seed: Color, dark: Boolean, card: Color): CourseSwatch {
+    val fill = seed.copy(alpha = if (dark) 0.33f else 0.16f).compositeOver(card)
+    val ink = if (dark) Color.White else Color.Black
+    return CourseSwatch(
+        fill,
+        fill.readableInk(lerp(seed, ink, if (dark) 0.74f else 0.66f)),
+        fill.readableInk(lerp(seed, ink, if (dark) 0.57f else 0.49f)),
+    )
+}
+
+private fun seedIndex(name: String): Int = Math.floorMod(name.hashCode(), courseSeeds.size)
 
 internal fun cleanCourseName(raw: String): String {
-    val normalized = raw.replace(htmlTagRegex, " ").replace(Regex("\\s+"), " ").trim()
+    val normalized = raw.replace(htmlTagRegex, " ").replace(spaceRuns, " ").trim()
     val stripped = normalized.replace(eamsSectionCodeRegex, "").trim()
     return stripped.ifBlank { normalized }
 }
@@ -168,30 +193,6 @@ internal fun formatWeeksRange(weeks: List<Int>, fallback: String = ""): String {
 private fun bellTableFooterLabel(date: LocalDate): String =
     if (date.monthValue in 5..9) "第一套 · 夏季 05/01–09/30" else "第二套 · 冬季 10/01–04/30"
 
-private fun setSystemAlarmForCourse(context: Context, course: CourseItem, date: LocalDate) {
-    val start = PeriodSchedule.timesFor(course.startPeriod, date)?.first
-    if (start == null) {
-        Toast.makeText(context, "该课程缺少有效上课时间", Toast.LENGTH_SHORT).show()
-        return
-    }
-    val alarmTime = date.atTime(start).minusMinutes(20)
-    val weekday = alarmTime.dayOfWeek.value % 7 + Calendar.SUNDAY
-    val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-        putExtra(AlarmClock.EXTRA_HOUR, alarmTime.hour)
-        putExtra(AlarmClock.EXTRA_MINUTES, alarmTime.minute)
-        putExtra(AlarmClock.EXTRA_MESSAGE, "${cleanCourseName(course.name)}（${start}上课）")
-        putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, arrayListOf(weekday))
-        putExtra(AlarmClock.EXTRA_SKIP_UI, false)
-    }
-    try {
-        context.startActivity(intent)
-    } catch (_: ActivityNotFoundException) {
-        Toast.makeText(context, "未找到系统闹钟应用", Toast.LENGTH_SHORT).show()
-    } catch (_: SecurityException) {
-        Toast.makeText(context, "无法打开系统闹钟", Toast.LENGTH_SHORT).show()
-    }
-}
-
 private fun courseCardPerceptualDistance(first: Color, second: Color): Double {
     fun linear(channel: Float): Double {
         val value = channel.toDouble()
@@ -215,74 +216,7 @@ private fun courseCardPerceptualDistance(first: Color, second: Color): Double {
     return sqrt((a[0] - b[0]).pow(2) + (a[1] - b[1]).pow(2) + (a[2] - b[2]).pow(2))
 }
 
-private fun readableAccentColor(accent: Color, background: Color, minimumContrast: Float = 4.5f): Color {
-    val opaque = accent.copy(alpha = 1f)
-    fun contrast(color: Color): Float {
-        val first = color.luminance()
-        val second = background.luminance()
-        return (maxOf(first, second) + 0.05f) / (minOf(first, second) + 0.05f)
-    }
-    if (contrast(opaque) >= minimumContrast) return opaque
-    val target = if (contrast(Color.Black) >= contrast(Color.White)) Color.Black else Color.White
-    var low = 0f
-    var high = 1f
-    repeat(14) {
-        val middle = (low + high) / 2f
-        if (contrast(lerp(opaque, target, middle)) >= minimumContrast) high = middle else low = middle
-    }
-    return lerp(opaque, target, high)
-}
-
-private fun vividAccentInkColor(seed: Color, background: Color, minimumContrast: Float = 4.5f): Color {
-    val bgArgb = background.copy(alpha = 1f).toArgb()
-    val hct = FloatArray(3)
-    ColorUtils.colorToM3HCT(seed.copy(alpha = 1f).toArgb(), hct)
-    val hue = hct[0]
-    val sourceChroma = hct[1]
-    if (sourceChroma < 8f) {
-        return readableAccentColor(seed, background, minimumContrast)
-    }
-    val brighten = ColorUtils.calculateLuminance(bgArgb) < 0.18
-    val targetChroma = maxOf(sourceChroma * 1.15f, 58f).coerceAtMost(84f)
-    val lowBound = if (brighten) 52f else 0f
-    val highBound = if (brighten) 100f else 68f
-    val seedTone = hct[2].coerceIn(lowBound, highBound)
-    val preferred = ColorUtils.M3HCTToColor(hue, targetChroma, seedTone)
-    if (ColorUtils.calculateContrast(preferred, bgArgb) >= minimumContrast) {
-        val edge = if (brighten) lowBound else highBound
-        val edgeCandidate = ColorUtils.M3HCTToColor(hue, targetChroma, edge)
-        if (ColorUtils.calculateContrast(edgeCandidate, bgArgb) >= minimumContrast) {
-            return Color(edgeCandidate)
-        }
-        var lo = if (brighten) lowBound else seedTone
-        var hi = if (brighten) seedTone else highBound
-        repeat(16) {
-            val mid = (lo + hi) * 0.5f
-            val ok = ColorUtils.calculateContrast(ColorUtils.M3HCTToColor(hue, targetChroma, mid), bgArgb) >= minimumContrast
-            if (brighten) {
-                if (ok) hi = mid else lo = mid
-            } else {
-                if (ok) lo = mid else hi = mid
-            }
-        }
-        return Color(ColorUtils.M3HCTToColor(hue, targetChroma, if (brighten) hi else lo))
-    }
-    val limit = if (brighten) highBound else lowBound
-    var lo = if (brighten) seedTone else limit
-    var hi = if (brighten) limit else seedTone
-    repeat(16) {
-        val mid = (lo + hi) * 0.5f
-        val ok = ColorUtils.calculateContrast(ColorUtils.M3HCTToColor(hue, targetChroma, mid), bgArgb) >= minimumContrast
-        if (brighten) {
-            if (ok) hi = mid else lo = mid
-        } else {
-            if (ok) lo = mid else hi = mid
-        }
-    }
-    return Color(ColorUtils.M3HCTToColor(hue, targetChroma, if (brighten) hi else lo))
-}
-
-private fun assignCourseColors(courses: List<CourseItem>): Map<String, Color> {
+internal fun assignCourseColors(courses: List<CourseItem>): Map<String, Color> {
     if (courses.isEmpty()) return emptyMap()
     val named = courses.map { cleanCourseName(it.name) to it }
     val neighbors = mutableMapOf<String, MutableSet<String>>()
@@ -306,20 +240,19 @@ private fun assignCourseColors(courses: List<CourseItem>): Map<String, Color> {
         .sortedWith(compareBy<Pair<String, CourseItem>> { it.second.dayOfWeek }.thenBy { it.second.startPeriod }.thenBy { it.first })
         .map { it.first }
         .distinct()
-    val assigned = mutableMapOf<String, Color>()
-    val usageCounts = IntArray(CuratedCoursePalette.size)
+    val assigned = mutableMapOf<String, Int>()
+    val usageCounts = IntArray(courseSeeds.size)
     for (name in orderedNames) {
         val neighborColors = neighbors[name].orEmpty().mapNotNull { assigned[it] }
-        val preferredIdx = abs(name.hashCode()) % CuratedCoursePalette.size
+        val preferredIdx = seedIndex(name)
         var bestIdx = preferredIdx
         var bestScore = Double.NEGATIVE_INFINITY
-        for (offset in CuratedCoursePalette.indices) {
-            val idx = (preferredIdx + offset) % CuratedCoursePalette.size
-            val candidate = CuratedCoursePalette[idx]
+        for (offset in courseSeeds.indices) {
+            val idx = (preferredIdx + offset) % courseSeeds.size
             val minDist = if (neighborColors.isEmpty()) {
                 1.0
             } else {
-                neighborColors.minOf { courseCardPerceptualDistance(candidate, it) }
+                neighborColors.minOf { courseDistances[idx][it] }
             }
             val score = minDist * 100.0 - usageCounts[idx] * 6.0 - offset * 0.01
             if (score > bestScore) {
@@ -327,36 +260,51 @@ private fun assignCourseColors(courses: List<CourseItem>): Map<String, Color> {
                 bestIdx = idx
             }
         }
-        assigned[name] = CuratedCoursePalette[bestIdx]
+        assigned[name] = bestIdx
         usageCounts[bestIdx]++
     }
-    return assigned
+    return assigned.mapValues { courseSeeds[it.value] }
 }
 
-private fun currentTimePeriodPosition(now: LocalTime, date: LocalDate, periodCount: Int): Float? {
-    val slots = (1..periodCount).mapNotNull { period ->
-        PeriodSchedule.timesFor(period, date)?.let { (start, end) -> Triple(period, start, end) }
-    }
-    if (slots.isEmpty()) return null
-    val nowSec = now.toSecondOfDay()
-    if (nowSec < slots.first().second.toSecondOfDay() || nowSec > slots.last().third.toSecondOfDay()) {
-        return null
-    }
-    for (i in slots.indices) {
-        val (period, start, end) = slots[i]
-        val startSec = start.toSecondOfDay()
-        val endSec = end.toSecondOfDay()
-        if (nowSec in startSec..endSec) {
-            val span = (endSec - startSec).coerceAtLeast(1)
-            return (period - 1) + (nowSec - startSec).toFloat() / span.toFloat()
-        }
-        val next = slots.getOrNull(i + 1)
-        if (next != null && nowSec > endSec && nowSec < next.second.toSecondOfDay()) {
-            return period.toFloat()
+internal fun currentTimePeriodPosition(now: LocalTime, date: LocalDate, periodCount: Int): Float? {
+    val seconds = now.toSecondOfDay()
+    for (period in 1..periodCount.coerceAtMost(PeriodSchedule.periodCount)) {
+        val (start, end) = PeriodSchedule.timesFor(period, date) ?: continue
+        if (now < start) return if (period == 1) null else (period - 1).toFloat()
+        if (now <= end) {
+            return (period - 1) + (seconds - start.toSecondOfDay()).toFloat() /
+                (end.toSecondOfDay() - start.toSecondOfDay()).coerceAtLeast(1)
         }
     }
     return null
 }
+
+@Composable
+private fun currentCampusTime(): State<LocalTime> {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    return produceState(remember { LocalTime.now(CampusZone) }, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val instant = System.currentTimeMillis()
+                value = Instant.ofEpochMilli(instant).atZone(CampusZone).toLocalTime().withSecond(0).withNano(0)
+                delay(60_000L - instant % 60_000L)
+            }
+        }
+    }
+}
+
+// Follow the parser's accepted bound. Times for later periods are not in the local bell table.
+internal const val lastEamsPeriod = 20
+internal fun CourseItem.hasPeriods() = dayOfWeek in 1..7 && startPeriod in 1..lastEamsPeriod &&
+    endPeriod in startPeriod..lastEamsPeriod
+
+internal fun CourseItem.hasBellTimes() = hasPeriods() && endPeriod <= PeriodSchedule.periodCount
+
+internal fun CourseItem.overlaps(other: CourseItem): Boolean =
+    other != this && dayOfWeek == other.dayOfWeek && startPeriod <= other.endPeriod && endPeriod >= other.startPeriod
+
+// Separate from the serialized edit key. Include the room for parallel sections with the same id.
+internal fun CourseItem.rowKey(): String = "$id/$dayOfWeek/$startPeriod/$endPeriod/${room.hashCode()}/${name.hashCode()}/${weeks.hashCode()}/${teacher.hashCode()}"
 
 @Serializable
 private data class ScheduleEdits(
@@ -425,28 +373,43 @@ fun ScheduleScreen(
         .minusWeeks((referenceWeek - 1).toLong())
     val weekMonday = today.weekDate(calendarStart, week, 1)
     val weekSunday = today.weekDate(calendarStart, week, 7)
-    val headerSubtitle = "${weekMonday.format(shortDayFmt)} – ${weekSunday.format(shortDayFmt)}" +
-        if (isCurrentWeek) " · 本周" else ""
+    val headerSubtitle = "${weekMonday.format(shortDayFmt)} – ${weekSunday.format(shortDayFmt)}"
 
     val originals = remember(data.items, edits) {
         data.items.associateBy { edits.overrides[it.slotKey()] ?: it }
     }
-    val allCourses = remember(originals, edits.custom) { (originals.keys + edits.custom).toList() }
-    val weekCourses = remember(originals, edits.custom, week) {
-        (originals.keys + edits.custom).filter { week in it.weeks }
+    val allCourses = remember(username, originals, edits.custom) {
+        if (username.isBlank()) emptyList() else (originals.keys + edits.custom).toList()
     }
+    val weekCourses = remember(allCourses, week) { allCourses.filter { week in it.weeks } }
     val hasWeekendCourses = remember(weekCourses) { weekCourses.any { it.dayOfWeek in 6..7 } }
     val showSevenDays = forceSevenDays ?: hasWeekendCourses
     val dayCount = if (showSevenDays) 7 else 5
-    val scheduled = weekCourses.filter { it.dayOfWeek in 1..7 && it.startPeriod > 0 }
-    val timetableCourses = scheduled.filter { it.dayOfWeek <= dayCount }
-    val dayCourses = scheduled.filter { it.dayOfWeek == day }.sortedBy(CourseItem::startPeriod)
-    val calendarCourses = (if (weekView) timetableCourses else dayCourses)
-        .sortedWith(compareBy(CourseItem::dayOfWeek, CourseItem::startPeriod))
-    val courseColors = remember(scheduled) { assignCourseColors(scheduled) }
-    val nowTime = remember(today) { LocalTime.now(CampusZone) }
+    val (scheduled, unscheduled) = remember(weekCourses) {
+        val (regular, other) = weekCourses.partition(CourseItem::hasPeriods)
+        regular.sortedWith(compareBy(CourseItem::dayOfWeek, CourseItem::startPeriod)) to other
+    }
+    val timetableCourses = remember(scheduled, dayCount) { scheduled.filter { it.dayOfWeek <= dayCount } }
+    val dayCourses = remember(scheduled, day) { scheduled.filter { it.dayOfWeek == day } }
+    val calendarCourses = remember(weekView, timetableCourses, dayCourses) {
+        (if (weekView) timetableCourses else dayCourses).filter(CourseItem::hasBellTimes)
+    }
+    val alarmCourses = remember(scheduled) { scheduled.filter(CourseItem::hasBellTimes) }
+    val exportCourses = remember(allCourses) { allCourses.filter(CourseItem::hasBellTimes) }
+    val courseColors = remember(allCourses) { assignCourseColors(allCourses) }
+    val nowTime by currentCampusTime()
+    val selectedDate = today.weekDate(calendarStart, week, day)
+    val displayDate = when {
+        !weekView -> selectedDate
+        today in weekMonday..weekSunday -> today
+        else -> weekMonday
+    }
+    val nextCourse = remember(selectedDate, today, dayCourses, nowTime, weekView) {
+        if (weekView || selectedDate != today) null
+        else dayCourses.firstOrNull { PeriodSchedule.timesFor(it.startPeriod, selectedDate)?.first?.isAfter(nowTime) == true }
+    }
     val loggedIn = username.isNotBlank()
-    val hasScheduleContent = data.hasSnapshot || edits.custom.isNotEmpty()
+    val hasScheduleContent = loggedIn && (data.hasSnapshot || edits.custom.isNotEmpty())
 
     fun editLocally(next: ScheduleEdits): Boolean {
         if (storage?.writeSchedule(owner, Json.encodeToString(next)) != true) return false
@@ -539,8 +502,7 @@ fun ScheduleScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Unified Control Card right below header (v0.4.3 1:1)
-            item {
+            item(key = "controls", contentType = "controls") {
                 ScheduleControlCard(
                     week = week,
                     referenceWeek = referenceWeek,
@@ -555,8 +517,8 @@ fun ScheduleScreen(
                         weeksOpen = false
                     },
                     onResetWeek = {
-                        selectedWeek = referenceWeek
-                        selectedDay = today.dayOfWeek.value
+                        selectedWeek = null
+                        selectedDay = null
                         weeksOpen = false
                     },
                     onToggleSevenDays = {
@@ -568,24 +530,11 @@ fun ScheduleScreen(
                         weekView = isWeek
                         schedulePrefs.edit().putBoolean("week_view", isWeek).apply()
                     },
-                    onAddCustom = {
-                        when {
-                            !loggedIn -> onLogin()
-                            owner != null -> edit = newScheduleEvent(day, week)
-                        }
-                    },
-                    onOpenCalendarSync = { showCalendarSyncSheet = true },
-                    onOpenAlarm = { showAlarmSheet = true },
                 )
             }
 
-            if (loggedIn && (!data.hasSnapshot || data.trust != DataTrustLevel.TRUSTED_LIVE)) {
-                item { DataStatus(data, true, busy, onLogin, onRefresh) }
-            }
-
             if (!weekView) {
-                // Day Mode: 7 tall vertical rounded day pills
-                item {
+                item(key = "days", contentType = "days") {
                     DaySelectorRow(
                         week = week,
                         selectedDay = day,
@@ -596,9 +545,7 @@ fun ScheduleScreen(
                     )
                 }
 
-                // Date heading row (e.g. 1月4日 周一)
-                val selectedDate = today.weekDate(calendarStart, week, day)
-                item {
+                item(key = "date", contentType = "date") {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -620,47 +567,36 @@ fun ScheduleScreen(
                     }
                 }
 
-                if (!hasScheduleContent) {
-                    item {
-                        ScheduleEmptyCard(
-                            loggedIn = loggedIn,
-                            hasTable = data.hasSnapshot,
-                            title = if (!loggedIn) "还没登录教务" else "课表还没拉下来",
-                            subtitle = if (!loggedIn) "登录后这里会显示你的课表。" else "点右上角刷新重试一次。",
-                            onLogin = onLogin,
-                        )
-                    }
-                } else if (dayCourses.isEmpty()) {
-                    item {
-                        ScheduleEmptyCard(
-                            loggedIn = loggedIn,
-                            hasTable = data.hasSnapshot,
-                            title = "${fullWeekdays[day - 1]}没有课",
-                            subtitle = "安排点自己的事吧。",
-                            onLogin = onLogin,
-                        )
+            }
+
+            when {
+                !loggedIn -> item(key = "login", contentType = "state") {
+                    IrisRetryCard("登录后查看课表", onLogin, detail = "同步教务课程，也能自行调课。", action = "登录教务", icon = Icons.Outlined.Event)
+                }
+                !hasScheduleContent && busy -> item(key = "loading", contentType = "state") {
+                    IrisLoadingState("正在同步课表…")
+                }
+                data.trust != DataTrustLevel.TRUSTED_LIVE && data.trust != DataTrustLevel.TRUSTED_EMPTY ->
+                    item(key = "status", contentType = "state") { DataStatus(data, true, busy, onLogin, onRefresh) }
+            }
+
+            if (!weekView) {
+                if (hasScheduleContent && dayCourses.isEmpty()) {
+                    item(key = "day-empty", contentType = "state") {
+                        IrisEmptyState("${fullWeekdays[day - 1]}没有固定课程", icon = Icons.Outlined.Event)
                     }
                 } else {
                     val isSelectedToday = selectedDate == today
-                    val nextUpcomingId = if (isSelectedToday) {
-                        dayCourses.firstOrNull { course ->
-                            val start = PeriodSchedule.timesFor(course.startPeriod, selectedDate)?.first
-                            start != null && start.isAfter(nowTime)
-                        }?.id
-                    } else null
-
-                    items(dayCourses, key = { "${it.id}_${it.dayOfWeek}_${it.startPeriod}_${it.endPeriod}" }) { course ->
-                        val name = cleanCourseName(course.name)
-                        val seed = courseColors[name] ?: CuratedCoursePalette[abs(name.hashCode()) % CuratedCoursePalette.size]
+                    items(dayCourses, key = CourseItem::rowKey, contentType = { "day-course" }) { course ->
+                        val name = remember(course.name) { cleanCourseName(course.name) }
+                        val seed = courseColors[name] ?: courseSeeds[seedIndex(name)]
                         val startClock = PeriodSchedule.timesFor(course.startPeriod, selectedDate)?.first
                         val endClock = PeriodSchedule.timesFor(course.endPeriod, selectedDate)?.second
                         val isLive = isSelectedToday && startClock != null && endClock != null &&
                             !nowTime.isBefore(startClock) && nowTime.isBefore(endClock)
-                        val isEnded = isSelectedToday && endClock != null && !nowTime.isBefore(endClock)
-                        val isNext = !isLive && course.id == nextUpcomingId
-                        val overlapCount = dayCourses.count { other ->
-                            other != course && other.startPeriod <= course.endPeriod && other.endPeriod >= course.startPeriod
-                        }
+                        val isEnded = selectedDate < today || (isSelectedToday && endClock != null && nowTime >= endClock)
+                        val isNext = !isLive && course == nextCourse
+                        val overlapCount = remember(dayCourses, course) { dayCourses.count(course::overlaps) }
 
                         DayCourseCard(
                             course = course,
@@ -677,31 +613,22 @@ fun ScheduleScreen(
                         )
                     }
                 }
-            } else {
-                // Week Mode
-                if (!hasScheduleContent) {
-                    item {
-                        ScheduleEmptyCard(
-                            loggedIn = loggedIn,
-                            hasTable = data.hasSnapshot,
-                            title = if (!loggedIn) "还没登录教务" else "课表还没拉下来",
-                            subtitle = if (!loggedIn) "登录后这里会显示你的课表。" else "点右上角刷新重试一次。",
-                            onLogin = onLogin,
-                        )
-                    }
-                } else if (timetableCourses.isEmpty()) {
-                    item {
-                        ScheduleEmptyCard(
-                            loggedIn = loggedIn,
-                            hasTable = data.hasSnapshot,
-                            title = if (scheduled.isEmpty()) "这一周没有课" else "当前显示日期没有课程",
-                            subtitle = if (scheduled.isEmpty()) "安排点自己的事吧。" else "本周课程在周末，可点击上方切换 7 天视图。",
-                            onLogin = onLogin,
-                        )
+            } else if (hasScheduleContent) {
+                if (timetableCourses.isEmpty()) {
+                    item(key = "week-empty", contentType = "state") {
+                        if (scheduled.isEmpty()) {
+                            IrisEmptyState("这一周没有固定课程", icon = Icons.Outlined.Event)
+                        } else {
+                            IrisRetryCard("课程安排在周末", {
+                                forceSevenDays = true
+                                schedulePrefs.edit().putInt("week_days_pref", 7).apply()
+                            }, action = "显示 7 天", icon = Icons.Outlined.CalendarViewWeek)
+                        }
                     }
                 } else {
-                    item {
-                        V034WeekTimetableCard(
+                    item(key = "grid", contentType = "grid") {
+                        WeekTimetableCard(
+                            nowTime = nowTime,
                             courses = timetableCourses,
                             courseColors = courseColors,
                             today = today,
@@ -714,10 +641,8 @@ fun ScheduleScreen(
                 }
             }
 
-            // Unscheduled experiments / practical sessions
-            val unscheduled = weekCourses.filter { it.dayOfWeek !in 1..7 || it.startPeriod <= 0 }
             if (unscheduled.isNotEmpty()) {
-                item {
+                item(key = "other-title", contentType = "heading") {
                     Text(
                         text = "本周实践 / 无固定节次实验",
                         style = MaterialTheme.typography.titleSmall,
@@ -726,7 +651,7 @@ fun ScheduleScreen(
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 }
-                items(unscheduled) { course ->
+                items(unscheduled, key = CourseItem::rowKey, contentType = { "other-course" }) { course ->
                     IrisCard(Modifier.fillMaxWidth(), shape = courseShape, onClick = { detail = course }) {
                         Text(
                             text = cleanCourseName(course.name),
@@ -738,10 +663,13 @@ fun ScheduleScreen(
                 }
             }
 
-            // Footer: exact v0.4.3 bell-time reference note
-            item {
+            if (hasScheduleContent) item(key = "hours", contentType = "hours") {
                 Text(
-                    text = "作息：${bellTableFooterLabel(today)}（通用参考，非教务下发）",
+                    text = if (weekView && bellTableFooterLabel(weekMonday) != bellTableFooterLabel(weekSunday)) {
+                        "本周切换作息，时间轴按${if (displayDate == today) "今天" else "周一"}显示。点击课程查看当日时间。"
+                    } else {
+                        "${bellTableFooterLabel(displayDate)} · 作息时间仅供参考"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = iris.grey,
                     textAlign = TextAlign.Center,
@@ -754,7 +682,7 @@ fun ScheduleScreen(
     if (showCalendarSyncSheet) {
         ScheduleCalendarSyncSheet(
             canSyncCalendar = calendarCourses.isNotEmpty(),
-            canExportIcs = allCourses.isNotEmpty(),
+            canExportIcs = exportCourses.isNotEmpty(),
             onDismiss = { showCalendarSyncSheet = false },
             onSyncCalendar = {
                 showCalendarSyncSheet = false
@@ -763,14 +691,14 @@ fun ScheduleScreen(
             },
             onExportIcs = {
                 showCalendarSyncSheet = false
-                ScheduleIcsExporter.exportAndShare(context, allCourses, calendarStart)
+                ScheduleIcsExporter.exportAndShare(context, exportCourses, calendarStart)
             },
         )
     }
 
     if (showAlarmSheet) {
         ScheduleAlarmHelperSheet(
-            courses = scheduled.sortedWith(compareBy(CourseItem::dayOfWeek, CourseItem::startPeriod)),
+            courses = alarmCourses,
             week = week,
             today = today,
             nowTime = nowTime,
@@ -778,15 +706,14 @@ fun ScheduleScreen(
             onDismiss = { showAlarmSheet = false },
             onSetAlarm = { course, date ->
                 showAlarmSheet = false
-                setSystemAlarmForCourse(context, course, date)
+                openSystemCourseAlarm(context, course, date)
             },
         )
     }
 
     detail?.let { course ->
-        val conflicts = scheduled.filter { other ->
-            other != course && course.startPeriod > 0 && other.dayOfWeek == course.dayOfWeek &&
-                other.startPeriod <= course.endPeriod && other.endPeriod >= course.startPeriod
+        val conflicts = remember(course, scheduled) {
+            if (course.hasPeriods()) scheduled.filter(course::overlaps) else emptyList()
         }
         val detailCourse = course.copy(
             teacher = sanitizeTeacherText(course.teacher).ifBlank { "未标注" },
@@ -795,7 +722,7 @@ fun ScheduleScreen(
         ScheduleCourseDetailSheet(
             course = detailCourse,
             week = week,
-            date = today.weekDate(calendarStart, week, course.dayOfWeek),
+            date = if (course.hasPeriods()) today.weekDate(calendarStart, week, course.dayOfWeek) else null,
             isLocal = course !in originals,
             conflicts = conflicts,
             onSelectConflict = { detail = it },
@@ -863,9 +790,6 @@ private fun ScheduleControlCard(
     onResetWeek: () -> Unit,
     onToggleSevenDays: () -> Unit,
     onSelectView: (Boolean) -> Unit,
-    onAddCustom: () -> Unit,
-    onOpenCalendarSync: () -> Unit,
-    onOpenAlarm: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
     val dark = LocalIsDarkTheme.current
@@ -879,141 +803,91 @@ private fun ScheduleControlCard(
             modifier = Modifier.fillMaxWidth().padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Row 1: < 第 N 周 ⌄ > + 回本周 | 5天/7天 + 日|周
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Unified < 第 N 周 ⌄ > capsule pill
-                Row(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(CircleShape)
-                        .background(iris.chip),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(30.dp)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .clickable(enabled = week > 1, role = Role.Button) { onSelectWeek(week - 1) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                            contentDescription = "上一周",
-                            tint = if (week > 1) iris.iris else iris.iris.copy(alpha = 0.34f),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+                val twoLines = maxWidth < (225.dp + 89.dp * scale + if (isCurrentWeek) 0.dp else 68.dp * scale)
+                val picker: @Composable () -> Unit = {
                     Row(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = onToggleWeeks)
-                            .padding(horizontal = 4.dp),
+                        Modifier.background(iris.chip, CircleShape),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text(
-                            text = "第 $week 周",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = iris.ink,
-                            maxLines = 1,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = if (weeksOpen) "收起周次" else "展开周次",
-                            tint = iris.grey,
-                            modifier = Modifier.size(16.dp).rotate(chevronRotation),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .width(30.dp)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .clickable(enabled = week < 20, role = Role.Button) { onSelectWeek(week + 1) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                            contentDescription = "下一周",
-                            tint = if (week < 20) iris.iris else iris.iris.copy(alpha = 0.34f),
-                            modifier = Modifier.size(18.dp),
-                        )
+                        IrisIconAction({ onSelectWeek(week - 1) }, enabled = week > 1) {
+                            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "上一周",
+                                tint = if (week > 1) iris.iris else iris.grey.copy(alpha = 0.45f))
+                        }
+                        Row(
+                            Modifier.heightIn(min = 44.dp).irisPress(onToggleWeeks).padding(horizontal = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("第 $week 周", style = MaterialTheme.typography.labelLarge, color = iris.ink)
+                            Icon(Icons.Rounded.KeyboardArrowDown, if (weeksOpen) "收起周次" else "展开周次",
+                                Modifier.size(16.dp).rotate(chevronRotation), tint = iris.grey)
+                        }
+                        IrisIconAction({ onSelectWeek(week + 1) }, enabled = week < 20) {
+                            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "下一周",
+                                tint = if (week < 20) iris.iris else iris.grey.copy(alpha = 0.45f))
+                        }
                     }
                 }
-
-                // 回本周 soft-tinted pill
-                if (!isCurrentWeek) {
-                    Box(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(CircleShape)
-                            .background(iris.irisTint)
-                            .clickable(role = Role.Button, onClick = onResetWeek)
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "回本周",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = iris.iris,
-                            maxLines = 1,
-                        )
+                val reset: @Composable () -> Unit = {
+                    if (!isCurrentWeek) {
+                        LiquidButton("回本周", onResetWeek, primary = false, height = 42.dp,
+                            contentPadding = PaddingValues(horizontal = 10.dp))
+                    } else if (twoLines) {
+                        Text("本周", style = MaterialTheme.typography.labelLarge, color = iris.iris,
+                            modifier = Modifier.padding(end = 12.dp))
                     }
                 }
-
-                Spacer(Modifier.weight(1f))
-
-                // 5 天 / 7 天 toggle pill (in week mode)
-                if (weekView) {
-                    Box {
+                val view: @Composable () -> Unit = {
+                    LiquidSegmentedControl(
+                        listOf("日", "周"), if (weekView) 1 else 0, { onSelectView(it == 1) },
+                        Modifier.width(if (twoLines) 120.dp else 85.dp),
+                    )
+                }
+                val days: @Composable () -> Unit = {
+                    if (weekView) {
                         Box(
-                            modifier = Modifier
-                                .height(34.dp)
-                                .clip(CircleShape)
-                                .background(if (showSevenDays) iris.irisTint else iris.chip)
-                                .clickable(role = Role.Button, onClick = onToggleSevenDays)
-                                .padding(horizontal = 10.dp),
+                            Modifier.heightIn(min = 44.dp).irisPress(onToggleSevenDays)
+                                .padding(horizontal = 5.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = if (showSevenDays) "7 天" else "5 天",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (showSevenDays) iris.iris else iris.grey,
-                                maxLines = 1,
-                            )
-                        }
-                        if (!showSevenDays && hasWeekendCourses) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = (-2).dp, y = 2.dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(iris.hueRose),
-                            )
+                            Text(if (showSevenDays) "7 天" else "5 天",
+                                style = MaterialTheme.typography.labelLarge, color = iris.iris)
+                            if (!showSevenDays && hasWeekendCourses) {
+                                Box(Modifier.align(Alignment.TopEnd).offset(4.dp, 6.dp)
+                                    .size(6.dp).background(iris.hueRose, CircleShape))
+                            }
                         }
                     }
                 }
-
-                // 日 | 周 segmented capsule toggle
-                LiquidSegmentedControl(
-                    items = listOf("日", "周"),
-                    selectedIndex = if (weekView) 1 else 0,
-                    onSelect = { onSelectView(it == 1) },
-                    modifier = Modifier.width(84.dp),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        picker()
+                        reset()
+                        if (!twoLines) {
+                            days()
+                            view()
+                        }
+                    }
+                    if (twoLines) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween) {
+                            if (weekView) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    days()
+                                    Text(if (hasWeekendCourses && !showSevenDays) "周末有课" else "周视图",
+                                        style = MaterialTheme.typography.labelSmall, color = iris.grey)
+                                }
+                            } else {
+                                Text("按日查看", Modifier.padding(start = 6.dp),
+                                    style = MaterialTheme.typography.labelMedium, color = iris.grey)
+                            }
+                            view()
+                        }
+                    }
+                }
             }
-
-            // Expandable 20-Week 5x4 Grid inside Control Card
             AnimatedVisibility(
                 visible = weeksOpen,
                 enter = expandVertically() + fadeIn(),
@@ -1028,7 +902,7 @@ private fun ScheduleControlCard(
                         color = iris.hairline,
                         modifier = Modifier.padding(bottom = 2.dp),
                     )
-                    (1..20).chunked(5).forEach { rowWeeks ->
+                    remember { (1..20).chunked(5) }.forEach { rowWeeks ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1039,7 +913,7 @@ private fun ScheduleControlCard(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(44.dp)
+                                        .heightIn(min = 46.dp)
                                         .clip(weekCellShape)
                                         .background(
                                             if (isSelected) iris.irisTint
@@ -1049,7 +923,7 @@ private fun ScheduleControlCard(
                                             if (isSelected) Modifier.border(1.5.dp, iris.iris, weekCellShape)
                                             else Modifier,
                                         )
-                                        .clickable(role = Role.Button) { onSelectWeek(target) },
+                                        .irisPress({ onSelectWeek(target) }),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Column(
@@ -1066,8 +940,8 @@ private fun ScheduleControlCard(
                                         if (isRealCurrent) {
                                             Text(
                                                 text = "本周",
-                                                fontSize = 9.sp,
-                                                lineHeight = 11.sp,
+                                                fontSize = 11.sp,
+                                                lineHeight = 14.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = iris.iris,
                                             )
@@ -1084,39 +958,6 @@ private fun ScheduleControlCard(
 }
 
 @Composable
-private fun ControlActionPill(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    val iris = IrisKeepsake.palette
-    Row(
-        modifier = Modifier
-            .height(32.dp)
-            .clip(CircleShape)
-            .background(iris.irisTint)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = iris.iris,
-            modifier = Modifier.size(14.dp),
-        )
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = iris.iris,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
 private fun DaySelectorRow(
     week: Int,
     selectedDay: Int,
@@ -1126,6 +967,8 @@ private fun DaySelectorRow(
     onSelectDay: (Int) -> Unit,
 ) {
     val iris = IrisKeepsake.palette
+    val selectedInk = iris.iris.readableInk()
+    val counts = remember(scheduled) { IntArray(8).also { bins -> scheduled.forEach { bins[it.dayOfWeek]++ } } }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1134,7 +977,7 @@ private fun DaySelectorRow(
             val date = today.weekDate(calendarStart, week, d)
             val isSelected = d == selectedDay
             val isToday = date == today
-            val courseCount = scheduled.count { it.dayOfWeek == d }
+            val courseCount = counts[d]
             val borderColor = when {
                 isSelected -> Color.Transparent
                 isToday -> iris.iris.copy(alpha = 0.45f)
@@ -1143,14 +986,14 @@ private fun DaySelectorRow(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(66.dp)
+                    .heightIn(min = 70.dp)
                     .clip(dayPillShape)
                     .background(if (isSelected) iris.iris else iris.card)
                     .then(
                         if (!isSelected) Modifier.border(0.75.dp, borderColor, dayPillShape)
                         else Modifier,
                     )
-                    .clickable(role = Role.Button) { onSelectDay(d) },
+                    .irisPress({ onSelectDay(d) }).padding(vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
@@ -1159,20 +1002,20 @@ private fun DaySelectorRow(
                 ) {
                     Text(
                         text = shortWeekdays[d - 1],
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Medium,
                         color = when {
-                            isSelected -> Color.White.copy(alpha = 0.85f)
+                            isSelected -> selectedInk
                             isToday -> iris.iris
                             else -> iris.grey
                         },
                     )
                     Text(
                         text = date.dayOfMonth.toString(),
-                        fontSize = 16.sp,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = when {
-                            isSelected -> Color.White
+                            isSelected -> selectedInk
                             isToday -> iris.iris
                             else -> iris.ink
                         },
@@ -1199,7 +1042,7 @@ private fun DaySelectorRow(
                                             .size(3.5.dp)
                                             .clip(CircleShape)
                                             .background(
-                                                if (isSelected) Color.White.copy(alpha = 0.85f)
+                                            if (isSelected) selectedInk
                                                 else iris.iris.copy(alpha = 0.48f),
                                             ),
                                     )
@@ -1213,6 +1056,7 @@ private fun DaySelectorRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DayCourseCard(
     course: CourseItem,
@@ -1228,10 +1072,9 @@ private fun DayCourseCard(
     onClick: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
-    val pillBg = seedColor.copy(alpha = if (dark) 0.22f else 0.14f)
-    val effectiveBg = Color(ColorUtils.compositeColors(pillBg.toArgb(), iris.card.toArgb()))
-    val accentInk = vividAccentInkColor(seedColor, effectiveBg, minimumContrast = 4.5f)
-    val contentAlpha = if (isEnded) 0.58f else 1f
+    val swatch = remember(seedColor, dark, iris.card) { courseSwatch(seedColor, dark, iris.card) }
+    val timeWidth = (if (course.hasBellTimes()) 46.dp else 60.dp) * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val teacher = remember(course.teacher) { sanitizeTeacherText(course.teacher) }
     val periodLabel = if (course.endPeriod > course.startPeriod) {
         "第 ${course.startPeriod}–${course.endPeriod} 节"
     } else {
@@ -1245,134 +1088,65 @@ private fun DayCourseCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(
-                modifier = Modifier.width(46.dp),
+                modifier = Modifier.width(timeWidth),
                 horizontalAlignment = Alignment.Start,
             ) {
                 Text(
                     text = startText,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = iris.ink.copy(alpha = contentAlpha),
+                    color = if (isEnded) iris.grey else iris.ink,
                 )
                 Text(
                     text = endText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = iris.grey.copy(alpha = contentAlpha),
+                    color = iris.grey,
                 )
             }
             Box(
                 modifier = Modifier
                     .size(width = 4.dp, height = 44.dp)
                     .clip(CircleShape)
-                    .background(seedColor.copy(alpha = contentAlpha)),
+                    .background(if (isEnded) iris.grey else seedColor),
             )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = periodLabel,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accentInk,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(pillBg)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        periodLabel,
+                        Modifier.background(swatch.fill, CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall, color = swatch.title,
                     )
                     if (course.isExperiment) {
-                        Text(
-                            text = "实验",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = iris.courseLab,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(iris.courseLab.copy(alpha = 0.14f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                        Text("实验", Modifier.padding(vertical = 2.dp), color = iris.iris, style = MaterialTheme.typography.labelSmall)
                     }
-                    if (isLive) {
-                        Text(
-                            text = "上课中",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = iris.powerTo,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(iris.powerTo.copy(alpha = 0.15f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    } else if (isNext) {
-                        Text(
-                            text = "下一节",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = iris.iris,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(iris.irisTint)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                    val state = when {
+                        isLive -> "上课中" to iris.hueTeal
+                        isNext -> "下一节" to iris.iris
+                        isEnded -> "已结束" to iris.grey
+                        else -> null
+                    }
+                    if (state != null) {
+                        Text(state.first, Modifier.padding(vertical = 2.dp), style = MaterialTheme.typography.labelSmall,
+                            color = state.second, fontWeight = FontWeight.Bold)
                     }
                 }
                 Text(
                     text = cleanName,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = iris.ink.copy(alpha = contentAlpha),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    color = if (isEnded) iris.body else iris.ink,
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.LocationOn,
-                            contentDescription = null,
-                            tint = iris.grey,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = course.room.ifBlank { "教室待定" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = iris.body.copy(alpha = contentAlpha),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Person,
-                            contentDescription = null,
-                            tint = iris.grey,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = sanitizeTeacherText(course.teacher).ifBlank { "未标注" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = iris.body.copy(alpha = contentAlpha),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    CourseMetadata(Icons.Outlined.LocationOn, course.room.ifBlank { "教室待定" })
+                    if (teacher.isNotBlank()) CourseMetadata(Icons.Outlined.Person, teacher)
                 }
                 if (overlapCount > 0) {
                     Text(
                         text = "同时段还有 $overlapCount 门课",
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
                         color = iris.hueRose,
                     )
@@ -1383,42 +1157,11 @@ private fun DayCourseCard(
 }
 
 @Composable
-private fun ScheduleEmptyCard(
-    loggedIn: Boolean,
-    hasTable: Boolean,
-    title: String,
-    subtitle: String,
-    onLogin: () -> Unit,
-) {
+private fun CourseMetadata(icon: ImageVector, text: String) {
     val iris = IrisKeepsake.palette
-    IrisCard(modifier = Modifier.fillMaxWidth(), shape = controlCardShape) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = iris.ink,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = iris.grey,
-                textAlign = TextAlign.Center,
-            )
-            if (!loggedIn && !hasTable) {
-                Spacer(Modifier.height(4.dp))
-                LiquidButton(
-                    text = "登录教务",
-                    onClick = onLogin,
-                    leadingIcon = Icons.Outlined.Person,
-                    height = 40.dp,
-                )
-            }
-        }
+    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(15.dp), tint = iris.grey)
+        Text(text, style = MaterialTheme.typography.bodySmall, color = iris.body)
     }
 }
 
@@ -1439,7 +1182,7 @@ private fun ScheduleCalendarSyncSheet(
         containerColor = iris.card,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -1449,12 +1192,12 @@ private fun ScheduleCalendarSyncSheet(
                 color = iris.ink,
             )
             Text(
-                text = "将本周课程写入系统日历，或导出全学期标准 .ics 文件导入至其他日历应用。",
+                text = "选择一门课添加到系统日历，或导出全学期 .ics 文件。",
                 style = MaterialTheme.typography.bodySmall,
                 color = iris.grey,
             )
             LiquidButton(
-                text = "一键同步系统日历",
+                text = "添加到系统日历",
                 onClick = onSyncCalendar,
                 enabled = canSyncCalendar,
                 leadingIcon = Icons.Outlined.Event,
@@ -1495,7 +1238,7 @@ private fun ScheduleAlarmHelperSheet(
                 date == today && start != null -> start.isAfter(nowTime)
                 else -> false
             }
-        } ?: datedCourses.firstOrNull()
+        }
     }
 
     ModalBottomSheet(
@@ -1518,7 +1261,7 @@ private fun ScheduleAlarmHelperSheet(
                 color = iris.ink,
             )
             Text(
-                text = "默认在上课前 20 分钟响铃，调用系统闹钟设置，不驻留后台。",
+                text = "提前 20 分钟响铃。在系统闹钟中确认每周重复的时间，课程结束后请手动关闭。",
                 style = MaterialTheme.typography.bodySmall,
                 color = iris.grey,
             )
@@ -1561,13 +1304,14 @@ private fun ScheduleAlarmHelperSheet(
                 }
             } else {
                 Text(
-                    text = "本周暂无可设置闹钟的固定节次课程。",
+                    text = if (datedCourses.isEmpty()) "本周暂无可设置闹钟的固定节次课程。" else "本周课程已结束，仍可设置每周闹钟。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = iris.grey,
                 )
             }
 
-            if (datedCourses.size > 1) {
+            val otherCourses = remember(datedCourses, nextCoursePair) { datedCourses.filterNot { it == nextCoursePair } }
+            if (otherCourses.isNotEmpty()) {
                 Text(
                     text = "选择第 $week 周其他课程",
                     style = MaterialTheme.typography.labelLarge,
@@ -1575,7 +1319,7 @@ private fun ScheduleAlarmHelperSheet(
                     color = iris.grey,
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    datedCourses.take(12).forEach { (course, date) ->
+                    otherCourses.forEach { (course, date) ->
                         val startText = PeriodSchedule.timesFor(course.startPeriod, date)?.first?.toString().orEmpty()
                         val dayLabel = fullWeekdays.getOrNull(course.dayOfWeek - 1).orEmpty()
                         Row(
@@ -1583,7 +1327,7 @@ private fun ScheduleAlarmHelperSheet(
                                 .fillMaxWidth()
                                 .clip(courseShape)
                                 .background(iris.chip.copy(alpha = 0.6f))
-                                .clickable(role = Role.Button) { onSetAlarm(course, date) }
+                                    .irisPress({ onSetAlarm(course, date) })
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1628,7 +1372,7 @@ private data class PositionedCourse(
     val course: CourseItem,
     val lane: Int,
     val clusterLanes: Int,
-    val hiddenOverflowCount: Int = 0,
+    val conflicts: Int,
 )
 
 /**
@@ -1669,233 +1413,178 @@ private fun positionCourses(courses: List<CourseItem>): List<PositionedCourse> {
         }
         val totalLanes = laneEnds.size.coerceAtLeast(1)
         assigned.forEach { (course, lane) ->
-            result.add(PositionedCourse(course, lane, totalLanes))
+            result.add(PositionedCourse(course, lane, totalLanes, cluster.count(course::overlaps)))
         }
     }
     return result
 }
 
 @Composable
-private fun V034WeekTimetableCard(
+internal fun WeekTimetableCard(
     courses: List<CourseItem>,
     courseColors: Map<String, Color>,
     today: LocalDate,
     termStart: LocalDate?,
     week: Int,
     dayCount: Int,
+    nowTime: LocalTime,
     onCourse: (CourseItem) -> Unit,
 ) {
     val iris = IrisKeepsake.palette
     val dark = LocalIsDarkTheme.current
     val positioned = remember(courses) { courses.groupBy(CourseItem::dayOfWeek).mapValues { positionCourses(it.value) } }
-    val periodCount = maxOf(PeriodSchedule.periodCount, courses.maxOfOrNull(CourseItem::endPeriod) ?: 12)
-    val nowTime = remember(today) { LocalTime.now(CampusZone) }
-    val todayColumn = today.dayOfWeek.value.takeIf { day ->
-        day <= dayCount && today.weekDate(termStart, week, day) == today
+    val swatches = remember(iris.card, dark) { courseSeeds.associateWith { courseSwatch(it, dark, iris.card) } }
+    val dates = remember(termStart, today, week, dayCount) { (1..dayCount).map { today.weekDate(termStart, week, it) } }
+    val shownDate = if (today in dates) today else dates.first()
+    val todayColumn = dates.indexOf(today)
+    val count = remember(courses) {
+        maxOf(PeriodSchedule.periodCount, courses.maxOfOrNull(CourseItem::endPeriod) ?: 0)
     }
-    val redLinePeriodPos = remember(nowTime, today, periodCount, todayColumn) {
-        if (todayColumn != null) currentTimePeriodPosition(nowTime, today, periodCount) else null
-    }
-    val gridLineColor = iris.hairline.copy(alpha = if (dark) 0.45f else 0.55f)
-
+    val position = if (todayColumn >= 0) currentTimePeriodPosition(nowTime, today, count) else null
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val periodHeight = with(LocalDensity.current) { (65.dp * scale).roundToPx().toDp() }
+    val gutter = 40.dp * scale
+    val gridColor = iris.hairline
+    val todayInk = iris.iris.readableInk()
     IrisCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth()) {
-            // Header row: 节次 + 一 12/14 .. 五 12/18
-            Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(timeGutterWidth).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                    Text("节次", style = MaterialTheme.typography.labelSmall, color = iris.grey, fontWeight = FontWeight.Medium)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val width = maxOf(maxWidth, gutter + (30.dp * scale + 1.dp) * dayCount)
+            val columnWidth = (width - gutter) / dayCount
+            val scroll = if (width > maxWidth) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+            Column(scroll.width(width)) {
+                Row(Modifier.fillMaxWidth().height(54.dp * scale), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(gutter), contentAlignment = Alignment.Center) {
+                        Text(if (position != null) nowTime.format(clockFormat) else "节次",
+                            style = MaterialTheme.typography.labelSmall, fontSize = 11.sp,
+                            color = if (position != null) iris.hueRose else iris.grey, maxLines = 1)
+                    }
+                    dates.forEachIndexed { index, date ->
+                        val isToday = index == todayColumn
+                        Column(
+                            Modifier.width(columnWidth),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(shortWeekdays[index], style = MaterialTheme.typography.labelSmall,
+                                color = if (isToday) iris.iris else iris.grey)
+                            Box(Modifier.size(25.dp * scale).background(
+                                if (isToday) iris.iris else Color.Transparent, CircleShape,
+                            ), contentAlignment = Alignment.Center) {
+                                Text(date.dayOfMonth.toString(), style = MaterialTheme.typography.labelLarge,
+                                    color = if (isToday) todayInk else iris.ink, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
-                for (index in 0 until dayCount) {
-                    val day = index + 1
-                    val date = termStart?.let { today.weekDate(it, week, day) }
-                    val isToday = date != null && date == today
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .background(if (isToday) iris.irisTint else Color.Transparent),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Text(
-                            text = shortWeekdays[index],
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isToday) iris.iris else iris.ink,
-                        )
-                        if (date != null) {
-                            Text(
-                                text = date.format(shortDayFmt),
-                                fontSize = 10.sp,
-                                fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isToday) iris.iris else iris.grey,
+                Box(
+                    Modifier.fillMaxWidth().height(periodHeight * count).drawBehind {
+                        val hairline = 0.5.dp.toPx().coerceAtLeast(1f)
+                        val x0 = gutter.toPx()
+                        val cell = columnWidth.toPx()
+                        if (todayColumn >= 0) {
+                            drawRect(iris.iris.copy(alpha = if (dark) 0.075f else 0.035f),
+                                Offset(x0 + cell * todayColumn, 0f), Size(cell, size.height))
+                        }
+                        for (period in 0 until count) {
+                            val y = periodHeight.toPx() * period
+                            drawLine(gridColor, Offset(0f, y), Offset(size.width, y), hairline)
+                        }
+                        for (day in 0 until dayCount) {
+                            val x = x0 + cell * day
+                            drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), hairline)
+                        }
+                        // Draw under the text. At a live event only edge marks remain visible.
+                        if (position != null) {
+                            val x = x0 + cell * todayColumn
+                            val y = periodHeight.toPx() * position
+                            drawLine(iris.hueRose, Offset(x, y), Offset(x + cell, y), 1.5.dp.toPx())
+                        }
+                    },
+                ) {
+                    Column(Modifier.width(gutter)) {
+                        for (period in 1..count) {
+                            val clock = remember(period, shownDate) {
+                                PeriodSchedule.timesFor(period, shownDate)?.first?.format(clockFormat)
+                            }
+                            Column(Modifier.fillMaxWidth().height(periodHeight), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center) {
+                                Text("$period", style = MaterialTheme.typography.labelMedium, color = iris.ink)
+                                if (clock != null) {
+                                    Text(clock, fontSize = 10.sp, style = MaterialTheme.typography.labelSmall,
+                                        color = iris.grey, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                    for (index in dates.indices) {
+                        val columnX = gutter + columnWidth * index
+                        positioned[index + 1].orEmpty().forEach { (course, lane, lanes, conflicts) ->
+                            val stacked = lanes > 1 && columnWidth / lanes < 45.dp * scale
+                            if (stacked && lane > 0) return@forEach
+                            val laneWidth = if (stacked) columnWidth else columnWidth / lanes
+                            val span = course.endPeriod - course.startPeriod + 1
+                            val name = remember(course.name) { cleanCourseName(course.name) }
+                            val seed = courseColors[name] ?: courseSeeds[seedIndex(name)]
+                            WeekCourseBlock(
+                                course, name, swatches.getValue(seed), span, if (stacked) conflicts else 0,
+                                onCourse, Modifier.offset(columnX + laneWidth * lane, periodHeight * (course.startPeriod - 1))
+                                    .width(laneWidth).height(periodHeight * span).padding(1.5.dp),
                             )
                         }
                     }
-                }
-            }
-            HorizontalDivider(thickness = 0.4.dp, color = gridLineColor)
-
-            // Timetable body
-            Box(Modifier.fillMaxWidth().height(periodHeight * periodCount)) {
-                Row(Modifier.fillMaxSize()) {
-                    // Left time gutter (period number + start time)
-                    Column(Modifier.width(timeGutterWidth).fillMaxHeight()) {
-                        for (period in 1..periodCount) {
-                            val startClock = PeriodSchedule.timesFor(period, today)?.first?.toString().orEmpty()
-                            Box(
-                                modifier = Modifier.fillMaxWidth().height(periodHeight),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = "$period",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = iris.ink,
-                                    )
-                                    if (startClock.isNotBlank()) {
-                                        Text(
-                                            text = startClock,
-                                            fontSize = 8.5.sp,
-                                            color = iris.grey,
-                                        )
-                                    }
-                                }
-                                if (period < periodCount) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.align(Alignment.BottomCenter),
-                                        thickness = 0.4.dp,
-                                        color = gridLineColor,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Day columns
-                    for (index in 0 until dayCount) {
-                        val day = index + 1
-                        val cards = positioned[day].orEmpty()
-                        val tint = if (todayColumn == day) iris.iris.copy(alpha = if (dark) 0.08f else 0.035f) else Color.Transparent
-                        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().background(tint)) {
-                            // Soft hairline grid lines
-                            Column(Modifier.fillMaxSize()) {
-                                repeat(periodCount) { rowIndex ->
-                                    Box(Modifier.fillMaxWidth().height(periodHeight)) {
-                                        if (rowIndex < periodCount - 1) {
-                                            HorizontalDivider(
-                                                modifier = Modifier.align(Alignment.BottomCenter),
-                                                thickness = 0.4.dp,
-                                                color = gridLineColor,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            // In narrow 7-day columns, if splitting into lanes would squeeze cards < 34dp
-                            // (causing 1-char vertical strips), show lane 0 at full width with a "+N" badge.
-                            val colWidth = maxWidth
-                            cards.forEach { (course, lane, clusterLanes) ->
-                                val squeeze = clusterLanes > 1 && (colWidth / clusterLanes) < 34.dp
-                                if (squeeze && lane > 0) return@forEach
-                                val effectiveLanes = if (squeeze) 1 else clusterLanes
-                                val laneWidth = colWidth / effectiveLanes
-                                val overflowBadgeCount = if (squeeze) clusterLanes - 1 else 0
-                                val cleanName = cleanCourseName(course.name)
-                                val seed = courseColors[cleanName]
-                                    ?: CuratedCoursePalette[abs(cleanName.hashCode()) % CuratedCoursePalette.size]
-                                val blockBg = seed.copy(alpha = if (dark) 0.24f else 0.16f)
-                                val effectiveBg = Color(ColorUtils.compositeColors(blockBg.toArgb(), iris.card.toArgb()))
-                                val titleColor = vividAccentInkColor(seed, effectiveBg, minimumContrast = 4.5f)
-                                val roomText = course.room.removePrefix("开元").removePrefix("西苑").trim()
-                                val span = (course.endPeriod - course.startPeriod + 1).coerceAtLeast(1)
-                                val titleMaxLines = when {
-                                    roomText.isNotBlank() && span == 1 -> 2
-                                    roomText.isNotBlank() && span == 2 -> 4
-                                    roomText.isNotBlank() -> 6
-                                    span == 1 -> 3
-                                    span == 2 -> 5
-                                    else -> 8
-                                }
-                                val roomMaxLines = if (span == 1) 1 else 2
-
-                                Surface(
-                                    onClick = { onCourse(course) },
-                                    modifier = Modifier
-                                        .offset(x = laneWidth * (if (squeeze) 0 else lane), y = periodHeight * (course.startPeriod - 1))
-                                        .width(laneWidth)
-                                        .height(periodHeight * span)
-                                        .padding(1.5.dp),
-                                    color = blockBg,
-                                    contentColor = titleColor,
-                                    shape = courseShape,
-                                ) {
-                                    Box(Modifier.fillMaxSize()) {
-                                        Column(
-                                            modifier = Modifier.fillMaxSize().padding(horizontal = 4.5.dp, vertical = 4.5.dp),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                                        ) {
-                                            Text(
-                                                text = cleanName,
-                                                fontSize = 11.sp,
-                                                lineHeight = 13.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = titleColor,
-                                                maxLines = titleMaxLines,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (roomText.isNotBlank()) {
-                                                Text(
-                                                    text = roomText,
-                                                    fontSize = 9.sp,
-                                                    lineHeight = 11.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = titleColor.copy(alpha = if (dark) 0.80f else 0.74f),
-                                                    maxLines = roomMaxLines,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                        if (overflowBadgeCount > 0) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .padding(3.dp)
-                                                    .clip(CircleShape)
-                                                    .background(titleColor.copy(alpha = 0.18f))
-                                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                                            ) {
-                                                Text(
-                                                    text = "+$overflowBadgeCount",
-                                                    fontSize = 8.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = titleColor,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Current-time indicator line computed from actual PeriodSchedule bell times
-                if (redLinePeriodPos != null) {
-                    val yDp = (periodHeight * redLinePeriodPos - 3.5.dp).coerceIn(0.dp, periodHeight * periodCount - 7.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = timeGutterWidth - 3.5.dp)
-                            .offset(y = yDp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(iris.hueRose))
-                        Box(Modifier.weight(1f).height(1.5.dp).background(iris.hueRose.copy(alpha = 0.78f)))
+                    if (position != null) {
+                        Box(Modifier.offset(gutter + columnWidth * todayColumn - 3.dp, periodHeight * position - 3.dp)
+                            .size(6.dp).background(iris.hueRose, CircleShape))
                     }
                 }
             }
+        }
+    }
+}
+
+private val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
+private val roomNumber = Regex("""^(.+?)\s*[-－—]\s*(\d{2,4})(?:室)?$""")
+
+internal fun gridRoomLabel(raw: String, singlePeriod: Boolean): String {
+    val short = raw.removePrefix("开元").removePrefix("西苑").removePrefix("校区").trim()
+    val (building, number) = roomNumber.matchEntire(short)?.destructured ?: return short
+    return if (singlePeriod) number else "$building\n$number"
+}
+
+@Composable
+private fun WeekCourseBlock(
+    course: CourseItem,
+    name: String,
+    swatch: CourseSwatch,
+    span: Int,
+    conflicts: Int,
+    onCourse: (CourseItem) -> Unit,
+    modifier: Modifier,
+) {
+    val compact = span == 1
+    val room = remember(course.room, compact) { gridRoomLabel(course.room, compact) }
+    val lines = if (compact && conflicts > 0) 1 else if (compact) 2 else if (span == 2) 4 else 7
+    val label = remember(name, course.room, conflicts) {
+        listOfNotNull(name, course.room.ifBlank { null }, if (conflicts > 0) "另有 $conflicts 门课" else null).joinToString("，")
+    }
+    Column(
+        modifier.irisPress({ onCourse(course) }).background(swatch.fill, courseShape)
+            .semantics(mergeDescendants = true) { contentDescription = label }
+            .padding(horizontal = 1.5.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(name, style = MaterialTheme.typography.labelSmall.copy(lineBreak = LineBreak.Heading),
+            textAlign = TextAlign.Center, fontSize = 11.sp, lineHeight = 14.sp,
+            fontWeight = FontWeight.Bold, color = swatch.title, maxLines = lines, overflow = TextOverflow.Ellipsis)
+        if (room.isNotBlank()) {
+            Text(room, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, lineHeight = 13.sp,
+                textAlign = TextAlign.Center, color = swatch.room, maxLines = if (compact) 1 else 3, overflow = TextOverflow.Ellipsis)
+        }
+        if (conflicts > 0) {
+            Text("+$conflicts", style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, lineHeight = 13.sp,
+                modifier = Modifier.background(swatch.title, CircleShape).padding(horizontal = 4.dp),
+                color = swatch.title.readableInk(), maxLines = 1)
         }
     }
 }

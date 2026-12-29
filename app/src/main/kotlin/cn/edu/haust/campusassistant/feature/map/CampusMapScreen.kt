@@ -473,7 +473,11 @@ fun CampusMapScreen(
                     loaded = data
                     if (initialBuildingPending && !initialBuildingHint.isNullOrBlank()) {
                         initialBuildingPending = false
-                        selectedPoi = CampusMapCatalog.matchBuilding(initialBuildingHint, data.pois)
+                        selectedPoi = resolveMapHint(initialBuildingHint, data.pois)
+                        if (selectedPoi == null) {
+                            searchQuery = roomBuilding(initialBuildingHint)
+                            searchExpanded = true
+                        }
                     }
                 },
                 onSelectPoi = ::select,

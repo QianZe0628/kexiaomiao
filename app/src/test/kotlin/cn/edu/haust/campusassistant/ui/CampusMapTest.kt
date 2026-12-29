@@ -22,12 +22,12 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.KeXiaoMiaoTheme
-import cn.edu.haust.campusassistant.feature.home.campusForRoom
-import cn.edu.haust.campusassistant.feature.home.resolveRoom
 import cn.edu.haust.campusassistant.feature.home.shouldOpenDrawer
 import cn.edu.haust.campusassistant.feature.map.MapViewport
 import cn.edu.haust.campusassistant.feature.map.PoiDetailPanel
 import cn.edu.haust.campusassistant.feature.map.buildMapBridgeStateJson
+import cn.edu.haust.campusassistant.feature.map.campusForRoom
+import cn.edu.haust.campusassistant.feature.map.resolveRoom
 import cn.edu.haust.campusassistant.feature.map.straightDistance
 import cn.edu.haust.scraper.campusmap.CampusBuildingPoi
 import cn.edu.haust.scraper.campusmap.MapCampusId
@@ -72,6 +72,11 @@ class CampusMapTest {
         assertEquals(poi, resolveRoom("开元公教4-305", listOf(poi)))
         assertNull(resolveRoom("景华公教4-305", listOf(poi)))
         assertNull(resolveRoom("待定", listOf(poi)))
+        val buildings = listOf(11, 10, 1).map { poi.copy(id = it.toString(), name = it.toString() + "号楼", campusId = west) }
+        assertEquals("1", resolveRoom("西苑1-302", buildings)?.id)
+        assertEquals("11", resolveRoom("西苑校区11号楼-302", buildings)?.id)
+        assertNull(resolveRoom("西苑12号楼-302", buildings))
+        assertNull(resolveRoom("公教", listOf(poi)))
         for (scale in listOf(1f, 2f, 3f)) {
             assertTrue(shouldOpenDrawer(false, 700*scale, 800*scale, 0f, scale))
             assertFalse(shouldOpenDrawer(false, 766*scale, 800*scale, 0f, scale))

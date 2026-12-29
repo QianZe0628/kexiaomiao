@@ -1,0 +1,19 @@
+appId: ${APP_ID}
+---
+- launchApp
+- tapOn: "上滑查看卡片"
+- tapOn: "常用"
+- scrollUntilVisible:
+    element: "今日课表"
+    direction: DOWN
+- tapOn: "今日课表"
+- assertVisible: "登录后查看课表"
+- tapOn: "展开周次"
+- tapOn: "15"
+- tapOn: "日"
+- assertVisible: ".*月.*日 周.*"
+- tapOn: "周"
+- assertVisible: "登录教务"
+- tapOn: "返回"
+- back
+- assertVisible: "上滑查看卡片"
