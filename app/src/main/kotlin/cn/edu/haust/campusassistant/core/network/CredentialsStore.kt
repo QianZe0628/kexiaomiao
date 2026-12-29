@@ -19,6 +19,10 @@ class SavedCredentials(val username: String, val password: String) {
     override fun toString(): String = "SavedCredentials(redacted)"
 }
 
+data class SavedCasToken(val username: String, val token: String, val savedAtMs: Long) {
+    override fun toString(): String = "SavedCasToken(redacted)"
+}
+
 enum class CredentialState { ABSENT, AVAILABLE, UNREADABLE }
 
 data class RedactedCredentialStatus(
@@ -46,7 +50,30 @@ class CredentialsStore internal constructor(private val storage: CredentialStora
         write(CredentialSlot.SCHOOL, username, password)
 
     @Synchronized
-    fun clearSchool() = storage.clear(CredentialSlot.SCHOOL)
+    fun clearSchool() {
+        storage.clear(CredentialSlot.SCHOOL)
+        runCatching { storage.clear(CredentialSlot.CAS_ID_TOKEN) }
+    }
+
+    @Synchronized
+    fun readCasIdToken(): SavedCasToken? {
+        val saved = storage.read(CredentialSlot.CAS_ID_TOKEN) ?: return null
+        val sep = saved.username.lastIndexOf('|')
+        if (sep <= 0) return null
+        val user = saved.username.substring(0, sep)
+        val savedAtMs = saved.username.substring(sep + 1).toLongOrNull() ?: return null
+        if (user.isEmpty() || saved.password.isEmpty()) return null
+        return SavedCasToken(user, saved.password, savedAtMs)
+    }
+
+    @Synchronized
+    fun writeCasIdToken(username: String, token: String, savedAtMs: Long = System.currentTimeMillis()) {
+        require(username.isNotEmpty() && token.isNotEmpty()) { "Token is required" }
+        storage.write(CredentialSlot.CAS_ID_TOKEN, SavedCredentials("$username|$savedAtMs", token))
+    }
+
+    @Synchronized
+    fun clearCasIdToken() = storage.clear(CredentialSlot.CAS_ID_TOKEN)
 
     @Synchronized
     fun readChaoxing(): SavedCredentials? =
@@ -89,6 +116,7 @@ class CredentialsStore internal constructor(private val storage: CredentialStora
 
 internal enum class CredentialSlot(val preferences: String, val alias: String) {
     SCHOOL("haust_school_credentials", "haust.school-credentials.v1"),
+    CAS_ID_TOKEN("haust_cas_id_token", "haust.cas-id-token.v1"),
     CHAOXING_V2("haust_chaoxing_credentials_v2", "haust.chaoxing-credentials.v2"),
     CHAOXING_V1("haust_chaoxing_credentials", "haust.chaoxing-credentials.v1"),
 }

@@ -7,6 +7,7 @@ import android.content.Context
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import cn.edu.haust.campusassistant.ChargePollJobService
+import cn.edu.haust.campusassistant.data.ChargerRepository
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.URL
@@ -71,13 +72,12 @@ object ChargePollScheduler {
             recordResult(app, now, 0, "no_permission")
             return false
         }
-        val devPrefs = app.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
-        if (devPrefs.getBoolean("device_revoked", false)) {
+        if (ChargerRepository.isStoredDeviceRevoked(app)) {
             setPeriodicEnabled(app, false)
             recordResult(app, now, 0, "revoked")
             return false
         }
-        val token = devPrefs.getString("device_token", null).orEmpty()
+        val token = ChargerRepository.readStoredDeviceToken(app).orEmpty()
         if (token.isBlank()) {
             recordResult(app, now, 0, "no_token")
             return false
@@ -88,7 +88,7 @@ object ChargePollScheduler {
             if (status == 401 || status == 403) {
                 val code = runCatching { JSONObject(body).optString("code", "") }.getOrDefault("")
                 if (code == "DEVICE_REVOKED") {
-                    devPrefs.edit().putBoolean("device_revoked", true).remove("device_token").apply()
+                    ChargerRepository.markStoredDeviceRevoked(app)
                     setPeriodicEnabled(app, false)
                     recordResult(app, now, 0, "revoked")
                 } else {

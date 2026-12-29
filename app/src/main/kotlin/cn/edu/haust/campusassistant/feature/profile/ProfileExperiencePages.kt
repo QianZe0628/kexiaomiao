@@ -324,8 +324,11 @@ internal fun PushRemindersPage(
         }
         ExperienceCard("系统权限与 10 秒实测") {
             if (pushStatus != null) {
+                val promotedSuffix = if (Build.VERSION.SDK_INT >= 36) {
+                    " · 实况通知${if (pushStatus.live.promotedUpdatesAllowed) "已允许" else "未允许"}"
+                } else ""
                 ExperienceText(
-                    "已排程 ${pushStatus.scheduledReminderCount} 条提醒 · 精确闹钟${if (pushStatus.exactAlarmsAllowed) "已允许" else "未允许"} · 电池白名单${if (pushStatus.ignoringBatteryOptimizations) "已开启" else "未开启"}",
+                    "已排程 ${pushStatus.scheduledReminderCount} 条提醒 · 精确闹钟${if (pushStatus.exactAlarmsAllowed) "已允许" else "未允许"} · 电池白名单${if (pushStatus.ignoringBatteryOptimizations) "已开启" else "未开启"}$promotedSuffix",
                     secondary = true,
                 )
             }
@@ -336,6 +339,12 @@ internal fun PushRemindersPage(
                     onTestAlarm()
                 }
             }, modifier = Modifier.fillMaxWidth())
+            if (Build.VERSION.SDK_INT >= 36) {
+                LiquidButton("实况通知 / 超级岛权限", {
+                    val opened = entryPoint?.nativePushManager()?.openSettings(PushSettings.PROMOTED_NOTIFICATIONS) == true
+                    if (!opened) context.openNotificationSettings()
+                }, modifier = Modifier.fillMaxWidth(), primary = false)
+            }
             LiquidButton("系统通知设置", { context.openNotificationSettings() },
                 modifier = Modifier.fillMaxWidth(), primary = false)
             LiquidButton("精确闹钟权限", { context.openExactAlarmSettings() },

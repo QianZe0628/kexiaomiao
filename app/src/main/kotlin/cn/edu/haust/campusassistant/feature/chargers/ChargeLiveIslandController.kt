@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -20,6 +21,7 @@ import cn.edu.haust.campusassistant.core.push.PushAlarms
 import cn.edu.haust.campusassistant.core.push.PushContract
 import cn.edu.haust.campusassistant.core.push.PushNotifications
 import cn.edu.haust.campusassistant.core.push.XiaomiFocusIslandHelper
+import cn.edu.haust.campusassistant.data.ChargerRepository
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.URL
@@ -74,6 +76,8 @@ object ChargeLiveIslandController {
     ) {
         val isValid: Boolean get() = provider.isNotBlank() && stationId.isNotBlank() && connectorId.isNotBlank()
 
+        internal fun isActiveAt(nowMs: Long): Boolean = nowMs - startedWatchAtMs <= MAX_WATCH_DURATION_MS
+
         fun computeElapsedMinutes(nowMs: Long): Int {
             if (status != "CHARGING" || baseElapsedMinutes < 0) return -1
             val deltaMin = ((nowMs - anchorAtMs) / 60_000L).coerceAtLeast(0L)
@@ -124,18 +128,16 @@ object ChargeLiveIslandController {
     private fun stagePrefs(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(STAGE3_PREFS, Context.MODE_PRIVATE)
 
-    fun loadTarget(ctx: Context): LiveTarget? {
-        val t = LiveTarget.fromJson(stagePrefs(ctx).getString(KEY_LIVE_TARGET, null))
-        if (t == null) {
-            _activeTarget.value = null
-            return null
+    fun loadTarget(ctx: Context): LiveTarget? =
+        loadTarget(ctx, System.currentTimeMillis(), readOnly = false)
+
+    internal fun loadTarget(ctx: Context, nowMs: Long, readOnly: Boolean): LiveTarget? {
+        val target = LiveTarget.fromJson(stagePrefs(ctx).getString(KEY_LIVE_TARGET, null))
+        val active = target?.takeIf { it.isActiveAt(nowMs) }
+        if (!readOnly) {
+            if (target != null && active == null) clearTarget(ctx) else _activeTarget.value = active
         }
-        if (System.currentTimeMillis() - t.startedWatchAtMs > MAX_WATCH_DURATION_MS) {
-            clearTarget(ctx)
-            return null
-        }
-        _activeTarget.value = t
-        return t
+        return active
     }
 
     @Synchronized
@@ -197,12 +199,11 @@ object ChargeLiveIslandController {
         val genBefore = stagePrefs(ctx).getLong(KEY_LIVE_GENERATION, 0L)
         val current = loadTarget(ctx) ?: return false
         if (current.stationName.isEmpty()) return true
-        val devPrefs = ctx.applicationContext.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
-        if (devPrefs.getBoolean("device_revoked", false)) {
+        if (ChargerRepository.isStoredDeviceRevoked(ctx)) {
             clearTarget(ctx)
             return false
         }
-        val token = devPrefs.getString("device_token", null).orEmpty()
+        val token = ChargerRepository.readStoredDeviceToken(ctx).orEmpty()
         if (token.isBlank()) return true
 
         return runCatching {
@@ -212,7 +213,7 @@ object ChargeLiveIslandController {
             if (status == 401 || status == 403) {
                 val code = runCatching { JSONObject(body).optString("code", "") }.getOrDefault("")
                 if (code == "DEVICE_REVOKED") {
-                    devPrefs.edit().putBoolean("device_revoked", true).remove("device_token").apply()
+                    ChargerRepository.markStoredDeviceRevoked(ctx)
                     clearTarget(ctx)
                     return@runCatching false
                 }
@@ -253,19 +254,54 @@ object ChargeLiveIslandController {
         }.getOrDefault(true)
     }
 
+    @JvmStatic
+    fun canPostPromotedNotifications(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT >= 36 && ctx.getSystemService(NotificationManager::class.java)?.canPostPromotedNotifications() == true
+
+    internal data class ChargeProgressSpec(val progress: Int, val color: Int, val subtitle: String)
+
+    internal fun progressSpec(target: LiveTarget, nowMs: Long): ChargeProgressSpec {
+        val elapsed = target.computeElapsedMinutes(nowMs)
+        val progress = when (target.status) {
+            "CHARGING" -> (elapsed.coerceIn(0, CAP_MINUTES) * 100f / CAP_MINUTES).roundToInt()
+            "AVAILABLE" -> 100
+            else -> 12
+        }
+        val color = when (target.status) {
+            "CHARGING" -> 0xFFFF9500.toInt()
+            "AVAILABLE" -> 0xFF34C759.toInt()
+            else -> 0xFF8E8E93.toInt()
+        }
+        val subtitle = if (target.status == "CHARGING" && target.powerW >= 0) "实时功率 ${target.powerW} W"
+            else "设备 ${target.stationId}"
+        return ChargeProgressSpec(progress, color, subtitle)
+    }
+
+    internal val progressMilestones = listOf(33, 67)
+
+    @RequiresApi(36)
+    private fun buildProgressStyle(ctx: Context, spec: ChargeProgressSpec): Notification.ProgressStyle =
+        Notification.ProgressStyle()
+            .setProgressTrackerIcon(Icon.createWithResource(ctx, R.drawable.ic_live_dot))
+            .setProgressSegments((listOf(0) + progressMilestones + 100).zipWithNext { start, end ->
+                Notification.ProgressStyle.Segment(end - start).setColor(spec.color)
+            })
+            .setProgressPoints(progressMilestones.map { Notification.ProgressStyle.Point(it).setColor(spec.color) })
+            .setStyledByProgress(true)
+            .setProgress(spec.progress)
+
     fun buildLiveNotification(ctx: Context, target: LiveTarget, nowMs: Long): Notification {
         PushNotifications.ensureChannels(ctx)
 
         val title = "${target.displayName} · ${target.connectorId} 号口"
         val elapsed = target.computeElapsedMinutes(nowMs)
         val charging = target.status == "CHARGING"
+        val progress = progressSpec(target, nowMs)
         val subtitle: String
         val shortChip: String
-        val progressPercent: Int
 
         if (charging) {
             if (elapsed >= 0) {
-                progressPercent = ((minOf(elapsed, CAP_MINUTES) * 100f) / CAP_MINUTES).roundToInt().coerceIn(0, 100)
                 if (elapsed > CAP_MINUTES) {
                     subtitle = "已充 ${durationText(elapsed)}（已超过 12 小时）"
                     shortChip = "超12h"
@@ -275,12 +311,10 @@ object ChargeLiveIslandController {
                     shortChip = compactChip(elapsed)
                 }
             } else {
-                progressPercent = 0
                 subtitle = "正在充电 · 预计最多充 12 小时"
                 shortChip = "充电中"
             }
         } else {
-            progressPercent = if (target.status == "AVAILABLE") 100 else 12
             subtitle = "${statusLabel(target.status)} · 设备 ${target.stationId} · 实况盯口中"
             shortChip = statusChip(target.status)
         }
@@ -312,7 +346,7 @@ object ChargeLiveIslandController {
         val builder = Notification.Builder(ctx, CHANNEL_LIVE_ISLAND)
             .setSmallIcon(R.drawable.ic_stat_kexiaomiao)
             .setLargeIcon(Icon.createWithResource(ctx, R.mipmap.ic_launcher))
-            .setColor(if (charging) 0xFFFF9500.toInt() else 0xFF34C759.toInt())
+            .setColor(progress.color)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setContentIntent(contentIntent)
@@ -324,13 +358,9 @@ object ChargeLiveIslandController {
             .setCategory(Notification.CATEGORY_PROGRESS)
 
         if (Build.VERSION.SDK_INT >= 36) {
-            val style = Notification.ProgressStyle()
-                .setProgressTrackerIcon(Icon.createWithResource(ctx, R.drawable.ic_live_dot))
-                .setProgressSegments(listOf(Notification.ProgressStyle.Segment(100)))
-                .setProgress(progressPercent)
-            builder.setStyle(style)
+            builder.setStyle(buildProgressStyle(ctx, progress)).setSubText(progress.subtitle)
         } else {
-            builder.setProgress(100, progressPercent, false)
+            builder.setProgress(100, progress.progress, false)
             builder.setStyle(Notification.BigTextStyle().bigText(expanded))
         }
 
@@ -339,14 +369,9 @@ object ChargeLiveIslandController {
         builder.addAction(Notification.Action.Builder(actionIcon, "关闭实况", stopPi).build())
 
         if (Build.VERSION.SDK_INT >= 36) {
-            runCatching {
-                builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
-                    .invoke(builder, true)
-            }
             builder.setShortCriticalText(shortChip)
+            builder.extras.putBoolean("android.requestPromotedOngoing", true)
         }
-        builder.extras.putBoolean("android.requestPromotedOngoing", true)
-        builder.extras.putCharSequence("android.shortCriticalText", shortChip)
 
         XiaomiFocusIslandHelper.attachFocusParams(
             ctx = ctx,
@@ -355,8 +380,12 @@ object ChargeLiveIslandController {
             title = title,
             content = subtitle,
             shortChip = shortChip,
-            progress = progressPercent,
-            accentColorHex = if (charging) "#FF9500" else "#34C759",
+            progress = progress.progress,
+            accentColorHex = when (target.status) {
+                "CHARGING" -> "#FF9500"
+                "AVAILABLE" -> "#34C759"
+                else -> "#8E8E93"
+            },
         )
         return builder.build()
     }

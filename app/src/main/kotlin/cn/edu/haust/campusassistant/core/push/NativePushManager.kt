@@ -14,6 +14,7 @@ import android.provider.Settings
 import androidx.annotation.MainThread
 import androidx.core.content.ContextCompat
 import cn.edu.haust.campusassistant.NativePushReceiver
+import cn.edu.haust.campusassistant.core.shortcuts.AppShortcutsManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -54,7 +55,7 @@ data class NativePushStatus(
 
 data class DelayedAlarmTest(val delivery: AlarmDelivery, val triggerAt: Long)
 
-enum class PushSettings { NOTIFICATIONS, BATTERY, EXACT_ALARM, DND }
+enum class PushSettings { NOTIFICATIONS, BATTERY, EXACT_ALARM, DND, PROMOTED_NOTIFICATIONS }
 
 /** Native entry point for reminder scheduling and the system broadcast callbacks. */
 @Singleton
@@ -170,6 +171,7 @@ class NativePushManager @Inject internal constructor(
 
     fun captureNotificationRoute(intent: Intent) {
         val route = intent.getStringExtra(PushContract.EXTRA_ROUTE)?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (intent.action == Intent.ACTION_VIEW) AppShortcutsManager.reportUsed(context, route)
         intent.removeExtra(PushContract.EXTRA_ROUTE)
         routes.value = route
     }
@@ -180,10 +182,8 @@ class NativePushManager @Inject internal constructor(
         val appUri = Uri.fromParts("package", context.packageName, null)
         val appDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, appUri)
         val candidates = when (destination) {
-            PushSettings.NOTIFICATIONS -> listOf(
-                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
-                appDetails,
-            )
+            PushSettings.NOTIFICATIONS, PushSettings.PROMOTED_NOTIFICATIONS ->
+                notificationSettingsIntents(context.packageName, destination, Build.VERSION.SDK_INT) + appDetails
             PushSettings.BATTERY -> buildList {
                 if (!ignoresBatteryOptimizations()) add(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, appUri))
                 add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
@@ -340,3 +340,12 @@ class NativePushManager @Inject internal constructor(
         .put("body", body)
         .put("route", route)
 }
+
+
+internal fun notificationSettingsIntents(packageName: String, destination: PushSettings, sdk: Int): List<Intent> =
+    buildList {
+        if (destination == PushSettings.PROMOTED_NOTIFICATIONS && sdk >= 36) {
+            add(Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        }
+        add(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+    }

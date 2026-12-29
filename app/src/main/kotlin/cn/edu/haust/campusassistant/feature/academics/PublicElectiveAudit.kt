@@ -6,7 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -14,13 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,9 +32,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
@@ -224,150 +227,753 @@ object PublicElectiveCalculator {
     }
 }
 
+enum class PublicElectiveCardMode {
+    COMPACT,
+    EXPANDED,
+    INTERACTIVE,
+}
+
+private fun inProgressWord(courses: List<RoundElectedCourseRef>): String {
+    val hasEnrolled = courses.any { it.source == PublicElectiveSource.ENROLLED }
+    val hasElected = courses.any { it.source == PublicElectiveSource.ELECTED }
+    return when {
+        hasElected && hasEnrolled -> "在修/已选"
+        hasElected -> "已选"
+        else -> "在修"
+    }
+}
+
+private fun PublicElectiveAudit.toResult(): PublicElectiveAuditResult {
+    val mappedBuckets = buckets.map { b ->
+        PublicElectiveBucketResult(
+            id = b.bucket,
+            earnedCredits = b.earnedCredits,
+            inProgressCredits = b.inProgressCredits,
+            projectedCredits = b.projectedCredits,
+            remainingCredits = b.remainingCredits,
+            remainingEarnedOnly = (b.bucket.requiredCredits - b.earnedCredits).coerceAtLeast(0.0),
+            status = b.status,
+            passedCourses = b.passedCourses.map { ref ->
+                RoundElectedCourseRef(ref.code, ref.name, ref.category, ref.credits, ref.term, source = PublicElectiveSource.PASSED)
+            },
+            enrolledCourses = b.enrolledCourses.map { ref ->
+                RoundElectedCourseRef(ref.code, ref.name, ref.category, ref.credits, ref.term, source = PublicElectiveSource.ENROLLED)
+            },
+        )
+    }
+    return PublicElectiveAuditResult(
+        requiredTotal = requiredTotal,
+        earnedCappedTotal = earnedCappedTotal,
+        projectedCappedTotal = projectedCappedTotal,
+        earnedRawTotal = mappedBuckets.sumOf { it.earnedCredits },
+        inProgressRawTotal = mappedBuckets.sumOf { it.inProgressCredits },
+        remainingTotal = remainingTotal,
+        buckets = mappedBuckets,
+        hasGradeHistory = hasGradeHistory,
+    )
+}
+
 @Composable
 fun PublicElectiveCard(
     audit: PublicElectiveAudit,
     modifier: Modifier = Modifier,
+    mode: PublicElectiveCardMode = PublicElectiveCardMode.COMPACT,
+    defaultExpanded: Boolean = true,
+    title: String? = null,
+    activeBucket: PublicElectiveBucketId? = null,
+    onSelectBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
     onOpenElectives: (() -> Unit)? = null,
+    onOpenElectivesForBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
+    onSyncGrades: (() -> Unit)? = null,
+    syncingGrades: Boolean = false,
+) = PublicElectiveCard(
+    audit = audit.toResult(),
+    modifier = modifier,
+    mode = mode,
+    defaultExpanded = defaultExpanded,
+    title = title,
+    activeBucket = activeBucket,
+    onSelectBucket = onSelectBucket,
+    onOpenElectives = onOpenElectives,
+    onOpenElectivesForBucket = onOpenElectivesForBucket,
+    onSyncGrades = onSyncGrades,
+    syncingGrades = syncingGrades,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PublicElectiveCard(
+    audit: PublicElectiveAuditResult,
+    modifier: Modifier = Modifier,
+    mode: PublicElectiveCardMode = PublicElectiveCardMode.COMPACT,
+    defaultExpanded: Boolean = true,
+    title: String? = null,
+    activeBucket: PublicElectiveBucketId? = null,
+    onSelectBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
+    onOpenElectives: (() -> Unit)? = null,
+    onOpenElectivesForBucket: ((PublicElectiveBucketId?) -> Unit)? = null,
+    onSyncGrades: (() -> Unit)? = null,
+    syncingGrades: Boolean = false,
 ) {
     val iris = IrisKeepsake.palette
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val ratio = (audit.projectedCappedTotal / audit.requiredTotal.coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f)
+    val isDark = iris.ground.red < 0.2f && iris.ground.green < 0.2f && iris.ground.blue < 0.2f
+    val doneColor = if (isDark) Color(0xFF34D399) else Color(0xFF16A34A)
+    val missingColor = if (isDark) Color(0xFFFB7185) else Color(0xFFC2354A)
+    val partialColor = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
 
-    IrisCard(modifier = modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "公选课毕业核查（12 学分 · 5 桶）",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = iris.ink,
+    var expanded by rememberSaveable(mode) { mutableStateOf(defaultExpanded) }
+
+    val requiredTotal = audit.requiredTotal.takeIf { it > 0.0 } ?: 12.0
+    val earnedRatio = (audit.earnedCappedTotal / requiredTotal).toFloat().coerceIn(0f, 1f)
+    val inProgCapped = (audit.projectedCappedTotal - audit.earnedCappedTotal).coerceAtLeast(0.0)
+    val inProgRatio = (inProgCapped / requiredTotal).toFloat().coerceIn(0f, (1f - earnedRatio).coerceAtLeast(0f))
+
+    val earnedRaw = audit.earnedRawTotal
+    val inProgRaw = audit.inProgressRawTotal
+    val doneBuckets = audit.doneBuckets
+    val inProgBuckets = audit.inProgressBuckets
+    val missingBuckets = audit.missingBuckets
+    val globalInProgWord = inProgressWord(audit.buckets.flatMap { it.enrolledCourses })
+
+    val totalStatusColor = when {
+        missingBuckets.isNotEmpty() -> missingColor
+        inProgBuckets.isNotEmpty() -> iris.iris
+        else -> doneColor
+    }
+    val totalStatusText = when {
+        missingBuckets.isNotEmpty() -> "缺 ${missingBuckets.size} 类"
+        inProgBuckets.isNotEmpty() -> "${globalInProgWord}可齐"
+        else -> "已全部达标"
+    }
+
+    val openForBucket: (PublicElectiveBucketId?) -> Unit = { bucket ->
+        when {
+            onOpenElectivesForBucket != null -> onOpenElectivesForBucket(bucket)
+            onOpenElectives != null -> onOpenElectives()
+        }
+    }
+    val hasOpenAction = onOpenElectivesForBucket != null || onOpenElectives != null
+
+    fun bucketAccent(b: PublicElectiveBucketResult): Color = when {
+        b.status == BucketProgressStatus.DONE -> doneColor
+        b.status == BucketProgressStatus.IN_PROGRESS -> iris.iris
+        b.earnedCredits > 0.0 || b.inProgressCredits > 0.0 -> partialColor
+        else -> missingColor
+    }
+
+    fun bucketCompactValue(b: PublicElectiveBucketResult): String {
+        val e = fmtCredit(b.earnedCredits)
+        val ip = fmtCredit(b.inProgressCredits)
+        val req = fmtCredit(b.requiredCredits)
+        return when {
+            b.status == BucketProgressStatus.DONE -> "$e/$req ✓"
+            b.status == BucketProgressStatus.IN_PROGRESS -> "$e+$ip/$req ${inProgressWord(b.enrolledCourses)}"
+            b.earnedCredits > 0.0 && b.inProgressCredits > 0.0 -> "$e+$ip/$req 差${fmtCredit(b.remainingCredits)}"
+            b.earnedCredits > 0.0 -> "$e/$req 差${fmtCredit(b.remainingCredits)}"
+            b.inProgressCredits > 0.0 -> "0+$ip/$req 差${fmtCredit(b.remainingCredits)}"
+            else -> "0/$req 未修"
+        }
+    }
+
+    fun bucketPillText(b: PublicElectiveBucketResult): String {
+        val req = fmtCredit(b.requiredCredits)
+        return when {
+            b.status == BucketProgressStatus.DONE -> "${b.shortLabel} ${fmtCredit(b.earnedCredits)}/$req ✓"
+            b.status == BucketProgressStatus.IN_PROGRESS ->
+                "${b.shortLabel} ${fmtCredit(b.earnedCredits)}+${fmtCredit(b.inProgressCredits)}/$req"
+            b.earnedCredits > 0.0 || b.inProgressCredits > 0.0 ->
+                "${b.shortLabel} ${fmtCredit(b.projectedCredits)}/$req"
+            else -> "${b.shortLabel} 缺${fmtCredit(b.remainingCredits)}"
+        }
+    }
+
+    IrisCard(modifier = modifier.fillMaxWidth(), shape = CouiShape(20.dp, 2.5f)) {
+        when (mode) {
+            PublicElectiveCardMode.INTERACTIVE -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = title ?: "公选课缺口核查（点类型筛选）",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = iris.ink,
+                        )
+                        Text(
+                            text = buildString {
+                                append("已修").append(fmtCredit(earnedRaw))
+                                if (inProgRaw > 0.0) append("+$globalInProgWord").append(fmtCredit(inProgRaw))
+                                append(" / ").append(fmtCredit(requiredTotal)).append("分")
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = iris.iris,
+                        )
+                    }
+
+                    DualSegmentBar(
+                        earnedRatio = earnedRatio,
+                        inProgRatio = inProgRatio,
+                        earnedColor = doneColor,
+                        inProgColor = iris.iris,
+                        trackColor = iris.chip,
+                        height = 5.dp,
                     )
-                    Text(
-                        text = if (audit.remainingTotal <= 1e-6) {
-                            "5 个公选类别已全部达标（已修 ${fmtCredit(audit.earnedCappedTotal)} / 预计 ${fmtCredit(audit.projectedCappedTotal)}）"
-                        } else {
-                            "已修 ${fmtCredit(audit.earnedCappedTotal)} · 预计 ${fmtCredit(audit.projectedCappedTotal)} / ${fmtCredit(audit.requiredTotal)} 学分 · 仍缺 ${fmtCredit(audit.remainingTotal)} 学分"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = iris.grey,
-                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        audit.buckets.forEach { b ->
+                            val accent = bucketAccent(b)
+                            val selected = activeBucket == b.id
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) accent else accent.copy(alpha = 0.12f),
+                                border = BorderStroke(
+                                    width = if (selected) 1.dp else 0.75.dp,
+                                    color = if (selected) accent else accent.copy(alpha = 0.30f),
+                                ),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onSelectBucket?.invoke(if (selected) null else b.id) },
+                            ) {
+                                Text(
+                                    text = bucketPillText(b),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) Color.White else accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    if (!audit.hasGradeHistory) {
+                        SyncHintBox(
+                            text = "尚未同步历年成绩，当前仅统计本学期课程。",
+                            syncing = syncingGrades,
+                            onSyncGrades = onSyncGrades,
+                        )
+                    }
                 }
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) "收起公选核查" else "展开公选核查",
-                    tint = iris.grey,
-                )
             }
 
-            LinearProgressIndicator(
-                progress = { ratio },
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-                color = if (audit.remainingTotal <= 1e-6) iris.hueTeal else iris.iris,
-                trackColor = iris.chip,
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                audit.buckets.forEach { b ->
-                    val accent = when (b.status) {
-                        BucketProgressStatus.DONE -> iris.hueTeal
-                        BucketProgressStatus.IN_PROGRESS -> iris.iris
-                        BucketProgressStatus.MISSING -> iris.hueApricot
+            PublicElectiveCardMode.EXPANDED -> {
+                val coveredBuckets = audit.buckets.filter { it.earnedCredits > 0.0 || it.inProgressCredits > 0.0 }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(15.dp),
+                    verticalArrangement = Arrangement.spacedBy(11.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = title ?: "公选课毕业学分进度",
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = iris.ink,
+                        )
+                        StatusBadgePill(totalStatusText, totalStatusColor)
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = buildAnnotatedString {
+                                append("已修 ")
+                                withStyle(SpanStyle(color = doneColor, fontWeight = FontWeight.Bold)) {
+                                    append(fmtCredit(earnedRaw))
+                                }
+                                if (inProgRaw > 0.0) {
+                                    append(" + $globalInProgWord ")
+                                    withStyle(SpanStyle(color = iris.iris, fontWeight = FontWeight.Bold)) {
+                                        append(fmtCredit(inProgRaw))
+                                    }
+                                }
+                                append(" / ")
+                                withStyle(SpanStyle(color = iris.ink, fontWeight = FontWeight.Bold)) {
+                                    append("${fmtCredit(requiredTotal)} 学分")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = iris.slate,
+                        )
+                        Text(
+                            text = if (audit.remainingTotal > 1e-6) "仍缺 ${fmtCredit(audit.remainingTotal)} 学分" else "5 类均已覆盖",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = iris.slate,
+                        )
+                    }
+
+                    DualSegmentBar(
+                        earnedRatio = earnedRatio,
+                        inProgRatio = inProgRatio,
+                        earnedColor = doneColor,
+                        inProgColor = iris.iris,
+                        trackColor = iris.chip,
+                        height = 7.dp,
+                    )
+
                     Surface(
-                        modifier = Modifier.weight(1f),
-                        shape = CouiShape(12.dp, 2.5f),
-                        color = accent.copy(alpha = 0.10f),
-                        border = BorderStroke(0.75.dp, accent.copy(alpha = 0.25f)),
+                        shape = RoundedCornerShape(14.dp),
+                        color = iris.ground,
+                        border = BorderStroke(0.75.dp, iris.hairline),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.fillMaxWidth().padding(11.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = b.bucket.shortLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = iris.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${fmtCredit(b.projectedCredits)}/${fmtCredit(b.bucket.requiredCredits)}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                color = accent,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    audit.buckets.forEach { b ->
-                        val (icon, tint, statusText) = when (b.status) {
-                            BucketProgressStatus.DONE -> Triple(Icons.Rounded.CheckCircle, iris.hueTeal, "已达标")
-                            BucketProgressStatus.IN_PROGRESS -> Triple(Icons.Rounded.Schedule, iris.iris, "在修达标")
-                            BucketProgressStatus.MISSING -> Triple(Icons.Rounded.WarningAmber, iris.hueApricot, "缺 ${fmtCredit(b.remainingCredits)} 学分")
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = iris.ground,
-                            border = BorderStroke(0.75.dp, iris.hairline),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
-                                        Text(b.bucket.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = iris.ink)
-                                    }
-                                    Text(statusText, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tint)
-                                }
-                                val allRefs = b.passedCourses + b.enrolledCourses
-                                if (allRefs.isEmpty()) {
-                                    Text("暂无已修或在修课程", style = MaterialTheme.typography.labelSmall, color = iris.grey)
-                                } else {
-                                    allRefs.forEach { ref ->
-                                        Text(
-                                            text = "• ${ref.name}（${fmtCredit(ref.credits)} 学分${if (ref.inProgress) " · 在修" else ""}）",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = iris.body,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "已达标 / 本学期在修或已选补齐",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = iris.ink,
+                                )
+                                Text(
+                                    text = "${coveredBuckets.size} / ${audit.buckets.size} 类",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = iris.grey,
+                                )
+                            }
+                            if (coveredBuckets.isEmpty()) {
+                                Text(
+                                    text = "暂未检测到已修或本学期在修的公选课。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = iris.grey,
+                                )
+                            } else {
+                                coveredBuckets.forEach { b ->
+                                    val accent = bucketAccent(b)
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = iris.card,
+                                        border = BorderStroke(0.75.dp, iris.hairline),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = b.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = iris.ink,
+                                                    modifier = Modifier.weight(1f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = bucketCompactValue(b),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = accent,
+                                                )
+                                            }
+                                            if (b.passedCourses.isNotEmpty() || b.enrolledCourses.isNotEmpty()) {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    b.passedCourses.forEach { ref ->
+                                                        CourseTagChip("已修 · ${ref.name} (${fmtCredit(ref.credits)}分)", enrolled = false)
+                                                    }
+                                                    b.enrolledCourses.forEach { ref ->
+                                                        val prefix = if (ref.source == PublicElectiveSource.ELECTED) "已选" else "在修"
+                                                        CourseTagChip("$prefix · ${ref.name} (${fmtCredit(ref.credits)}分)", enrolled = true)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+
+                    if (missingBuckets.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = iris.ground,
+                            border = BorderStroke(0.75.dp, iris.hairline),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(11.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "仍缺未选（毕业前需补齐）",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = iris.ink,
+                                    )
+                                    Text(
+                                        text = "${missingBuckets.size} 类待补",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = missingColor,
+                                    )
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    missingBuckets.forEach { b ->
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = missingColor.copy(alpha = 0.14f),
+                                            border = BorderStroke(0.75.dp, missingColor.copy(alpha = 0.35f)),
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable(enabled = hasOpenAction) { openForBucket(b.id) },
+                                        ) {
+                                            Text(
+                                                text = "${b.shortLabel} 差 ${fmtCredit(b.remainingCredits)} 分",
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                fontWeight = FontWeight.Bold,
+                                                color = missingColor,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!audit.hasGradeHistory) {
+                        SyncHintBox(
+                            text = "尚未同步历年成绩，无法排除已修公选课。",
+                            syncing = syncingGrades,
+                            onSyncGrades = onSyncGrades,
+                        )
+                    }
+
+                    if (hasOpenAction) {
+                        LiquidButton(
+                            text = if (missingBuckets.isNotEmpty()) "去选课中心补齐缺口" else "前往选课中心",
+                            onClick = { openForBucket(missingBuckets.firstOrNull()?.id) },
+                            primary = true,
+                            height = 40.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
 
-            if (onOpenElectives != null) {
-                LiquidButton(
-                    text = if (audit.remainingTotal > 1e-6) "前往教务选课中心补选公选课" else "打开教务直连选课中心",
-                    onClick = onOpenElectives,
-                    primary = false,
-                    height = 38.dp,
-                    modifier = Modifier.fillMaxWidth(),
+            PublicElectiveCardMode.COMPACT -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { expanded = !expanded }
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(iris.irisTint)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "公选",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = iris.iris,
+                                )
+                            }
+                            Text(
+                                text = title ?: "公选课毕业学分进度",
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = iris.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                imageVector = if (expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.ChevronRight,
+                                contentDescription = if (expanded) "收起公选核查" else "展开公选核查",
+                                tint = iris.grey,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        if (hasOpenAction) {
+                            Text(
+                                text = "去选课 ›",
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = iris.iris,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { openForBucket(missingBuckets.firstOrNull()?.id) }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = buildAnnotatedString {
+                                append("已修通过 ")
+                                withStyle(SpanStyle(color = doneColor, fontWeight = FontWeight.Bold)) {
+                                    append(fmtCredit(earnedRaw))
+                                }
+                                if (inProgRaw > 0.0) {
+                                    append(" + $globalInProgWord ")
+                                    withStyle(SpanStyle(color = iris.iris, fontWeight = FontWeight.Bold)) {
+                                        append(fmtCredit(inProgRaw))
+                                    }
+                                }
+                                append(" / ")
+                                withStyle(SpanStyle(color = iris.ink, fontWeight = FontWeight.Bold)) {
+                                    append("${fmtCredit(requiredTotal)} 学分")
+                                }
+                                append("（${doneBuckets.size}/${audit.buckets.size} 类达标）")
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = iris.slate,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        StatusBadgePill(totalStatusText, totalStatusColor)
+                    }
+
+                    if (expanded) {
+                        val rows = audit.buckets.chunked(2)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rows.forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    pair.forEach { b ->
+                                        val accent = bucketAccent(b)
+                                        val eRatio = (b.earnedCredits / b.requiredCredits).toFloat().coerceIn(0f, 1f)
+                                        val iRatio = (b.inProgressCredits / b.requiredCredits)
+                                            .toFloat()
+                                            .coerceIn(0f, (1f - eRatio).coerceAtLeast(0f))
+                                        val earnedBarColor = if (b.status == BucketProgressStatus.DONE) doneColor else partialColor
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = b.label,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = iris.ink,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f).padding(end = 4.dp),
+                                                )
+                                                Text(
+                                                    text = bucketCompactValue(b),
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 11.sp,
+                                                        fontFeatureSettings = "tnum",
+                                                    ),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = accent,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            DualSegmentBar(
+                                                earnedRatio = eRatio,
+                                                inProgRatio = iRatio,
+                                                earnedColor = earnedBarColor,
+                                                inProgColor = iris.iris,
+                                                trackColor = iris.chip,
+                                                height = 5.dp,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SyncHintBox(
+                            text = if (audit.hasGradeHistory) {
+                                "直读教务「课程类别」精准归类 · 仅本机内存计算，退出登录即清空"
+                            } else {
+                                "尚未同步历年成绩，当前仅统计本学期课程。"
+                            },
+                            syncing = syncingGrades,
+                            onSyncGrades = if (!audit.hasGradeHistory) onSyncGrades else null,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusBadgePill(text: String, accent: Color) {
+    Surface(
+        shape = CircleShape,
+        color = accent.copy(alpha = 0.14f),
+        border = BorderStroke(0.75.dp, accent.copy(alpha = 0.28f)),
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Bold,
+            color = accent,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun DualSegmentBar(
+    earnedRatio: Float,
+    inProgRatio: Float,
+    earnedColor: Color,
+    inProgColor: Color,
+    trackColor: Color,
+    height: androidx.compose.ui.unit.Dp,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(CircleShape)
+            .background(trackColor),
+    ) {
+        if (earnedRatio > 0.001f) {
+            Box(
+                Modifier
+                    .weight(earnedRatio)
+                    .fillMaxHeight()
+                    .background(earnedColor),
+            )
+        }
+        if (inProgRatio > 0.001f) {
+            Box(
+                Modifier
+                    .weight(inProgRatio)
+                    .fillMaxHeight()
+                    .background(inProgColor),
+            )
+        }
+        val rest = (1f - earnedRatio - inProgRatio).coerceAtLeast(0f)
+        if (rest > 0.001f) {
+            Box(Modifier.weight(rest).fillMaxHeight())
+        }
+    }
+}
+
+@Composable
+private fun CourseTagChip(text: String, enrolled: Boolean) {
+    val iris = IrisKeepsake.palette
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (enrolled) iris.irisTint else iris.chip,
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            fontWeight = FontWeight.Medium,
+            color = if (enrolled) iris.iris else iris.body,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun SyncHintBox(
+    text: String,
+    syncing: Boolean,
+    onSyncGrades: (() -> Unit)?,
+) {
+    val iris = IrisKeepsake.palette
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = iris.ground,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                color = iris.grey,
+                modifier = Modifier.weight(1f),
+            )
+            if (onSyncGrades != null) {
+                Text(
+                    text = if (syncing) "同步中…" else "同步成绩",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = iris.iris,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = !syncing) { onSyncGrades() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
         }

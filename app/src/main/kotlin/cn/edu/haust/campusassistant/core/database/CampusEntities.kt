@@ -17,6 +17,8 @@ data class CourseEntity(
     val isExperiment: Boolean,
     val credits: Double?,
     val fetchedAtEpochMs: Long,
+    val code: String = "",
+    val category: String = "",
 )
 
 @Entity(tableName = "grades")

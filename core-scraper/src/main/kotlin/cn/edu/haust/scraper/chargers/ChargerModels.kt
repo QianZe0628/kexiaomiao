@@ -10,6 +10,11 @@ import kotlin.math.sqrt
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.time.Instant
 
 @Serializable
 data class ChargerConnector(
@@ -89,6 +94,31 @@ data class ChargerSiteRow(
     val lng: Double?,
     val full: Boolean,
     val stationIds: List<String> = emptyList(),
+    val jump: ChargerJump? = null,
+)
+
+@Serializable
+data class ChargerAnnouncementItem(val title: String, val imageUrl: String = "", val linkUrl: String = "",
+    val label: String = "notice", val campaignId: Long? = null, val adSlot: Int? = null)
+
+@Serializable
+data class ChargerSiteContentItem(
+    val bannerImage: String = "", val bannerTitle: String = "", val rate: String = "",
+    val rateDetails: List<String> = emptyList(), val noticeImage: String = "", val noticeTitle: String = "充电须知",
+    val noticeLines: List<String> = emptyList(),
+)
+
+@Serializable
+data class ChargerAppConfig(
+    val announcements: List<ChargerAnnouncementItem> = emptyList(),
+    val siteContent: ChargerSiteContentItem = ChargerSiteContentItem(),
+    val siteContentByProvider: Map<String, ChargerSiteContentItem> = emptyMap(),
+) {
+    fun siteContentFor(provider: String): ChargerSiteContentItem = siteContentByProvider[provider] ?: siteContent
+}
+
+data class ChargeDescription(
+    val minutes: Int?, val percent: Int, val overtime: Boolean, val elapsed: String, val remaining: String, val sub: String,
 )
 
 enum class ChargerSortMode(val label: String) {
@@ -137,19 +167,102 @@ object ChargerCore {
         else -> null
     }
 
+    fun zoneDetailLabel(zone: String?): String? = when (zone) {
+        "north" -> "北侧区"
+        "south" -> "南侧区"
+        else -> null
+    }
+
     fun favKeyOf(provider: String, rawName: String, areaId: String? = null): String {
         if (provider.isBlank() || rawName.isBlank()) return ""
         return "$provider|$rawName|${areaId.orEmpty()}"
     }
 
+    fun notifyPortKeyOf(provider: String, stationId: String, connectorId: String?): String =
+        if (provider.isEmpty() || stationId.isEmpty() || connectorId.isNullOrEmpty()) ""
+        else "port:$provider:$stationId:$connectorId"
+
+    fun pinLabel(connectorId: Any?): String = connectorId?.toString()?.ifEmpty { "—" } ?: "—"
+
+    fun describeCharge(connector: ChargerConnector?, nowMs: Long = System.currentTimeMillis()): ChargeDescription {
+        val elapsed = connector?.elapsedMinutes
+        val minutes = if (elapsed != null) elapsed.takeIf { it.isFinite() && it >= 0 }?.toInt()
+        else connector?.chargingSince?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+            ?.let { ((nowMs - it).coerceAtLeast(0L) / 60_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() }
+        if (minutes == null) return ChargeDescription(null, 0, false, "时长未知", "", "预计最多充 12 小时")
+        val overtime = minutes > CAP_MINUTES
+        val remaining = durationText((CAP_MINUTES - minutes).coerceAtLeast(0))
+        return ChargeDescription(minutes, capProgress(minutes.toDouble()), overtime, durationText(minutes),
+            if (overtime) "" else remaining, if (overtime) "已超过预计的 12 小时" else "预计最多剩余 $remaining")
+    }
+
+    fun recommendPort(connectors: List<ChargerConnector>?): String =
+        connectors.orEmpty().firstOrNull { it.status == "AVAILABLE" }?.let { pinLabel(it.connectorId) }.orEmpty()
+
+    fun deviceLongestCharging(connectors: List<ChargerConnector>?, nowMs: Long = System.currentTimeMillis()): ChargeDescription? =
+        connectors.orEmpty().asSequence().filter { it.status == "CHARGING" }.map { describeCharge(it, nowMs) }
+            .filter { (it.minutes ?: 0) > 0 }.maxByOrNull { it.minutes ?: 0 }
+
+    fun validCoordinates(lat: Double?, lng: Double?) = lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0
+
+    fun withDistances(rows: List<ChargerSiteRow>, lat: Double?, lng: Double?): List<ChargerSiteRow> {
+        if (!validCoordinates(lat, lng)) return rows
+        return rows.map { row ->
+            if (validCoordinates(row.lat, row.lng)) row.copy(distanceMeters = haversineMeters(lat!!, lng!!, row.lat!!, row.lng!!)) else row
+        }
+    }
+
+    fun checkedHttpsUrl(value: String, relativeImage: Boolean = false): String {
+        val text = value.trim()
+        val url = if (relativeImage && text.startsWith('/') && !text.startsWith("//")) "https://charge.qianze.top$text" else text
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        return url.takeIf { uri?.scheme.equals("https", ignoreCase = true) && !uri?.host.isNullOrBlank() &&
+            uri?.rawUserInfo == null && '\\' !in url }.orEmpty()
+    }
+
+    fun parseAppConfig(raw: String): ChargerAppConfig? {
+        val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+        fun JsonObject?.text(key: String) = (this?.get(key) as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+        fun JsonObject?.obj(key: String) = this?.get(key) as? JsonObject
+        fun lines(text: String) = text.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        val carousel = root.obj("carousel")
+        val items = if (carousel.text("enabled") == "true") (carousel?.get("items") as? JsonArray).orEmpty() else emptyList()
+        val announcements = items.mapNotNull { node ->
+            val item = node as? JsonObject ?: return@mapNotNull null
+            val title = item.text("title")
+            val image = checkedHttpsUrl(item.text("image"), true)
+            if (title.isEmpty() && image.isEmpty()) return@mapNotNull null
+            val link = checkedHttpsUrl(item.text("link"))
+            val ad = item.text("label") == "ad"
+            val campaign = item.text("campaignId").toLongOrNull()?.takeIf { ad && link.isNotEmpty() && it in 1L..9_007_199_254_740_991L }
+            val slot = item.text("adSlot").toIntOrNull()?.takeIf { it in 1..3 && campaign != null }
+            ChargerAnnouncementItem(title, image, link, if (ad) "ad" else "notice", campaign?.takeIf { slot != null }, slot)
+        }.toMutableList()
+        val legacy = root.obj("announcement").text("text")
+        if (legacy.isNotEmpty() && announcements.none { it.title == legacy }) announcements += ChargerAnnouncementItem(legacy)
+        val banner = root.obj("siteBanner")
+        val notices = root.obj("chargeNotice")
+        val banners = root.obj("siteBannerByProvider")
+        val providerNotices = root.obj("chargeNoticeByProvider")
+        fun content(b: JsonObject?, n: JsonObject?) = ChargerSiteContentItem(
+            checkedHttpsUrl(b.text("url"), true), b.text("title"), b.text("rate"), lines(b.text("rateDetail")),
+            checkedHttpsUrl(n.text("image"), true), n.text("title").ifBlank { "充电须知" }, lines(n.text("text")))
+        val providers = (banners?.keys.orEmpty() + providerNotices?.keys.orEmpty()).associateWith { provider ->
+            content(banners.obj(provider) ?: banner, providerNotices.obj(provider) ?: notices)
+        }
+        return ChargerAppConfig(announcements, content(banner, notices), providers)
+    }
+
     fun parseStationListJson(rawJson: String): ChargerStationListResponse? = try {
-        json.decodeFromString<ChargerStationListResponse>(rawJson)
+        (json.parseToJsonElement(rawJson) as? JsonObject)?.takeIf { it["items"] is JsonArray }
+            ?.let { json.decodeFromString<ChargerStationListResponse>(rawJson) }
     } catch (_: SerializationException) {
         null
     }
 
     fun parseSiteDetailJson(rawJson: String): ChargerSiteDetailResponse? = try {
-        json.decodeFromString<ChargerSiteDetailResponse>(rawJson)
+        (json.parseToJsonElement(rawJson) as? JsonObject)?.takeIf { it["devices"] is JsonArray }
+            ?.let { json.decodeFromString<ChargerSiteDetailResponse>(rawJson) }
     } catch (_: SerializationException) {
         null
     }
@@ -173,8 +286,8 @@ object ChargerCore {
             val maxElapsed = group.mapNotNull { it.maxElapsedMinutes?.toInt() }.maxOrNull()
             val lat = group.firstNotNullOfOrNull { it.lat }
             val lng = group.firstNotNullOfOrNull { it.lng }
-            val dist = if (userLat != null && userLng != null && lat != null && lng != null) {
-                haversineMeters(userLat, userLng, lat, lng)
+            val dist = if (validCoordinates(userLat, userLng) && validCoordinates(lat, lng)) {
+                haversineMeters(userLat!!, userLng!!, lat!!, lng!!)
             } else {
                 group.firstNotNullOfOrNull { it.distanceMeters?.roundToInt() }
             }
@@ -196,6 +309,7 @@ object ChargerCore {
                 lng = lng,
                 full = total > 0 && free <= 0,
                 stationIds = group.map { it.stationId }.distinct(),
+                jump = group.firstNotNullOfOrNull { it.jump },
             )
         }
     }
@@ -224,18 +338,42 @@ object ChargerCore {
         return ((used.toDouble() / totalPorts) * 100.0).roundToInt().coerceIn(0, 100)
     }
 
-    fun occupancyHint(row: ChargerSiteRow): String {
-        if (row.totalPorts <= 0) return "离线 / 无端口"
-        if (row.freePorts <= 0) {
-            val max = row.maxElapsedMinutes
-            return if (max != null && max > 0) "已满 · 最久已充 ${durationText(max)}" else "已满"
-        }
-        val pct = occupancyPercent(row.totalPorts, row.freePorts)
+    fun fullStationHint(maxElapsedMinutes: Int?): String {
+        if (maxElapsedMinutes == null || maxElapsedMinutes < 0) return "已满 · 无空闲口"
+        if (maxElapsedMinutes == 0) return "有插口刚起充 · 预计最多再 12 小时"
+        if (maxElapsedMinutes > CAP_MINUTES) return "最久已充 ${durationText(maxElapsedMinutes)}（已超过 12 小时）"
+        val remain = (CAP_MINUTES - maxElapsedMinutes).coerceAtLeast(0)
+        if (remain <= 0) return "有插口已充 12 小时 · 预计最多充 12 小时"
+        return "最久已充 ${durationText(maxElapsedMinutes)} · 预计最多再 ${durationText(remain)}"
+    }
+
+    fun occupancyLabel(totalPorts: Int, freePorts: Int): String {
+        if (totalPorts <= 0) return "未接入插口数据"
+        if (freePorts <= 0) return "已满 · 无空闲口"
+        val pct = occupancyPercent(totalPorts, freePorts)
         return when {
-            pct >= 90 -> "车位紧张"
-            pct >= 65 -> "余位适中"
-            else -> "空闲充足"
+            pct >= 90 -> "${pct}% 紧张占用"
+            pct < 60 -> "车位极充裕 · 推荐前往"
+            else -> "${pct}% 占用"
         }
+    }
+
+    fun occupancyHint(row: ChargerSiteRow): String {
+        if (row.totalPorts <= 0) return "未接入插口数据"
+        if (row.freePorts <= 0) return fullStationHint(row.maxElapsedMinutes)
+        return occupancyLabel(row.totalPorts, row.freePorts)
+    }
+
+    fun elapsedLabel(elapsedMinutes: Int?): String {
+        if (elapsedMinutes == null || elapsedMinutes < 0) return "充电时长未知"
+        if (elapsedMinutes > CAP_MINUTES) return "已充 ${durationText(elapsedMinutes)}（已超过 12 小时）"
+        return "已充 ${durationText(elapsedMinutes)} · 预计最多充 12 小时"
+    }
+
+    fun shortDistanceLabel(meters: Int?): String {
+        if (meters == null || meters < 0 || meters >= UNKNOWN_DISTANCE) return "—"
+        if (meters < 1000) return "$meters m"
+        return String.format(java.util.Locale.ROOT, "%.1f km", meters / 1000.0)
     }
 
     fun distanceLabel(meters: Int?): String {

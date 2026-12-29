@@ -15,7 +15,10 @@ import cn.edu.haust.campusassistant.core.designsystem.KeXiaoMiaoTheme
 import cn.edu.haust.campusassistant.data.ChargerSnapshot
 import cn.edu.haust.campusassistant.feature.chargers.ChargersContent
 import cn.edu.haust.campusassistant.feature.chargers.ChargersUiState
+import cn.edu.haust.scraper.chargers.ChargerAppConfig
 import cn.edu.haust.scraper.chargers.ChargerConnector
+import cn.edu.haust.scraper.chargers.ChargerJump
+import cn.edu.haust.scraper.chargers.ChargerSiteContentItem
 import cn.edu.haust.scraper.chargers.ChargerSiteDetailResponse
 import cn.edu.haust.scraper.chargers.ChargerSiteRow
 import cn.edu.haust.scraper.chargers.ChargerStationItem
@@ -53,6 +56,7 @@ class ChargersVisualParityTest {
                 lat = 34.607,
                 lng = 112.416,
                 full = false,
+                jump = ChargerJump("双新电器", "wx1234567890"),
             ),
             ChargerSiteRow(
                 key = "isfdz|河科大小北门大功率1|a2",
@@ -79,36 +83,55 @@ class ChargersVisualParityTest {
                 provider = "zzsx",
                 totalPorts = 10,
                 freePorts = 4,
-                chargingPorts = 6,
+                chargingPorts = 4,
+                generatedAt = "2026-12-29T04:05:00Z",
                 devices = listOf(
                     ChargerStationItem(
                         provider = "zzsx",
                         stationId = "QY8-01",
                         name = "河科大开元校区乾园8",
+                        zone = "north",
                         totalPorts = 10,
                         freePorts = 4,
+                        chargingPorts = 4,
+                        jump = ChargerJump("双新电器", "wx1234567890"),
                         connectors = listOf(
                             ChargerConnector("01", "AVAILABLE"),
-                            ChargerConnector("02", "CHARGING", elapsedMinutes = 180.0),
-                            ChargerConnector("03", "CHARGING", elapsedMinutes = 420.0),
+                            ChargerConnector("02", "CHARGING", elapsedMinutes = 120.0, chargingSince = "2026-12-29T02:05:00Z"),
+                            ChargerConnector("03", "CHARGING", elapsedMinutes = 420.0, chargingSince = "2026-12-28T21:05:00Z"),
                             ChargerConnector("04", "AVAILABLE"),
                             ChargerConnector("05", "FAULT"),
                             ChargerConnector("06", "OFFLINE"),
+                            ChargerConnector("07", "CHARGING", elapsedMinutes = 300.0),
+                            ChargerConnector("08", "AVAILABLE"),
+                            ChargerConnector("09", "CHARGING", elapsedMinutes = 540.0),
+                            ChargerConnector("10", "AVAILABLE"),
                         ),
                     ),
                 ),
             )
         } else null
+        val config = ChargerAppConfig(
+            siteContent = ChargerSiteContentItem(
+                bannerTitle = "校内电动自行车安全充电提示",
+                rate = "约 0.55 元/度 · 充满自停",
+                rateDetails = listOf("按实际充电功率阶梯计费，预付费退余款", "单次充电上限 12 小时自动断电保护"),
+                noticeTitle = "充电须知",
+                noticeLines = listOf("请确认插口指示灯亮起后再离开", "状态存在数秒采集延迟，以现场为准"),
+            ),
+        )
         return ChargersUiState(
             snapshot = ChargerSnapshot(
                 rows = rows,
-                totalStations = 81,
-                totalDevices = 176,
-                totalPorts = 1752,
-                freePorts = 642,
-                chargingPorts = 1088,
+                totalStations = 2,
+                totalDevices = 5,
+                totalPorts = 46,
+                freePorts = 12,
+                chargingPorts = 34,
                 ageSec = 14,
+                syncedAt = "2026-12-29T04:05:00Z",
             ),
+            appConfig = config,
             favorites = setOf(rows[0].key),
             selectedSite = if (withDetail) rows[0] else null,
             siteDetail = detail,
@@ -125,13 +148,13 @@ class ChargersVisualParityTest {
             }
         }
         composeRule.onNodeWithText("充电桩").assertIsDisplayed()
-        composeRule.onNodeWithText("服务公告").assertIsDisplayed()
         composeRule.onNodeWithText("开元校区").assertIsDisplayed()
         composeRule.onNodeWithText("电桩遥测在线").assertIsDisplayed()
+        composeRule.onNodeWithText("有空闲").assertIsDisplayed()
         composeRule.onNodeWithText("乾园8号楼").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chargers_list_light.png")
 
-        composeRule.onNodeWithText("仅空闲").performClick()
+        composeRule.onNodeWithText("有空闲").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("乾园8号楼").assertIsDisplayed()
     }
@@ -145,8 +168,30 @@ class ChargersVisualParityTest {
                 }
             }
         }
-        composeRule.onNodeWithText("设备 QY8-01").assertIsDisplayed()
-        composeRule.onNodeWithText("推荐 01 号口").assertIsDisplayed()
+        composeRule.onNodeWithText("QY8-01").assertIsDisplayed()
+        composeRule.onNodeWithText("北侧区").assertIsDisplayed()
+        composeRule.onNodeWithText("推荐 01 号").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chargers_detail_dark.png")
+    }
+
+    @Test
+    fun chargersPortDetail_darkTheme() {
+        val state = sampleState(withDetail = true)
+        val device = state.siteDetail!!.devices.first()
+        val chargingPort = device.connectors!!.first { it.connectorId == "03" }
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = true) {
+                Box(Modifier.fillMaxSize().background(IrisKeepsake.palette.ground)) {
+                    ChargersContent(
+                        state = state,
+                        initialPort = device to chargingPort,
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("充电详情").assertIsDisplayed()
+        composeRule.onNodeWithText("这个口空了提醒我一次").assertIsDisplayed()
+        composeRule.onNodeWithText("复制设备与插口号").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chargers_port_detail_dark.png")
     }
 }
