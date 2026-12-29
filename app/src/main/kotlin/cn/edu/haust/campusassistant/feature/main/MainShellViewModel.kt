@@ -240,12 +240,25 @@ class MainShellViewModel @Inject constructor(
         runWork { refreshData(showResult = true) }
     }
 
+    private fun cancelSilentWebAuthIfActive() {
+        val activeWebAuth = webAuth.value
+        val pending = interactive
+        if (activeWebAuth?.silentOnly == true || pending?.silent == true) {
+            interactive = null
+            webAuthState.value = null
+            pending?.onSilentComplete?.invoke(false)
+            authController.cancel()
+        }
+    }
+
     fun openLogin() {
-        if (activity.value.starting || activity.value.changingAccount) return
+        if (activity.value.changingAccount) return
+        cancelSilentWebAuthIfActive()
         loginState.value = CampusLoginState(visible = true, username = data.value.username)
     }
 
     fun closeLogin() {
+        cancelSilentWebAuthIfActive()
         if (login.value.submitting || webAuth.value != null) return
         interactive = null
         loginState.value = CampusLoginState()
@@ -258,14 +271,15 @@ class MainShellViewModel @Inject constructor(
     }
 
     fun loginWithPassword(username: String, password: String, remember: Boolean) {
+        cancelSilentWebAuthIfActive()
         if (!login.value.visible || login.value.submitting || webAuth.value != null) return
         val trimmed = username.trim()
         if (trimmed.isBlank() || password.isEmpty()) {
             loginState.update { it.copy(error = "请输入学号和密码") }
             return
         }
+        loginState.update { it.copy(username = trimmed, submitting = true, statusText = "正在连接统一身份认证…", error = null) }
         replaceWork {
-            loginState.update { it.copy(username = trimmed, submitting = true, statusText = "正在连接统一身份认证…", error = null) }
             var keepSubmitting = false
             try {
                 val result = repository.login(trimmed, password, remember)
@@ -303,6 +317,7 @@ class MainShellViewModel @Inject constructor(
     }
 
     fun openManualLogin(username: String) {
+        cancelSilentWebAuthIfActive()
         if (!login.value.visible || login.value.submitting || webAuth.value != null) return
         val expected = username.trim().ifBlank { data.value.username }
         loginState.update { it.copy(username = expected, submitting = true, statusText = "正在打开统一身份认证…", error = null) }
