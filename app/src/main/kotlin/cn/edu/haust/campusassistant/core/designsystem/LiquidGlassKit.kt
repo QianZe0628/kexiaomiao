@@ -266,8 +266,8 @@ fun LiquidFloatingSideRail(
                 bottomEnd = if (position == SideRailPosition.LEFT) 16.dp else 4.dp,
             )
             val handleChrome = when {
-                useLiquid && backdrop != null -> Modifier.drawBackdrop(
-                    backdrop = backdrop,
+                useLiquid -> Modifier.drawBackdrop(
+                    backdrop = backdrop!!,
                     shape = { handleShape },
                     effects = {
                         blur(4.dp.toPx())
@@ -393,8 +393,8 @@ fun LiquidFloatingSideRail(
             }
 
             val chromeModifier = when {
-                useLiquid && backdrop != null -> Modifier.drawBackdrop(
-                    backdrop = backdrop,
+                useLiquid -> Modifier.drawBackdrop(
+                    backdrop = backdrop!!,
                     shape = { railShape },
                     effects = {
                         blur(4.5.dp.toPx())
