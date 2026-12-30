@@ -154,7 +154,7 @@ internal fun ChargerSiteDetailScreen(
         ids.ifEmpty { row.stationIds }
     }
     val navTarget = "${row.campus().fullName} ${row.name}"
-    val navPoint = remember(row.lat, row.lng) { stationNavigationPoint(row.lat, row.lng) }
+    val navPoint = remember(row.name, row.lat, row.lng) { stationNavigationPoint(row.lat, row.lng, row.name) }
 
     val zones = listOf("all", "north", "south")
     val splitZones = remember(detail) {

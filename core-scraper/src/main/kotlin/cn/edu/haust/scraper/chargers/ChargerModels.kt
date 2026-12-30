@@ -1,5 +1,7 @@
 package cn.edu.haust.scraper.chargers
 
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
@@ -148,6 +150,22 @@ object ChargerCore {
     private val ruleTeaching = Regex("""^河科大开元校区(致远楼|文科\d+号楼)(\d*)$""")
     private val ruleGeneric = Regex("""^河科大(?:开元校区)?(.+)$""")
 
+    // Calibrated WGS-84 charger station centers aligned with android-kexiaomiao campus-map.ts (lat to lng).
+    val CALIBRATED_CHARGER_CENTERS: Map<String, Pair<Double, Double>> = mapOf(
+        "乾园1号楼" to (34.60305 to 112.42082),
+        "乾园8号楼" to (34.60178 to 112.422179),
+        "嘉园4号楼" to (34.605456 to 112.411112),
+        "菁园1号楼" to (34.597912 to 112.411856),
+        "菁园12号楼" to (34.598374 to 112.414658),
+        "德园1号楼" to (34.611819 to 112.420791),
+        "德园2号楼" to (34.611343 to 112.420031),
+        "致远楼1" to (34.60162 to 112.41195),
+        "致远楼2" to (34.60162 to 112.41230),
+        "小北门大功率1" to (34.607294 to 112.410467),
+        "小北门大功率2" to (34.607429 to 112.410655),
+        "小北门大功率3" to (34.607584 to 112.410835),
+    )
+
     fun providerLabel(provider: String): String = providerLabels[provider] ?: provider.ifBlank { "未知平台" }
 
     fun displayName(rawName: String): String {
@@ -203,12 +221,52 @@ object ChargerCore {
         connectors.orEmpty().asSequence().filter { it.status == "CHARGING" }.map { describeCharge(it, nowMs) }
             .filter { (it.minutes ?: 0) > 0 }.maxByOrNull { it.minutes ?: 0 }
 
-    fun validCoordinates(lat: Double?, lng: Double?) = lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0
+    fun validCoordinates(lat: Double?, lng: Double?): Boolean =
+        lat != null && lng != null && lat.isFinite() && lng.isFinite() &&
+            lat in -90.0..90.0 && lng in -180.0..180.0 &&
+            !(abs(lat) < 0.001 && abs(lng) < 0.001)
+
+    // Backend charger coordinates are GCJ-02 (Gaode/Tencent/WeChat); convert to WGS-84 to match GPS and vector maps.
+    fun gcj02ToWgs84(lat: Double?, lng: Double?): Pair<Double, Double>? {
+        if (!validCoordinates(lat, lng)) return null
+        val la = lat!!
+        val lo = lng!!
+        if (lo !in 72.004..137.8347 || la !in 0.8293..55.8271) return la to lo
+
+        val x = lo - 105.0
+        val y = la - 35.0
+        val shared = (20.0 * sin(6.0 * x * PI) + 20.0 * sin(2.0 * x * PI)) * 2.0 / 3.0
+        val dLat = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(abs(x)) +
+            shared + (20.0 * sin(y * PI) + 40.0 * sin(y * PI / 3.0)) * 2.0 / 3.0 +
+            (160.0 * sin(y * PI / 12.0) + 320.0 * sin(y * PI / 30.0)) * 2.0 / 3.0
+        val dLng = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * sqrt(abs(x)) +
+            shared + (20.0 * sin(x * PI) + 40.0 * sin(x * PI / 3.0)) * 2.0 / 3.0 +
+            (150.0 * sin(x * PI / 12.0) + 300.0 * sin(x * PI / 30.0)) * 2.0 / 3.0
+        val a = 6378245.0
+        val ee = 0.00669342162296594323
+        val radLat = la / 180.0 * PI
+        val sinLat = sin(radLat)
+        val magic = 1.0 - ee * sinLat * sinLat
+        val sqrtMagic = sqrt(magic)
+        val wgsLat = la - dLat * 180.0 / (a * (1.0 - ee) / (magic * sqrtMagic) * PI)
+        val wgsLng = lo - dLng * 180.0 / (a / sqrtMagic * cos(radLat) * PI)
+        return wgsLat to wgsLng
+    }
+
+    fun resolveStationWgs84(displayName: String, lat: Double?, lng: Double?): Pair<Double, Double>? {
+        CALIBRATED_CHARGER_CENTERS[displayName.trim()]?.let { return it }
+        return gcj02ToWgs84(lat, lng)
+    }
 
     fun withDistances(rows: List<ChargerSiteRow>, lat: Double?, lng: Double?): List<ChargerSiteRow> {
         if (!validCoordinates(lat, lng)) return rows
         return rows.map { row ->
-            if (validCoordinates(row.lat, row.lng)) row.copy(distanceMeters = haversineMeters(lat!!, lng!!, row.lat!!, row.lng!!)) else row
+            val stationWgs = resolveStationWgs84(row.name, row.lat, row.lng)
+            if (stationWgs != null) {
+                row.copy(distanceMeters = haversineMeters(lat!!, lng!!, stationWgs.first, stationWgs.second))
+            } else {
+                row
+            }
         }
     }
 
@@ -284,18 +342,34 @@ object ChargerCore {
             val free = group.sumOf { it.freePorts ?: it.connectors?.count { c -> c.status == "AVAILABLE" } ?: 0 }
             val charging = group.sumOf { it.chargingPorts ?: it.connectors?.count { c -> c.status == "CHARGING" } ?: 0 }
             val maxElapsed = group.mapNotNull { it.maxElapsedMinutes?.toInt() }.maxOrNull()
-            val lat = group.firstNotNullOfOrNull { it.lat }
-            val lng = group.firstNotNullOfOrNull { it.lng }
-            val dist = if (validCoordinates(userLat, userLng) && validCoordinates(lat, lng)) {
-                haversineMeters(userLat!!, userLng!!, lat!!, lng!!)
+            val display = displayName(first.name)
+            val coords = group.mapNotNull { item ->
+                if (validCoordinates(item.lat, item.lng)) item.lat!! to item.lng!! else null
+            }
+            val (lat, lng) = when {
+                coords.size >= 3 -> {
+                    val sortedLat = coords.map { it.first }.sorted()
+                    val sortedLng = coords.map { it.second }.sorted()
+                    val mid = coords.size / 2
+                    val medLat = if (coords.size % 2 == 1) sortedLat[mid] else (sortedLat[mid - 1] + sortedLat[mid]) / 2.0
+                    val medLng = if (coords.size % 2 == 1) sortedLng[mid] else (sortedLng[mid - 1] + sortedLng[mid]) / 2.0
+                    medLat to medLng
+                }
+                coords.isNotEmpty() -> coords.first()
+                else -> null to null
+            }
+            val dist = if (validCoordinates(userLat, userLng)) {
+                resolveStationWgs84(display, lat, lng)?.let { (wgsLat, wgsLng) ->
+                    haversineMeters(userLat!!, userLng!!, wgsLat, wgsLng)
+                }
             } else {
-                group.firstNotNullOfOrNull { it.distanceMeters?.roundToInt() }
+                group.mapNotNull { it.distanceMeters?.takeIf(Double::isFinite)?.roundToInt() }.minOrNull()
             }
             ChargerSiteRow(
                 key = key,
                 provider = first.provider,
                 providerName = providerLabel(first.provider),
-                name = displayName(first.name),
+                name = display,
                 rawName = first.name,
                 areaId = first.areaId.orEmpty(),
                 zoneLabel = zoneLabel(first.zone),

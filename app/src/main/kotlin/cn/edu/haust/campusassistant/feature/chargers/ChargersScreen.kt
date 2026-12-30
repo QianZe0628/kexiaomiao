@@ -6,9 +6,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
+import android.os.Looper
 import android.util.LruCache
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -143,15 +146,15 @@ import java.net.URL
 import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
-import kotlin.math.sqrt
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private enum class ChargerCampus(val label: String, val mapCampus: MapCampusId?) {
     KAIYUAN("开元校区", MapCampusId.KAIYUAN),
@@ -174,15 +177,134 @@ internal fun ChargerSiteRow.campus(): MapCampusId {
     }
 }
 
-private fun readLastKnownChargerLocation(context: Context): Location? {
-    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-    val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
-    return providers.mapNotNull { provider ->
+private fun bestLastKnownChargerLocation(lm: LocationManager): Location? {
+    val candidates = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+        add(LocationManager.GPS_PROVIDER)
+        add(LocationManager.NETWORK_PROVIDER)
+        add(LocationManager.PASSIVE_PROVIDER)
+    }.distinct()
+    val nowMs = System.currentTimeMillis()
+    return candidates.mapNotNull { provider ->
         runCatching {
             @Suppress("MissingPermission")
             lm.getLastKnownLocation(provider)
         }.getOrNull()
-    }.maxByOrNull { it.time }
+    }.filter { ChargerCore.validCoordinates(it.latitude, it.longitude) }
+        .minByOrNull { loc ->
+            val ageSec = ((nowMs - loc.time).coerceAtLeast(0L)) / 1000.0
+            val accuracy = if (loc.hasAccuracy() && loc.accuracy > 0f) loc.accuracy.toDouble() else 100.0
+            accuracy + ageSec * 0.5
+        }
+}
+
+private fun pickMoreAccurateLocation(current: Location?, candidate: Location): Location {
+    if (current == null) return candidate
+    val curAcc = if (current.hasAccuracy() && current.accuracy > 0f) current.accuracy else Float.MAX_VALUE
+    val nextAcc = if (candidate.hasAccuracy() && candidate.accuracy > 0f) candidate.accuracy else Float.MAX_VALUE
+    return if (nextAcc < curAcc || (nextAcc == curAcc && candidate.time > current.time)) candidate else current
+}
+
+@Suppress("MissingPermission")
+private suspend fun requestChargerLocation(context: Context, forceFresh: Boolean): Location? {
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+    val fallback = bestLastKnownChargerLocation(lm)
+    if (!forceFresh && fallback != null) {
+        val ageMs = (System.currentTimeMillis() - fallback.time).coerceAtLeast(0L)
+        if (ageMs <= 20_000L && (!fallback.hasAccuracy() || fallback.accuracy <= 60f)) {
+            return fallback
+        }
+    }
+    val allProviders = runCatching { lm.allProviders.toSet() }.getOrDefault(emptySet())
+    val providers = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+        add(LocationManager.GPS_PROVIDER)
+        add(LocationManager.NETWORK_PROVIDER)
+    }.filter { p ->
+        p in allProviders && runCatching { lm.isProviderEnabled(p) }.getOrDefault(false)
+    }.distinct()
+    if (providers.isEmpty()) return fallback
+
+    val fresh = withTimeoutOrNull(5_000L) {
+        suspendCancellableCoroutine<Location?> { cont ->
+            val resumed = AtomicBoolean(false)
+            val remaining = AtomicInteger(providers.size)
+            val lock = Any()
+            var bestFresh: Location? = null
+            val executor = ContextCompat.getMainExecutor(context)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val signals = providers.map { CancellationSignal() }
+                fun finish(result: Location?) {
+                    if (resumed.compareAndSet(false, true)) {
+                        signals.forEach { runCatching { it.cancel() } }
+                        if (cont.isActive) cont.resume(result)
+                    }
+                }
+                cont.invokeOnCancellation {
+                    signals.forEach { runCatching { it.cancel() } }
+                }
+                providers.forEachIndexed { index, provider ->
+                    runCatching {
+                        lm.getCurrentLocation(provider, signals[index], executor) { loc ->
+                            val valid = loc?.takeIf { ChargerCore.validCoordinates(it.latitude, it.longitude) }
+                            val chosen = synchronized(lock) {
+                                if (valid != null) bestFresh = pickMoreAccurateLocation(bestFresh, valid)
+                                bestFresh
+                            }
+                            if (valid != null && valid.hasAccuracy() && valid.accuracy <= 50f) {
+                                finish(chosen)
+                            } else if (remaining.decrementAndGet() == 0) {
+                                finish(chosen)
+                            }
+                        }
+                    }.onFailure {
+                        if (remaining.decrementAndGet() == 0) {
+                            val chosen = synchronized(lock) { bestFresh }
+                            finish(chosen)
+                        }
+                    }
+                }
+            } else {
+                val listeners = mutableListOf<LocationListener>()
+                fun cleanup() {
+                    listeners.forEach { listener -> runCatching { lm.removeUpdates(listener) } }
+                }
+                fun finish(result: Location?) {
+                    if (resumed.compareAndSet(false, true)) {
+                        cleanup()
+                        if (cont.isActive) cont.resume(result)
+                    }
+                }
+                cont.invokeOnCancellation { cleanup() }
+                providers.forEach { provider ->
+                    val listener = LocationListener { loc ->
+                        val valid = loc.takeIf { ChargerCore.validCoordinates(it.latitude, it.longitude) }
+                        val chosen = synchronized(lock) {
+                            if (valid != null) bestFresh = pickMoreAccurateLocation(bestFresh, valid)
+                            bestFresh
+                        }
+                        if (valid != null && valid.hasAccuracy() && valid.accuracy <= 50f) {
+                            finish(chosen)
+                        } else if (remaining.decrementAndGet() == 0) {
+                            finish(chosen)
+                        }
+                    }
+                    listeners += listener
+                    @Suppress("DEPRECATION")
+                    runCatching {
+                        lm.requestSingleUpdate(provider, listener, Looper.getMainLooper())
+                    }.onFailure {
+                        if (remaining.decrementAndGet() == 0) {
+                            val chosen = synchronized(lock) { bestFresh }
+                            finish(chosen)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return fresh ?: fallback
 }
 
 @Composable
@@ -197,28 +319,46 @@ fun ChargersScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    fun applyLocationDistance() {
-        val loc = readLastKnownChargerLocation(context)
-        if (loc != null) {
-            viewModel.recomputeDistances(loc.latitude, loc.longitude)
-            Toast.makeText(context, "已按当前位置更新距离", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(context, "暂未获取到定位，请稍后重试", Toast.LENGTH_SHORT).show()
+    fun hasLocationPermission(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
+    fun applyLocationDistance(forceFresh: Boolean, silent: Boolean = false) {
+        if (state.locating && !silent) return
+        scope.launch {
+            if (!silent) viewModel.setLocating(true)
+            try {
+                val loc = requestChargerLocation(context, forceFresh = forceFresh)
+                if (loc != null) {
+                    viewModel.recomputeDistances(loc.latitude, loc.longitude)
+                    if (!silent) Toast.makeText(context, "已按当前位置更新距离", Toast.LENGTH_SHORT).show()
+                } else if (!silent) {
+                    Toast.makeText(context, "暂未获取到定位，请检查系统定位开关后重试", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                if (!silent) viewModel.setLocating(false)
+            }
         }
     }
 
     val locPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { granted ->
-        if (granted.values.any { it }) applyLocationDistance()
+        if (granted.values.any { it }) applyLocationDistance(forceFresh = true, silent = false)
         else Toast.makeText(context, "未授予定位权限，无法测距", Toast.LENGTH_SHORT).show()
     }
 
     fun requestLocateDistance() {
-        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (fine || coarse) applyLocationDistance()
+        if (hasLocationPermission()) applyLocationDistance(forceFresh = true, silent = false)
         else locPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+
+    LaunchedEffect(Unit) {
+        if (hasLocationPermission() && !state.hasUserLocation) {
+            applyLocationDistance(forceFresh = false, silent = true)
+        }
     }
 
     LaunchedEffect(lifecycle, viewModel) {
@@ -939,23 +1079,35 @@ private fun ChargersPage(
                         )
                         Surface(
                             shape = CircleShape,
-                            color = iris.chip,
-                            border = BorderStroke(0.75.dp, iris.hairline),
+                            color = if (state.hasUserLocation) iris.irisTint else iris.chip,
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (state.hasUserLocation) iris.iris.copy(alpha = 0.45f) else iris.hairline,
+                            ),
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .clickable { onLocateDistance() },
+                                .clickable(enabled = !state.locating) { onLocateDistance() },
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.Outlined.LocationOn, null, tint = iris.slate, modifier = Modifier.size(13.dp))
+                                Icon(
+                                    Icons.Outlined.LocationOn,
+                                    null,
+                                    tint = if (state.hasUserLocation) iris.iris else iris.slate,
+                                    modifier = Modifier.size(13.dp),
+                                )
                                 Text(
-                                    text = "定位测距",
+                                    text = when {
+                                        state.locating -> "定位中…"
+                                        state.hasUserLocation -> "已定位"
+                                        else -> "定位测距"
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                                     fontWeight = FontWeight.SemiBold,
-                                    color = iris.ink,
+                                    color = if (state.hasUserLocation) iris.iris else iris.ink,
                                     maxLines = 1,
                                 )
                             }
@@ -1657,34 +1809,13 @@ internal fun SocketBadge(label: String, dot: Color, ink: Color = dot) {
 
 internal data class StationNavigationPoint(val latitude: String, val longitude: String)
 
-// Charger coordinates are GCJ-02. Use the v0.4.3 correction before opening a WGS-84 route.
-internal fun stationNavigationPoint(lat: Double?, lng: Double?): StationNavigationPoint? {
-    if (lat == null || lng == null || !lat.isFinite() || !lng.isFinite()) return null
-    if (abs(lat) > 90 || abs(lng) > 180 || (abs(lat) < 0.001 && abs(lng) < 0.001)) return null
-    fun point(latitude: Double, longitude: Double) = StationNavigationPoint(
-        String.format(Locale.US, "%.6f", latitude),
-        String.format(Locale.US, "%.6f", longitude),
+// Charger coordinates are GCJ-02 (or calibrated WGS-84). Resolve to WGS-84 before opening routes.
+internal fun stationNavigationPoint(lat: Double?, lng: Double?, displayName: String = ""): StationNavigationPoint? {
+    val (wgsLat, wgsLng) = ChargerCore.resolveStationWgs84(displayName, lat, lng) ?: return null
+    return StationNavigationPoint(
+        String.format(Locale.US, "%.6f", wgsLat),
+        String.format(Locale.US, "%.6f", wgsLng),
     )
-    if (lng !in 72.004..137.8347 || lat !in 0.8293..55.8271) return point(lat, lng)
-
-    val x = lng - 105.0
-    val y = lat - 35.0
-    val shared = (20.0 * sin(6.0 * x * PI) + 20.0 * sin(2.0 * x * PI)) * 2.0 / 3.0
-    val latitudeDelta = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(abs(x)) +
-        shared + (20.0 * sin(y * PI) + 40.0 * sin(y * PI / 3.0)) * 2.0 / 3.0 +
-        (160.0 * sin(y * PI / 12.0) + 320.0 * sin(y * PI / 30.0)) * 2.0 / 3.0
-    val longitudeDelta = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * sqrt(abs(x)) +
-        shared + (20.0 * sin(x * PI) + 40.0 * sin(x * PI / 3.0)) * 2.0 / 3.0 +
-        (150.0 * sin(x * PI / 12.0) + 300.0 * sin(x * PI / 30.0)) * 2.0 / 3.0
-    val radius = 6378245.0
-    val eccentricity = 0.00669342162296594323
-    val radians = lat / 180.0 * PI
-    val latitudeSine = sin(radians)
-    val magic = 1.0 - eccentricity * latitudeSine * latitudeSine
-    val root = sqrt(magic)
-    val correctedLatitude = lat - latitudeDelta * 180.0 / (radius * (1.0 - eccentricity) / (magic * root) * PI)
-    val correctedLongitude = lng - longitudeDelta * 180.0 / (radius / root * cos(radians) * PI)
-    return point(correctedLatitude, correctedLongitude)
 }
 
 internal fun openStationMap(context: Context, appUrl: String, webUrl: String, onOpened: () -> Unit) {
