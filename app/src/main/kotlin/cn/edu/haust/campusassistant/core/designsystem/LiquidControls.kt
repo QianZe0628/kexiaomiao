@@ -1,5 +1,7 @@
 package cn.edu.haust.campusassistant.core.designsystem
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +35,7 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.BlendMode
@@ -323,8 +326,17 @@ fun LiquidDetailScaffold(
 ) {
     val iris = IrisKeepsake.palette
     val adaptive = LocalAdaptiveLayout.current
-    // 一级主 Tab 在平板下预留悬浮液态玻璃侧边栏安全宽度，背景本身依然 100% 铺满全屏实现真正沉浸折射
-    val railStartInset = if (onBack == null && adaptive.isTablet) adaptive.sideRailInset else 0.dp
+    // 一级主 Tab 在平板下平滑过渡左右手悬浮液态玻璃侧边栏安全宽度，背景本身始终 100% 铺满全屏实现真正沉浸折射
+    val railStartInset by animateDpAsState(
+        targetValue = if (onBack == null && adaptive.isTablet) adaptive.contentStartInset else 0.dp,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+        label = "detailRailStartInset",
+    )
+    val railEndInset by animateDpAsState(
+        targetValue = if (onBack == null && adaptive.isTablet) adaptive.contentEndInset else 0.dp,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+        label = "detailRailEndInset",
+    )
     val maxBodyWidth = if (onBack == null && adaptive.isTablet) adaptive.contentMaxWidth else Dp.Unspecified
     val ambient = LocalLiquidBackdrop.current
     val page = rememberOpticalBackdrop()
@@ -337,7 +349,7 @@ fun LiquidDetailScaffold(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = railStartInset),
+                        .padding(start = railStartInset, end = railEndInset),
                     contentAlignment = Alignment.TopCenter,
                 ) {
                 Column(
@@ -419,7 +431,7 @@ fun LiquidDetailScaffold(
                 Modifier
                     .fillMaxSize()
                     .then(if (page != null) Modifier.layerBackdrop(page) else Modifier)
-                    .padding(start = railStartInset),
+                    .padding(start = railStartInset, end = railEndInset),
                 contentAlignment = Alignment.TopCenter,
             ) {
                 Box(

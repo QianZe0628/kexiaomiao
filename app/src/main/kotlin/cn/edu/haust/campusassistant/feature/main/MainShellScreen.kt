@@ -23,7 +23,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -75,6 +80,7 @@ import cn.edu.haust.campusassistant.core.designsystem.LocalAmbientHaze
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
 import cn.edu.haust.campusassistant.core.designsystem.LocalNativeHaptics
+import cn.edu.haust.campusassistant.core.designsystem.SideRailPosition
 import cn.edu.haust.campusassistant.core.designsystem.rememberAdaptiveLayoutSpec
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.core.designsystem.LocalTabSwitchPageIndex
@@ -177,6 +183,7 @@ internal fun resolveShellRoute(rawRoute: String?): ShellRouteTarget? {
 fun MainShellScreen(
     themeMode: String,
     visualEffectMode: VisualEffectMode = VisualEffectMode.LIQUID_GLASS,
+    sideRailPosition: SideRailPosition = SideRailPosition.LEFT,
     onboardingCompleted: Boolean = true,
     onWinterHeroVisibilityChange: (Boolean) -> Unit = {},
     viewModel: MainShellViewModel = hiltViewModel(),
@@ -265,10 +272,44 @@ fun MainShellScreen(
         ?.takeIf { today >= termStart && it in 1..52 }
     val signedIn = data.username.isNotBlank()
     val busy = activity.starting || activity.changingAccount
-    val adaptive = rememberAdaptiveLayoutSpec()
+    var railCollapsed by rememberSaveable { mutableStateOf(false) }
+    val adaptive = rememberAdaptiveLayoutSpec(
+        sideRailPosition = sideRailPosition,
+        sideRailCollapsed = railCollapsed,
+    )
     val useSideRail = adaptive.isTablet
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomPadding = navBarBottom + if (useSideRail) 16.dp else 82.dp
+    // 列表向下滑动超过阈值时自动收起平板侧边栏贴边防遮挡，向上轻滑立即弹簧呼出
+    val autoHideRailConnection = remember(useSideRail) {
+        object : NestedScrollConnection {
+            private var downAccum = 0f
+            private var upAccum = 0f
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!useSideRail || source != NestedScrollSource.UserInput) return Offset.Zero
+                val dy = available.y
+                if (dy < -2f) {
+                    upAccum = 0f
+                    downAccum += -dy
+                    if (downAccum > 72f && !railCollapsed) {
+                        railCollapsed = true
+                        downAccum = 0f
+                    }
+                } else if (dy > 2f) {
+                    downAccum = 0f
+                    upAccum += dy
+                    if (upAccum > 48f && railCollapsed) {
+                        railCollapsed = false
+                        upAccum = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(pager.currentPage) {
+        if (railCollapsed) railCollapsed = false
+    }
 
     fun closeAllSubpages() {
         showMap = false
@@ -418,6 +459,7 @@ fun MainShellScreen(
         // Page controls sample the ambient layer. The floating bar samples the full page beneath it.
         val tabWaveMotion = rememberTabSwitchWaveMotion(initialPage = pager.currentPage)
         var tabWaveJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        var pagerScrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
         var programmaticTabTarget by remember { mutableStateOf<Int?>(null) }
         LaunchedEffect(pager.currentPage, pager.isScrollInProgress) {
             if (!pager.isScrollInProgress) {
@@ -450,7 +492,7 @@ fun MainShellScreen(
             CompositionLocalProvider(LocalTabSwitchWave provides tabWaveScope) {
                 HorizontalPager(
                     state = pager,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(if (useSideRail) Modifier.nestedScroll(autoHideRailConnection) else Modifier),
                     beyondViewportPageCount = tabs.size - 1,
                     key = { tabs[it].name },
                     userScrollEnabled = (winter || pager.currentPage != AppTab.HOME.ordinal) && !profileDetailVisible,
@@ -514,7 +556,7 @@ fun MainShellScreen(
                         refreshing = activity.refreshing,
                         bottomPadding = bottomPadding,
                         campusMapRepository = viewModel.campusMapRepository,
-                        mapPaused = pager.currentPage != AppTab.HOME.ordinal || anySubpageOpen,
+                        mapPaused = pager.settledPage != AppTab.HOME.ordinal || anySubpageOpen,
                         backHandlerEnabled = pager.currentPage == AppTab.HOME.ordinal && !anySubpageOpen && !showOnboarding && !login.visible,
                         onRefresh = viewModel::refresh,
                         onLogin = viewModel::openLogin,
@@ -636,8 +678,10 @@ fun MainShellScreen(
                             bottomPadding = bottomPadding,
                             themeMode = themeMode,
                             visualEffectMode = visualEffectMode,
+                            sideRailPosition = sideRailPosition,
                             onThemeModeChange = viewModel::setThemeMode,
                             onVisualEffectModeChange = viewModel::setVisualEffectMode,
+                            onSideRailPositionChange = viewModel::setSideRailPosition,
                             onUiStyleChange = viewModel::setUiStyle,
                             onReplayOnboarding = {
                                 scope.launch {
@@ -676,7 +720,8 @@ fun MainShellScreen(
             programmaticTabTarget = AppTab.HOME.ordinal
             tabWaveJob?.cancel()
             tabWaveJob = scope.launch { tabWaveMotion.animateTo(AppTab.HOME.ordinal) }
-            scope.launch {
+            pagerScrollJob?.cancel()
+            pagerScrollJob = scope.launch {
                 if (pager.currentPage == 1) {
                     pager.animateScrollToPage(
                         page = AppTab.HOME.ordinal,
@@ -697,7 +742,8 @@ fun MainShellScreen(
                     tabWaveJob = scope.launch {
                         tabWaveMotion.animateTo(target)
                     }
-                    scope.launch {
+                    pagerScrollJob?.cancel()
+                    pagerScrollJob = scope.launch {
                         val dist = kotlin.math.abs(target - current)
                         if (dist == 1) {
                             pager.animateScrollToPage(
@@ -705,27 +751,43 @@ fun MainShellScreen(
                                 animationSpec = SleepDownTabMotionSpec.pageTween,
                             )
                         } else {
-                            // 高跨度切页直接直达目标页（零中间页预渲染/重组），仅由弹性波浪提供方向落位感
+                            // 高跨度或快切直达目标页（取消旧滚动协程避免抢锁卡顿，由弹性波浪提供方向落位感）
                             pager.scrollToPage(target)
                         }
                     }
                 }
             }
             if (useSideRail) {
+                val railAlign = if (sideRailPosition == SideRailPosition.RIGHT) Alignment.CenterEnd else Alignment.CenterStart
+                val edgePad by animateDpAsState(
+                    targetValue = if (railCollapsed) 0.dp else 10.dp,
+                    animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.84f, stiffness = 420f),
+                    label = "railEdgePad",
+                )
                 LiquidFloatingSideRail(
                     tabs = tabs,
                     selected = tabs[pager.currentPage],
                     onSelect = onSelectTab,
+                    position = sideRailPosition,
+                    collapsed = railCollapsed,
+                    onCollapsedChange = { railCollapsed = it },
+                    onTogglePosition = {
+                        val next = if (sideRailPosition == SideRailPosition.LEFT) SideRailPosition.RIGHT else SideRailPosition.LEFT
+                        viewModel.setSideRailPosition(next)
+                    },
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
+                        .align(railAlign)
                         .navigationBarsPadding()
-                        .padding(start = 10.dp),
+                        .padding(
+                            start = if (sideRailPosition == SideRailPosition.LEFT) edgePad else 0.dp,
+                            end = if (sideRailPosition == SideRailPosition.RIGHT) edgePad else 0.dp,
+                        ),
                 )
             } else {
-                LiquidFloatingTabBar(
+                // 隔离在独立子 Composable 中读取 currentPageOffsetFraction，防止切页动画每帧触发 MainShellScreen 整壳重组！
+                PagerSyncedFloatingTabBar(
                     tabs = tabs,
-                    selected = tabs[pager.currentPage],
-                    pagerPosition = pager.currentPage + pager.currentPageOffsetFraction,
+                    pager = pager,
                     onSelect = onSelectTab,
                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp).widthIn(max = 420.dp),
@@ -1079,6 +1141,22 @@ internal fun DataStatus(
                 LiquidChip(text = "刷新数据", selected = false, onClick = onRefresh)
         }
     }
+}
+
+@Composable
+private fun PagerSyncedFloatingTabBar(
+    tabs: List<AppTab>,
+    pager: PagerState,
+    onSelect: (AppTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LiquidFloatingTabBar(
+        tabs = tabs,
+        selected = tabs[pager.currentPage],
+        pagerPosition = pager.currentPage + pager.currentPageOffsetFraction,
+        onSelect = onSelect,
+        modifier = modifier,
+    )
 }
 
 internal fun LocalDate.weekDate(termStart: LocalDate?, week: Int, day: Int): LocalDate =

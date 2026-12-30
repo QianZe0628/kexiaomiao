@@ -24,6 +24,7 @@ import cn.edu.haust.campusassistant.core.analytics.AnonymousDauTracker
 import cn.edu.haust.campusassistant.core.database.AppPreferencesDataStore
 import cn.edu.haust.campusassistant.core.designsystem.DevicePerformanceTier
 import cn.edu.haust.campusassistant.core.designsystem.KeXiaoMiaoTheme
+import cn.edu.haust.campusassistant.core.designsystem.SideRailPosition
 import cn.edu.haust.campusassistant.core.designsystem.UiStyle
 import cn.edu.haust.campusassistant.core.designsystem.detectDevicePerformanceTier
 import cn.edu.haust.campusassistant.core.designsystem.resolveUiPalette
@@ -114,6 +115,8 @@ class MainActivity : ComponentActivity() {
             val visualEffectMode = VisualEffectMode.fromKey(visualModeKey)
             val uiStyleKey by preferences.uiStyle.collectAsStateWithLifecycle(initialValue = UiStyle.CLASSIC.key)
             val uiStyle = UiStyle.fromKey(uiStyleKey)
+            val sideRailPosKey by preferences.sideRailPosition.collectAsStateWithLifecycle(initialValue = SideRailPosition.LEFT.key)
+            val sideRailPosition = SideRailPosition.fromKey(sideRailPosKey)
             val darkTheme = resolveDarkTheme(themeMode, systemDark)
             var winterHeroVisible by androidx.compose.runtime.remember { mutableStateOf(false) }
             SideEffect {
@@ -133,6 +136,7 @@ class MainActivity : ComponentActivity() {
                 MainShellScreen(
                     themeMode = themeMode,
                     visualEffectMode = visualEffectMode,
+                    sideRailPosition = sideRailPosition,
                     onboardingCompleted = onboardingDone,
                     onWinterHeroVisibilityChange = { winterHeroVisible = it },
                 )

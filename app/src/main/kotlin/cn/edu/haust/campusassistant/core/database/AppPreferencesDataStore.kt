@@ -66,6 +66,7 @@ class AppPreferencesDataStore @Inject constructor(
     private val themeModeKey = stringPreferencesKey("theme_mode")
     private val visualEffectModeKey = stringPreferencesKey("visual_effect_mode")
     private val uiStyleKey = stringPreferencesKey("ui_style_v1")
+    private val sideRailPositionKey = stringPreferencesKey("tablet_side_rail_pos_v1")
     private val onboardingCompletedKey = booleanPreferencesKey("onboarding_completed_v1")
     private val activeUsernameKey = stringPreferencesKey("active_username")
     private val rememberPasswordKey = booleanPreferencesKey("remember_password")
@@ -106,6 +107,10 @@ class AppPreferencesDataStore @Inject constructor(
         cn.edu.haust.campusassistant.core.designsystem.UiStyle.fromKey(prefs[uiStyleKey]).key
     }
 
+    val sideRailPosition: Flow<String> = context.appSettingsDataStore.data.map { prefs ->
+        cn.edu.haust.campusassistant.core.designsystem.SideRailPosition.fromKey(prefs[sideRailPositionKey]).key
+    }
+
     suspend fun setUiStyle(style: cn.edu.haust.campusassistant.core.designsystem.UiStyle) {
         context.appSettingsDataStore.edit { prefs -> prefs[uiStyleKey] = style.key }
     }
@@ -124,6 +129,12 @@ class AppPreferencesDataStore @Inject constructor(
         val safe = if (mode in visualEffectModes) mode else "liquid"
         context.appSettingsDataStore.edit { prefs ->
             prefs[visualEffectModeKey] = safe
+        }
+    }
+
+    suspend fun setSideRailPosition(pos: cn.edu.haust.campusassistant.core.designsystem.SideRailPosition) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[sideRailPositionKey] = pos.key
         }
     }
 

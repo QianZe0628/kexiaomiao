@@ -40,6 +40,16 @@ fun detectDevicePerformanceTier(context: Context): DevicePerformanceTier {
     return DevicePerformanceTier.HIGH
 }
 
+enum class SideRailPosition(val key: String, val label: String) {
+    LEFT("left", "左侧（左手）"),
+    RIGHT("right", "右侧（右手）");
+
+    companion object {
+        fun fromKey(raw: String?): SideRailPosition =
+            entries.firstOrNull { it.key == raw } ?: LEFT
+    }
+}
+
 @Immutable
 data class AdaptiveLayoutSpec(
     val widthDp: Int = 390,
@@ -48,9 +58,25 @@ data class AdaptiveLayoutSpec(
     val isExpanded: Boolean = false,
     val sideRailWidth: Dp = 74.dp,
     val sideRailStartMargin: Dp = 10.dp,
+    val sideRailPosition: SideRailPosition = SideRailPosition.LEFT,
+    val sideRailCollapsed: Boolean = false,
 ) {
-    /** 平板模式下，悬浮液态玻璃侧边栏占据的安全起始留白 */
+    /** 平板模式下，悬浮液态玻璃侧边栏展开时占据的安全边留白 */
     val sideRailInset: Dp get() = if (isTablet) sideRailWidth + sideRailStartMargin + 12.dp else 0.dp
+
+    /** 考虑左/右手与自动收起后的实际左侧安全避让 */
+    val contentStartInset: Dp get() = when {
+        !isTablet -> 0.dp
+        sideRailPosition == SideRailPosition.LEFT && !sideRailCollapsed -> sideRailInset
+        else -> 0.dp
+    }
+
+    /** 考虑左/右手与自动收起后的实际右侧安全避让 */
+    val contentEndInset: Dp get() = when {
+        !isTablet -> 0.dp
+        sideRailPosition == SideRailPosition.RIGHT && !sideRailCollapsed -> sideRailInset
+        else -> 0.dp
+    }
 
     /** 宽屏下居中内容区的最大舒适阅读宽度 */
     val contentMaxWidth: Dp get() = when {
@@ -63,16 +89,21 @@ data class AdaptiveLayoutSpec(
 val LocalAdaptiveLayout = staticCompositionLocalOf { AdaptiveLayoutSpec() }
 
 @Composable
-fun rememberAdaptiveLayoutSpec(): AdaptiveLayoutSpec {
+fun rememberAdaptiveLayoutSpec(
+    sideRailPosition: SideRailPosition = SideRailPosition.LEFT,
+    sideRailCollapsed: Boolean = false,
+): AdaptiveLayoutSpec {
     val config = LocalConfiguration.current
     val widthDp = config.screenWidthDp
     val heightDp = config.screenHeightDp
-    return remember(widthDp, heightDp) {
+    return remember(widthDp, heightDp, sideRailPosition, sideRailCollapsed) {
         AdaptiveLayoutSpec(
             widthDp = widthDp,
             heightDp = heightDp,
             isTablet = widthDp >= 600,
             isExpanded = widthDp >= 840,
+            sideRailPosition = sideRailPosition,
+            sideRailCollapsed = sideRailCollapsed,
         )
     }
 }

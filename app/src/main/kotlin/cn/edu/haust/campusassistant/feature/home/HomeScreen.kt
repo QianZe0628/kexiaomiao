@@ -20,7 +20,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -121,6 +124,8 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidExpandableSearchBar
 import cn.edu.haust.campusassistant.core.designsystem.LiquidPill
 import cn.edu.haust.campusassistant.core.designsystem.LocalAdaptiveLayout
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.core.designsystem.SideRailPosition
+import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
 import cn.edu.haust.campusassistant.core.designsystem.irisPress
 import cn.edu.haust.campusassistant.data.CampusSnapshot
@@ -475,8 +480,31 @@ fun HomeScreen(
 
         // 2. Map-mode Top Floating Controls + Bottom POI Dock (legacy Home.tsx)
         CompositionLocalProvider(LocalLiquidBackdrop provides null) {
-            // 平板模式下左侧悬浮抽屉展开时，地图依然保留在右侧，仅手机全屏抽屉时隐藏顶部地图栏
+            // 平板模式下左侧/右侧悬浮抽屉展开时，地图依然保留在另一侧，仅手机全屏抽屉时隐藏顶部地图栏
             val showMapChrome = !sheetOpen || adaptive.isTablet
+            val railOnRight = adaptive.sideRailPosition == SideRailPosition.RIGHT
+            val targetStartPad = when {
+                !adaptive.isTablet -> 14.dp
+                !railOnRight && sheetOpen -> adaptive.contentStartInset + 408.dp
+                !railOnRight -> adaptive.contentStartInset.coerceAtLeast(14.dp)
+                else -> 14.dp
+            }
+            val targetEndPad = when {
+                !adaptive.isTablet -> 14.dp
+                railOnRight && sheetOpen -> adaptive.contentEndInset + 408.dp
+                railOnRight -> adaptive.contentEndInset.coerceAtLeast(14.dp)
+                else -> 14.dp
+            }
+            val topStartPad by animateDpAsState(
+                targetValue = targetStartPad,
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+                label = "homeStartPad",
+            )
+            val topEndPad by animateDpAsState(
+                targetValue = targetEndPad,
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+                label = "homeEndPad",
+            )
             AnimatedVisibility(
                 visible = showMapChrome,
                 enter = fadeIn(),
@@ -484,18 +512,13 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(Modifier.fillMaxSize()) {
-                    // Top floating bar（平板自动右移避让沉浸侧边栏，抽屉展开时再避让侧浮窗）
-                    val topStartPad = when {
-                        adaptive.isTablet && sheetOpen -> adaptive.sideRailInset + 408.dp
-                        adaptive.isTablet -> adaptive.sideRailInset
-                        else -> 14.dp
-                    }
+                    // Top floating bar（平板平滑动画避让左/右手沉浸侧边栏与侧浮窗）
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .onSizeChanged { searchHeight = (it.height / density.density).roundToInt() }
                             .statusBarsPadding()
-                            .padding(start = topStartPad, end = 14.dp, top = 10.dp, bottom = 10.dp),
+                            .padding(start = topStartPad, end = topEndPad, top = 10.dp, bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val isSearching = searchExpanded || searchQuery.isNotEmpty()
@@ -801,7 +824,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(start = topStartPad, end = 14.dp, bottom = bottomPadding + 6.dp),
+                            .padding(start = topStartPad, end = topEndPad, bottom = bottomPadding + 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -1075,8 +1098,38 @@ fun HomeScreen(
             }
         }
 
-        if (sheetOpen || showSheet) {
-            val tabletPanel = adaptive.isTablet
+        val tabletPanel = adaptive.isTablet
+        val railOnRight = adaptive.sideRailPosition == SideRailPosition.RIGHT
+        val drawerStartPad by animateDpAsState(
+            targetValue = if (tabletPanel && !railOnRight) adaptive.contentStartInset.coerceAtLeast(12.dp) else 0.dp,
+            animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+            label = "tabletDrawerStartPad",
+        )
+        val drawerEndPad by animateDpAsState(
+            targetValue = if (tabletPanel && railOnRight) adaptive.contentEndInset.coerceAtLeast(12.dp) else 0.dp,
+            animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+            label = "tabletDrawerEndPad",
+        )
+
+        AnimatedVisibility(
+            visible = if (tabletPanel) sheetOpen else (sheetOpen || showSheet),
+            enter = if (tabletPanel) {
+                fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
+                    slideInHorizontally(spring(dampingRatio = 0.84f, stiffness = 420f)) { w -> if (railOnRight) w / 4 else -w / 4 } +
+                    scaleIn(initialScale = 0.96f, animationSpec = SleepDownMotionSpecs.spatialSpring)
+            } else {
+                fadeIn(spring(stiffness = Spring.StiffnessHigh))
+            },
+            exit = if (tabletPanel) {
+                fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+                    slideOutHorizontally(spring(dampingRatio = 0.84f, stiffness = 420f)) { w -> if (railOnRight) w / 4 else -w / 4 } +
+                    scaleOut(targetScale = 0.96f, animationSpec = SleepDownMotionSpecs.spatialSpring)
+            } else {
+                fadeOut(spring(stiffness = Spring.StiffnessHigh))
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(Modifier.fillMaxSize()) {
             val sheetShape = if (tabletPanel) {
                 RoundedCornerShape(28.dp)
             } else {
@@ -1084,13 +1137,12 @@ fun HomeScreen(
             }
             val panelModifier = if (tabletPanel) {
                 Modifier
-                    .align(Alignment.CenterStart)
+                    .align(if (railOnRight) Alignment.CenterEnd else Alignment.CenterStart)
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(start = adaptive.sideRailInset, top = 10.dp, bottom = 10.dp)
+                    .padding(start = drawerStartPad, end = drawerEndPad, top = 10.dp, bottom = 10.dp)
                     .width(396.dp)
                     .fillMaxHeight()
-                    .offset { IntOffset(0, sheet.offset.roundToInt()) }
             } else {
                 Modifier
                     .fillMaxSize()
@@ -1194,6 +1246,7 @@ fun HomeScreen(
                         )
                     }
                 }
+            }
             }
         }
 

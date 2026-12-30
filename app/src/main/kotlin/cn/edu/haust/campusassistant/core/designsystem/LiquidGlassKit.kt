@@ -3,11 +3,18 @@ package cn.edu.haust.campusassistant.core.designsystem
 import android.os.Build
 import androidx.activity.compose.PredictiveBackHandler
 import kotlinx.coroutines.CancellationException
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,7 +22,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -50,6 +59,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -203,8 +213,10 @@ fun LiquidFloatingTabBar(
 }
 
 /**
- * 平板 / 大屏（screenWidthDp >= 600dp）左侧悬浮液态玻璃侧边栏：
- * 与 [LiquidFloatingTabBar] 保持同源液态玻璃材质、SleepDown 激活配色与系统清脆触感。
+ * 平板 / 大屏（screenWidthDp >= 600dp）真·液态玻璃垂直水滴侧边栏：
+ * - 与 [LiquidFloatingTabBar] 100% 同源三层光学折射（外层玻璃槽 + 乳白磨砂面 + Kyant0 水晶折射水滴胶囊）；
+ * - 支持点击与垂直上下拖拽跟手切 Tab（垂直果冻阻尼弹簧 + 系统清脆 TextHandleMove 触感）；
+ * - 支持左手/右手一键切边，以及滑动浏览时自动弹簧收起成贴边微把手（轻点或向内拉立刻弹回）。
  */
 @Composable
 fun LiquidFloatingSideRail(
@@ -212,6 +224,10 @@ fun LiquidFloatingSideRail(
     selected: AppTab,
     onSelect: (AppTab) -> Unit,
     modifier: Modifier = Modifier,
+    position: SideRailPosition = SideRailPosition.LEFT,
+    collapsed: Boolean = false,
+    onCollapsedChange: (Boolean) -> Unit = {},
+    onTogglePosition: () -> Unit = {},
 ) {
     if (tabs.isEmpty()) return
 
@@ -220,101 +236,455 @@ fun LiquidFloatingSideRail(
     val mode = LocalVisualEffectMode.current
     val accelerated = LocalView.current.isHardwareAccelerated
     val backdrop = LocalLiquidBackdrop.current.takeIf { accelerated && LiquidOpticalTokens.supportsLiquidGlass() }
+    val useLiquid = mode == VisualEffectMode.LIQUID_GLASS && backdrop != null
     val haze = LocalAmbientHaze.current
     val haptics = LocalHapticFeedback.current
     val activeTint = if (dark) Color(0xFF9DCFFF) else Color(0xFF004F9F)
     val inactiveTint = if (dark) Color.White.copy(alpha = 0.78f) else Color.Black.copy(alpha = 0.78f)
-    val railShape = RoundedCornerShape(32.dp)
-    val pillFill = LiquidOpticalTokens.dockIndicatorFill(dark)
 
-    val chromeModifier = when {
-        mode == VisualEffectMode.LIQUID_GLASS && backdrop != null -> Modifier.drawBackdrop(
-            backdrop = backdrop,
-            shape = { railShape },
-            effects = {
-                blur(4.5.dp.toPx())
-                sleepDownGlassOptics(
-                    dark = dark,
-                    tier = 3f,
-                    tint = if (dark) Color(0xFF1C1C22).copy(alpha = 0.72f) else Color(0xFFFAFAFA).copy(alpha = 0.76f),
-                    lensHeight = 14.dp,
-                    lensAmount = 18.dp,
-                    rimAlpha = if (dark) 0.54f else 0.44f,
-                    rimWidth = 1.6.dp,
-                    rimInnerGlow = if (dark) 0.03f else 0.07f,
-                    saturation = 1.15f,
-                    cornerRadius = 32.dp,
+    AnimatedContent(
+        targetState = collapsed,
+        transitionSpec = {
+            (fadeIn(spring(stiffness = Spring.StiffnessMedium)) + scaleIn(
+                initialScale = 0.88f,
+                animationSpec = SleepDownMotionSpecs.spatialSpring,
+            )) togetherWith (fadeOut(spring(stiffness = Spring.StiffnessMedium)) + scaleOut(
+                targetScale = 0.88f,
+                animationSpec = SleepDownMotionSpecs.spatialSpring,
+            )) using SizeTransform(clip = false)
+        },
+        contentAlignment = if (position == SideRailPosition.LEFT) Alignment.CenterStart else Alignment.CenterEnd,
+        modifier = modifier,
+        label = "sideRailCollapse",
+    ) { isCollapsed ->
+        if (isCollapsed) {
+            // 贴边极简液态玻璃微把手（滑动收起时几乎零遮挡，轻点即刻弹簧呼出完整侧栏）
+            val handleShape = RoundedCornerShape(
+                topStart = if (position == SideRailPosition.LEFT) 4.dp else 16.dp,
+                bottomStart = if (position == SideRailPosition.LEFT) 4.dp else 16.dp,
+                topEnd = if (position == SideRailPosition.LEFT) 16.dp else 4.dp,
+                bottomEnd = if (position == SideRailPosition.LEFT) 16.dp else 4.dp,
+            )
+            val handleChrome = when {
+                useLiquid && backdrop != null -> Modifier.drawBackdrop(
+                    backdrop = backdrop,
+                    shape = { handleShape },
+                    effects = {
+                        blur(4.dp.toPx())
+                        sleepDownGlassOptics(
+                            dark = dark,
+                            tier = 3f,
+                            tint = if (dark) Color(0xFF1C1C22).copy(alpha = 0.68f) else Color(0xFFFAFAFA).copy(alpha = 0.74f),
+                            lensHeight = 8.dp,
+                            lensAmount = 14.dp,
+                            rimAlpha = if (dark) 0.56f else 0.46f,
+                            rimWidth = 1.4.dp,
+                            rimInnerGlow = if (dark) 0.04f else 0.08f,
+                            saturation = 1.15f,
+                            cornerRadius = 16.dp,
+                        )
+                    },
+                    highlight = null,
+                    shadow = { LiquidOpticalTokens.chromeShadow(dark).copy(radius = 8.dp) },
+                    innerShadow = null,
+                    onDrawSurface = null,
                 )
-            },
-            highlight = null,
-            shadow = { LiquidOpticalTokens.chromeShadow(dark) },
-            innerShadow = null,
-            onDrawSurface = null,
-        )
-        mode == VisualEffectMode.COUI_GLOW -> Modifier.couiContourGlowEdge(
-            backdrop = backdrop,
-            shape = CouiShape(32.dp, 2.5f),
-            tint = LiquidOpticalTokens.glowSurfaceFill(dark),
-            dark = dark,
-            fallbackFill = iris.card,
-            shadow = { LiquidOpticalTokens.chromeShadow(dark).copy(radius = 12.dp) },
-        )
-        mode == VisualEffectMode.LIQUID_GLASS && haze != null && accelerated -> Modifier
-            .shadow(12.dp, railShape, clip = false)
-            .clip(railShape)
-            .hazeEffect(haze, HazeMaterials.ultraThin())
-            .background(LiquidOpticalTokens.chromeFill(dark))
-        else -> Modifier
-            .shadow(6.dp, railShape, clip = false, ambientColor = Color(0x18000000), spotColor = Color(0x22000000))
-            .background(iris.card, railShape)
-            .border(0.5.dp, iris.hairline, railShape)
-    }
-
-    Column(
-        modifier = modifier
-            .width(74.dp)
-            .then(chromeModifier)
-            .padding(vertical = 8.dp, horizontal = 5.dp)
-            .selectableGroup(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-    ) {
-        tabs.forEach { tab ->
-            val isSelected = tab == selected
+                else -> Modifier
+                    .shadow(6.dp, handleShape, clip = false)
+                    .background(iris.card.copy(alpha = 0.92f), handleShape)
+                    .border(0.5.dp, iris.hairline, handleShape)
+            }
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(if (isSelected) pillFill else Color.Transparent)
-                    .selectable(
-                        selected = isSelected,
-                        interactionSource = null,
-                        indication = null,
-                        role = Role.Tab,
-                    ) {
+                    .width(22.dp)
+                    .height(74.dp)
+                    .then(handleChrome)
+                    .clickable(interactionSource = null, indication = null, role = Role.Button) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelect(tab)
-                    },
+                        onCollapsedChange(false)
+                    }
+                    .semantics { text = AnnotatedString("展开导航侧栏") },
                 contentAlignment = Alignment.Center,
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                Box(
+                    Modifier
+                        .width(4.dp)
+                        .height(28.dp)
+                        .clip(CircleShape)
+                        .background(activeTint.copy(alpha = 0.78f)),
+                )
+            }
+        } else {
+            val selectedIndex = tabs.indexOf(selected).coerceIn(0, tabs.lastIndex)
+            val lastIndex = tabs.lastIndex
+            val scope = rememberCoroutineScope()
+            val animation = remember(lastIndex) {
+                DampedDragAnimation(scope, selectedIndex.toFloat(), lastIndex, pressedScaleX = 1.14f, pressedScaleY = 1.20f)
+            }
+            val latestSelected by rememberUpdatedState(selectedIndex)
+            val latestSelect by rememberUpdatedState(onSelect)
+            var dragging by remember(animation) { mutableStateOf(false) }
+            val offsetAnimation = remember(animation) { Animatable(0f) }
+            LaunchedEffect(selectedIndex, dragging) {
+                if (!dragging && abs(animation.targetValue - selectedIndex.toFloat()) > 0.01f) {
+                    animation.settleToValue(selectedIndex.toFloat())
+                }
+            }
+
+            val dockSurfaceBackdrop = if (useLiquid) rememberLayerBackdrop() else null
+            val indicatorBackdrop = dockSurfaceBackdrop
+            val spotlight = if (mode == VisualEffectMode.COUI_GLOW) rememberOpticalPress() else null
+            val railShape = RoundedCornerShape(34.dp)
+            val railWidth = 74.dp
+            val slotHeight = 58.dp
+            val inset = 5.dp
+            val density = LocalDensity.current
+            val insetPx = with(density) { inset.toPx() }
+            val slotHeightPx = with(density) { slotHeight.toPx() }
+            val pillWidthPx = with(density) { (railWidth - inset * 2).toPx() }
+            val trackHeightPx = slotHeightPx * tabs.size + insetPx * 2
+            val pressExpansionPx = with(density) { 10.dp.toPx() }
+            val lifted by remember(animation, indicatorBackdrop) {
+                derivedStateOf { indicatorBackdrop != null && animation.pressProgress > 0.001f }
+            }
+
+            fun panelOffsetY(): Float {
+                val fraction = (offsetAnimation.value / trackHeightPx.coerceAtLeast(1f)).coerceIn(-1f, 1f)
+                return with(density) { 4.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction)) }
+            }
+
+            fun panelPressScale(heightPx: Float): Float {
+                val target = 1f + pressExpansionPx / heightPx.coerceAtLeast(1f)
+                return 1f + (target - 1f) * animation.pressProgress
+            }
+
+            fun centerY(): Float = insetPx + slotHeightPx * (animation.value + 0.5f)
+
+            fun thumbScaleX(): Float {
+                val v = animation.velocity / 10f
+                return animation.scaleX * (1f - (v * 0.25f).coerceIn(-0.2f, 0.2f))
+            }
+
+            fun thumbScaleY(): Float {
+                val v = animation.velocity / 10f
+                return animation.scaleY / (1f - (v * 0.75f).coerceIn(-0.2f, 0.2f))
+            }
+
+            fun selectionPath(path: Path, width: Float) {
+                val sx = thumbScaleX()
+                val sy = thumbScaleY()
+                val halfW = pillWidthPx * sx / 2f
+                val halfH = slotHeightPx * sy / 2f
+                val r = minOf(pillWidthPx, slotHeightPx) / 2f
+                val cx = width / 2f
+                val cy = centerY()
+                path.reset()
+                path.addRoundRect(
+                    RoundRect(cx - halfW, cy - halfH, cx + halfW, cy + halfH, CornerRadius(r * sx, r * sy)),
+                )
+            }
+
+            fun Modifier.railSelectionMask(clipOp: ClipOp): Modifier = drawWithCache {
+                val path = Path()
+                onDrawWithContent {
+                    selectionPath(path, size.width)
+                    clipPath(path, clipOp) { this@onDrawWithContent.drawContent() }
+                }
+            }
+
+            val chromeModifier = when {
+                useLiquid && backdrop != null -> Modifier.drawBackdrop(
+                    backdrop = backdrop,
+                    shape = { railShape },
+                    effects = {
+                        blur(4.5.dp.toPx())
+                        sleepDownGlassOptics(
+                            dark = dark,
+                            tier = 3f,
+                            tint = if (dark) Color(0xFF1C1C22).copy(alpha = 0.72f) else Color(0xFFFAFAFA).copy(alpha = 0.76f),
+                            lensHeight = 14.dp,
+                            lensAmount = 18.dp,
+                            rimAlpha = if (dark) 0.56f else 0.46f,
+                            rimWidth = 1.8.dp,
+                            rimInnerGlow = if (dark) 0.03f else 0.07f,
+                            saturation = 1.15f,
+                            cornerRadius = 34.dp,
+                        )
+                    },
+                    highlight = null,
+                    shadow = { LiquidOpticalTokens.chromeShadow(dark) },
+                    innerShadow = null,
+                    onDrawSurface = null,
+                )
+                mode == VisualEffectMode.COUI_GLOW -> Modifier
+                    .couiContourGlowEdge(
+                        backdrop = backdrop,
+                        shape = CouiShape(34.dp, 2.5f),
+                        tint = LiquidOpticalTokens.glowSurfaceFill(dark),
+                        dark = dark,
+                        fallbackFill = iris.card,
+                        shadow = { LiquidOpticalTokens.chromeShadow(dark).copy(radius = 12.dp) },
+                    )
+                    .then(if (spotlight != null) Modifier.followLightSurface(spotlight, CouiShape(34.dp, 2.5f)) else Modifier)
+                mode == VisualEffectMode.LIQUID_GLASS && haze != null && accelerated -> Modifier
+                    .shadow(12.dp, railShape, clip = false)
+                    .clip(railShape)
+                    .hazeEffect(haze, HazeMaterials.ultraThin())
+                    .background(LiquidOpticalTokens.chromeFill(dark))
+                else -> Modifier
+                    .shadow(6.dp, railShape, clip = false, ambientColor = Color(0x18000000), spotColor = Color(0x22000000))
+                    .background(iris.card, railShape)
+                    .border(0.5.dp, iris.hairline, railShape)
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // 三层真液态玻璃垂直水滴主轨道
+                Box(
+                    modifier = Modifier
+                        .width(railWidth)
+                        .height(slotHeight * tabs.size + inset * 2)
+                        .then(spotlight?.input ?: Modifier),
+                ) {
+                    // Layer 1: 外层玻璃槽（采样全屏地图/列表实时折射）
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .graphicsLayer {
+                                translationY = panelOffsetY()
+                                val scale = panelPressScale(size.height)
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .then(chromeModifier),
+                    )
+
+                    // Layer 2: 乳白磨砂表面 + 静止胶囊 + 未选中/选中图标文字（录制到 dockSurfaceBackdrop）
+                    val dockMilkBacking = if (dark) Color(0xFF1C1C22).copy(alpha = 0.84f) else Color(0xFFFAFAFA).copy(alpha = 0.86f)
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .graphicsLayer {
+                                translationY = panelOffsetY()
+                                val scale = panelPressScale(size.height)
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .then(if (dockSurfaceBackdrop != null) Modifier.layerBackdrop(dockSurfaceBackdrop) else Modifier)
+                            .then(if (useLiquid) Modifier.background(dockMilkBacking, railShape) else Modifier),
+                    ) {
+                        if (!lifted || indicatorBackdrop == null) {
+                            val path = remember { Path() }
+                            Canvas(Modifier.matchParentSize()) {
+                                selectionPath(path, size.width)
+                                drawPath(path, LiquidOpticalTokens.dockIndicatorFill(dark))
+                            }
+                        }
+
+                        // 未选中图标与文字（被滑块挖空）
+                        Column(
+                            Modifier
+                                .matchParentSize()
+                                .padding(inset)
+                                .clearAndSetSemantics { }
+                                .railSelectionMask(ClipOp.Difference),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            tabs.forEach { tab ->
+                                Box(Modifier.fillMaxWidth().height(slotHeight), contentAlignment = Alignment.Center) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Icon(tab.icon, null, tint = inactiveTint, modifier = Modifier.size(22.dp))
+                                        Text(
+                                            tab.label,
+                                            color = inactiveTint,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 激活态图标与文字（仅在滑块内部显现并按压放大）
+                        Column(
+                            Modifier
+                                .matchParentSize()
+                                .padding(inset)
+                                .clearAndSetSemantics { }
+                                .railSelectionMask(ClipOp.Intersect),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            tabs.forEach { tab ->
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(slotHeight)
+                                        .graphicsLayer {
+                                            val s = 1f + 0.16f * animation.pressProgress
+                                            scaleX = s
+                                            scaleY = s
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Icon(tab.activeIcon, null, tint = activeTint, modifier = Modifier.size(23.dp))
+                                        Text(
+                                            tab.label,
+                                            color = activeTint,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Layer 3: 按压/拖拽时悬起的水晶折射水滴胶囊（与底栏完全一致的光学折射与彩虹色散高光）
+                    if (lifted && indicatorBackdrop != null) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .width(railWidth - inset * 2)
+                                .height(slotHeight)
+                                .drawBackdrop(
+                                    backdrop = indicatorBackdrop,
+                                    shape = { CircleShape },
+                                    effects = {
+                                        val lift = animation.pressProgress
+                                        lens(
+                                            refractionHeight = 22.dp.toPx() * lift,
+                                            refractionAmount = 32.dp.toPx() * lift,
+                                            depthEffect = true,
+                                            chromaticAberration = true,
+                                        )
+                                    },
+                                    highlight = {
+                                        Highlight.Default.copy(alpha = (if (dark) 0.58f else 0.85f) * animation.pressProgress)
+                                    },
+                                    shadow = {
+                                        Shadow(
+                                            radius = 16.dp,
+                                            offset = DpOffset(0.dp, 5.dp),
+                                            color = Color.Black.copy(alpha = (if (dark) 0.24f else 0.13f) * animation.pressProgress),
+                                        )
+                                    },
+                                    innerShadow = {
+                                        InnerShadow(
+                                            radius = 8.dp * animation.pressProgress,
+                                            alpha = (if (dark) 0.35f else 0.52f) * animation.pressProgress,
+                                        )
+                                    },
+                                    layerBlock = {
+                                        val panelScale = panelPressScale(trackHeightPx)
+                                        val barCenterY = trackHeightPx / 2f
+                                        val localCenterY = centerY()
+                                        translationY = barCenterY + panelOffsetY() + (localCenterY - barCenterY) * panelScale - size.height / 2f
+                                        scaleX = thumbScaleX() * panelScale
+                                        scaleY = thumbScaleY() * panelScale
+                                    },
+                                ),
+                        )
+                    }
+
+                    // 交互层：支持点击 + 上下拖拽跟手滑过 5 个 Tab
+                    Column(
+                        Modifier
+                            .matchParentSize()
+                            .padding(inset)
+                            .selectableGroup()
+                            .pointerInput(animation, haptics) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    var preview = latestSelected
+                                    var completed = false
+                                    animation.press()
+                                    try {
+                                        val start = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ ->
+                                            change.consume()
+                                        }
+                                        if (start != null) {
+                                            dragging = true
+                                            var dragRaw = animation.value
+                                            fun scrub(deltaY: Float, y: Float) {
+                                                dragRaw += deltaY / slotHeightPx.coerceAtLeast(1f)
+                                                val slot = y * tabs.size / size.height.coerceAtLeast(1) - 0.5f
+                                                val next = slot.roundToInt().coerceIn(0, lastIndex)
+                                                if (next != preview) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                preview = next
+                                                animation.updateValue(applyDockOverscroll(dragRaw, lastIndex))
+                                                scope.launch { offsetAnimation.snapTo(offsetAnimation.value + deltaY) }
+                                            }
+                                            scrub(0f, start.position.y)
+                                            completed = verticalDrag(start.id) { change ->
+                                                val dy = change.position.y - change.previousPosition.y
+                                                scrub(dy, change.position.y)
+                                                change.consume()
+                                            }
+                                        }
+                                    } finally {
+                                        if (dragging) {
+                                            val changed = completed && preview != latestSelected
+                                            animation.settleToValue(if (completed) preview.toFloat() else latestSelected.toFloat())
+                                            dragging = false
+                                            scope.launch { offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f)) }
+                                            if (changed) latestSelect(tabs[preview])
+                                        }
+                                        animation.release()
+                                    }
+                                }
+                            },
+                    ) {
+                        tabs.forEachIndexed { index, tab ->
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(slotHeight)
+                                    .selectable(
+                                        selected = index == selectedIndex,
+                                        interactionSource = null,
+                                        indication = null,
+                                        role = Role.Tab,
+                                    ) {
+                                        if (index != selectedIndex) {
+                                            animation.animateToValue(index.toFloat())
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelect(tab)
+                                        } else {
+                                            animation.press()
+                                            animation.release()
+                                        }
+                                    }
+                                    .semantics { text = AnnotatedString(tab.label) },
+                            )
+                        }
+                    }
+                }
+
+                // 侧栏下方精巧的液态玻璃圆钮：一键切换左手 / 右手停靠侧
+                LiquidCircleButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTogglePosition()
+                    },
+                    size = 38.dp,
+                    contentDescription = if (position == SideRailPosition.LEFT) "切换到右手侧栏" else "切换到左手侧栏",
                 ) {
                     Icon(
-                        imageVector = if (isSelected) tab.activeIcon else tab.icon,
+                        imageVector = Icons.Rounded.SwapHoriz,
                         contentDescription = null,
-                        tint = if (isSelected) activeTint else inactiveTint,
-                        modifier = Modifier.size(if (isSelected) 23.dp else 22.dp),
-                    )
-                    Text(
-                        text = tab.label,
-                        color = if (isSelected) activeTint else inactiveTint,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        tint = iris.grey,
+                        modifier = Modifier.align(Alignment.Center).size(18.dp),
                     )
                 }
             }

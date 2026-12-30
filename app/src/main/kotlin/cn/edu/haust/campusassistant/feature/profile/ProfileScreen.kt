@@ -1,5 +1,7 @@
 package cn.edu.haust.campusassistant.feature.profile
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -101,6 +103,8 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.campusassistant.core.designsystem.LocalAdaptiveLayout
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
+import cn.edu.haust.campusassistant.core.designsystem.SideRailPosition
+import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
 import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
 import cn.edu.haust.campusassistant.core.designsystem.rememberOpticalBackdrop
 import cn.edu.haust.campusassistant.core.network.RouteMode
@@ -150,8 +154,10 @@ fun ProfileScreen(
     bottomPadding: Dp,
     themeMode: String,
     visualEffectMode: VisualEffectMode = VisualEffectMode.LIQUID_GLASS,
+    sideRailPosition: SideRailPosition = SideRailPosition.LEFT,
     onThemeModeChange: (String) -> Unit,
     onVisualEffectModeChange: (VisualEffectMode) -> Unit = {},
+    onSideRailPositionChange: (SideRailPosition) -> Unit = {},
     onUiStyleChange: (UiStyle) -> Unit = {},
     onReplayOnboarding: () -> Unit = {},
     onPreviewNewYearSplash: () -> Unit = {},
@@ -472,14 +478,31 @@ fun ProfileScreen(
         }
 
         if (splitPane) {
+            val masterWidth by animateDpAsState(
+                targetValue = 356.dp + adaptive.contentStartInset,
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+                label = "profileMasterW",
+            )
+            val detailEndPad by animateDpAsState(
+                targetValue = adaptive.contentEndInset,
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+                label = "profileDetailEndPad",
+            )
             Row(Modifier.fillMaxSize().background(iris.ground)) {
-                // 左侧设置栏（在沉浸侧边栏右侧展开）
-                Box(Modifier.width(360.dp + adaptive.sideRailInset).fillMaxHeight()) {
-                    masterList(Modifier.fillMaxSize())
+                // 左侧设置栏（左手侧栏时自动避让，收起时顺滑归零）
+                Box(Modifier.width(masterWidth).fillMaxHeight()) {
+                    CompositionLocalProvider(
+                        LocalAdaptiveLayout provides adaptive.copy(
+                            sideRailPosition = if (adaptive.sideRailPosition == SideRailPosition.LEFT) SideRailPosition.LEFT else SideRailPosition.LEFT,
+                            sideRailCollapsed = adaptive.sideRailCollapsed || adaptive.sideRailPosition == SideRailPosition.RIGHT,
+                        ),
+                    ) {
+                        masterList(Modifier.fillMaxSize())
+                    }
                 }
                 Box(Modifier.width(0.5.dp).fillMaxHeight().background(iris.hairline))
-                // 右侧详情面板（实时切换，子页独立铺满右栏）
-                Box(Modifier.weight(1f).fillMaxHeight()) {
+                // 右侧详情面板（实时切换，右手侧栏时自动避让右缘）
+                Box(Modifier.weight(1f).fillMaxHeight().padding(end = detailEndPad)) {
                     CompositionLocalProvider(LocalAdaptiveLayout provides adaptive.copy(isTablet = false, isExpanded = false)) {
                         renderDetailContent(lastDetailModal ?: ProfileModal.ABOUT) {
                             activeModal = ProfileModal.ABOUT
@@ -540,6 +563,16 @@ fun ProfileScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(visualEffectMode.subtitle, style = MaterialTheme.typography.bodySmall, color = iris.grey)
+            }
+            ProfileSettingCard {
+                Text("平板侧边栏位置", style = MaterialTheme.typography.titleSmall, color = iris.body)
+                LiquidSegmentedControl(
+                    items = SideRailPosition.entries.map { it.label },
+                    selectedIndex = sideRailPosition.ordinal,
+                    onSelect = { onSideRailPositionChange(SideRailPosition.entries[it]) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("平板或横屏大屏（≥ 600dp）下生效，也可点侧栏底部按钮一键换边", style = MaterialTheme.typography.bodySmall, color = iris.grey)
             }
         }
         ProfileModal.COURSE_ALARM -> CourseAlarmDrawer(onDismiss = closeSheet)

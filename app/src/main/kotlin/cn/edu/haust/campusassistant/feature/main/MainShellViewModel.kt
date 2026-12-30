@@ -638,6 +638,9 @@ class MainShellViewModel @Inject constructor(
     fun setVisualEffectMode(mode: cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode) =
         updateSettings(requiresStableAccount = false) { preferences.setVisualEffectMode(mode.key) }
 
+    fun setSideRailPosition(pos: cn.edu.haust.campusassistant.core.designsystem.SideRailPosition) =
+        updateSettings(requiresStableAccount = false) { preferences.setSideRailPosition(pos) }
+
     fun setOnboardingCompleted(completed: Boolean) =
         updateSettings(requiresStableAccount = false) { preferences.setOnboardingCompleted(completed) }
 
