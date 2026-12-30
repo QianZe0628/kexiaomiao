@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-28T10:42:00Z",
+  "updatedAt": "2026-12-30T10:12:00Z",
   "schemaVersion": 1,
   "beta": {
     "mirrors": [
@@ -16,18 +16,18 @@
     "versionCode": 100
   },
   "stable": {
-    "mirrors": [
-      "https://edgeone.gh-proxy.com/https://github.com/asweopqvcbmbko-cmyk/kexiaomiao/releases/download/v0.4.3/kexiaomiao-v0.4.3.apk",
-      "https://gh-proxy.com/https://github.com/asweopqvcbmbko-cmyk/kexiaomiao/releases/download/v0.4.3/kexiaomiao-v0.4.3.apk"
-    ],
-    "apkUrl": "https://github.com/asweopqvcbmbko-cmyk/kexiaomiao/releases/download/v0.4.3/kexiaomiao-v0.4.3.apk",
-    "size": 13288515,
-    "notes": "1. 新增「顺路取件码」与 U 净直达：纯本机离线识别菜鸟/淘宝取件通知与批量短信粘贴（剔除验证码与聊天记录，退出即清空），支持下课前 3 分钟顺路提醒；首页新增 U 净洗衣直达入口\n2. 新增「课前强力闹钟」与「学习通 DDL 预警」：支持按每日最早课/考试自动排程防漏早八闹钟，学习通页新增作业截止倒计时与 3 小时紧急提醒（所有强提醒均默认关闭、按需开启）\n3. AI 助手新增「本机校内助手（免配置）」与学期报告：无需填写 API Key，离线问答今日课表、最近考试、空教室与校园生活\n4. 校园通知与 3D 地图优化：通知自动筛选学生相关公告并新增一键切换胶囊；校准 3D 教学楼屋顶坐标与 2027 元旦跨年开屏彩蛋（1 月 1 日至 1 月 3 日自动解锁）\n5. 全面升级交互动效与细节修复：接入弹簧底栏切换、跟手抽屉与实时数字滚动，修复河科汇投稿弹窗按钮排版、取件码通知通道注册及多项边界体验问题",
-    "publishedAt": "2026-12-27T16:18:00Z",
-    "sha256": "aa446f257b1ae1acd3b465d0e6a4fa6a5f76c89b77da284a1292969a8a4321b6",
     "channel": "stable",
-    "versionName": "0.4.3",
-    "versionCode": 50
+    "versionCode": 101,
+    "versionName": "1.0.0",
+    "publishedAt": "2026-12-30T10:12:00Z",
+    "apkUrl": "https://github.com/asweopqvcbmbko-cmyk/kexiaomiao/releases/download/v1.0.0/kexiaomiao-v1.0.0.apk",
+    "mirrors": [
+      "https://edgeone.gh-proxy.com/https://github.com/asweopqvcbmbko-cmyk/kexiaomiao/releases/download/v1.0.0/kexiaomiao-v1.0.0.apk",
+      "https://gh-proxy.com/https://github.com/asweopqvcbmbko-cmyk/kexiaomiao/releases/download/v1.0.0/kexiaomiao-v1.0.0.apk"
+    ],
+    "size": 22593503,
+    "sha256": "41f379001ba4a1ae8651267b0bc4202f93ab457100f7938d5d81fc7cd8118e07",
+    "notes": "1. 全新原生 Android（Kotlin + Jetpack Compose）1.0.0 正式版：液态玻璃悬浮底栏、物理阻尼切页零整壳重组与全局清脆系统触感，新增低端机与省电模式自动性能分级，兼顾旗舰高刷与中低端机型流畅度，支持从 v0.4.3 与公测版无缝覆盖升级\n2. 平板端深度适配：全屏沉浸液态玻璃垂直水滴侧边栏（支持上下拖拽切页、左手/右手自由换边、列表下滑自动贴边收起防遮挡）、首页侧悬浮抽屉、二级页面居中浮层大卡与「我的」宽屏左右双栏\n3. 学业与教务核心能力全面升级：新增教务直连选课中心（含挂科重修快捷区、冲突检测，纯内存零落盘）、合规终结性评教中心、公选课毕业学分核查与河科大 GPA 试算（公选默认 ×1.0 且手动系数修改本机持久化），教务双 JSESSIONID 与静默重登保活全面加固\n4. 桌面小组件与日常体验打磨：周课表桌面小组件新增每节夏/冬令时时间、每日日期、教师名完整展示与直接切换上下周；重构宿舍电费卡片与 3 组聚合校园工具箱，升级学习通按课待办与原生文档阅读器，新增经典 UI / 冬夜测试版双 UI 手动切换，修复充电桩 4 位数折行与 HyperOS 跟随系统深浅色"
   },
   "changelog": [
     {
@@ -197,6 +197,12 @@
       "versionCode": 100,
       "versionName": "1.0.0-beta.1",
       "notes": "1. 全新原生 Android（Kotlin + Jetpack Compose）架构首个公测版：全面升级液态玻璃悬浮底栏、物理阻尼切换动效与轻柔视觉体系，支持与 v0.4.3 正式版无缝覆盖升级\n2. 离线双校区 3D 校园地图同步最新建模：同步开元/西苑精确 3D 教学楼屋顶坐标与夜景光照，补全楼栋实用功能说明、考试考场一键地图定位与更顺手的右下角快捷胶囊布局\n3. 校园核心能力全面补齐与打磨：完整覆盖课表、成绩绩点与期末推算、考试与考前资料置顶、学习通待办/课件直下/DDL 预警、校园通知附件直下、顺路取件码、四平台充电桩、宿舍双电费、河科汇资料库、今天吃什么、导师查询、本机/BYOK AI 助手、桌面小组件与真响铃闹钟\n4. 全链路安全与长期稳定性加固：新增系统级网络安全配置、更新包强制 SHA-256 与域名白名单校验、学习通浏览器与课件下载域隔离、教务防锁号熔断与登出全量缓存清理"
+    },
+    {
+      "channel": "stable",
+      "versionCode": 101,
+      "versionName": "1.0.0",
+      "notes": "1. 全新原生 Android（Kotlin + Jetpack Compose）1.0.0 正式版：液态玻璃悬浮底栏、物理阻尼切页零整壳重组与全局清脆系统触感，新增低端机与省电模式自动性能分级，兼顾旗舰高刷与中低端机型流畅度，支持从 v0.4.3 与公测版无缝覆盖升级\n2. 平板端深度适配：全屏沉浸液态玻璃垂直水滴侧边栏（支持上下拖拽切页、左手/右手自由换边、列表下滑自动贴边收起防遮挡）、首页侧悬浮抽屉、二级页面居中浮层大卡与「我的」宽屏左右双栏\n3. 学业与教务核心能力全面升级：新增教务直连选课中心（含挂科重修快捷区、冲突检测，纯内存零落盘）、合规终结性评教中心、公选课毕业学分核查与河科大 GPA 试算（公选默认 ×1.0 且手动系数修改本机持久化），教务双 JSESSIONID 与静默重登保活全面加固\n4. 桌面小组件与日常体验打磨：周课表桌面小组件新增每节夏/冬令时时间、每日日期、教师名完整展示与直接切换上下周；重构宿舍电费卡片与 3 组聚合校园工具箱，升级学习通按课待办与原生文档阅读器，新增经典 UI / 冬夜测试版双 UI 手动切换，修复充电桩 4 位数折行与 HyperOS 跟随系统深浅色"
     }
   ]
 }
