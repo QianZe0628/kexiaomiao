@@ -22,29 +22,29 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.EventNote
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.outlined.AccessTime
-import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material.icons.outlined.CalendarToday
-import androidx.compose.material.icons.outlined.Checklist
-import androidx.compose.material.icons.outlined.CreditCard
-import androidx.compose.material.icons.outlined.EvStation
-import androidx.compose.material.icons.outlined.FitnessCenter
-import androidx.compose.material.icons.outlined.LocalLaundryService
+import androidx.compose.material.icons.automirrored.rounded.EventNote
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
-import androidx.compose.material.icons.outlined.MeetingRoom
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.PersonSearch
-import androidx.compose.material.icons.outlined.QrCode2
-import androidx.compose.material.icons.outlined.RateReview
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Restaurant
-import androidx.compose.material.icons.outlined.School
-import androidx.compose.material.icons.outlined.SmartToy
-import androidx.compose.material.icons.outlined.WorkspacePremium
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.CreditCard
+import androidx.compose.material.icons.rounded.EvStation
+import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.LocalLaundryService
+import androidx.compose.material.icons.rounded.MeetingRoom
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.PersonSearch
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.RateReview
+import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -104,26 +104,26 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 
 internal enum class HomeModule(val title: String, val icon: ImageVector, val color: Color, val key: String) {
-    FOCUS("下节课程", Icons.Outlined.AccessTime, Color(0xFF5954D8), "focus"),
-    CHAOXING("学习通待办", Icons.Outlined.School, Color(0xFFE24F6A), "chaoxing"),
-    EXAM("考试倒计时", Icons.AutoMirrored.Outlined.EventNote, Color(0xFFD83172), "exam"),
-    NOTICES("校园通知", Icons.Outlined.Notifications, Color(0xFF2779CB), "notices"),
-    SCHEDULE("今日课表", Icons.Outlined.CalendarToday, Color(0xFF13897C), "schedule"),
-    POWER("宿舍电费", Icons.Outlined.Bolt, Color(0xFF157DA1), "power"),
-    CHARGERS("校园充电桩", Icons.Outlined.EvStation, Color(0xFF0E9269), "chargers"),
-    CARD("校园卡余额", Icons.Outlined.CreditCard, Color(0xFFC76728), "card"),
-    CLASSROOMS("空闲教室", Icons.Outlined.MeetingRoom, Color(0xFF365FC9), "classrooms"),
-    FOOD("今天吃什么", Icons.Outlined.Restaurant, Color(0xFFC4780B), "food"),
-    FITNESS("体质测试", Icons.Outlined.FitnessCenter, Color(0xFF8751BE), "fitness"),
-    PARCELS("顺路取件码", Icons.Outlined.QrCode2, Color(0xFF2083BC), "parcels"),
-    UJING("U净洗衣", Icons.Outlined.LocalLaundryService, Color(0xFF038D9C), "ujing"),
-    MENTORS("导师查询", Icons.Outlined.PersonSearch, Color(0xFF4F5BD5), "mentors"),
-    GRADES("成绩与绩点", Icons.Outlined.WorkspacePremium, Color(0xFF4F46E5), "grades"),
-    ELECTIVES("选课中心", Icons.Outlined.Checklist, Color(0xFF2563EB), "electives"),
-    EVALUATION("终结性评教", Icons.Outlined.RateReview, Color(0xFF7C3AED), "evaluation"),
-    HEKEHUI("河科汇", Icons.Outlined.AutoStories, Color(0xFFE11D48), "hekehui"),
-    GUIDE("生存指北", Icons.AutoMirrored.Outlined.MenuBook, Color(0xFF0D9488), "guide"),
-    ASSISTANT("科小喵助手", Icons.Outlined.SmartToy, Color(0xFF7650BB), "assistant"),
+    FOCUS("下节课程", Icons.Rounded.Schedule, Color(0xFF5856D6), "focus"),
+    CHAOXING("学习通待办", Icons.Rounded.School, Color(0xFFFF3B30), "chaoxing"),
+    EXAM("考试倒计时", Icons.AutoMirrored.Rounded.EventNote, Color(0xFFFF2D55), "exam"),
+    NOTICES("校园通知", Icons.Rounded.Notifications, Color(0xFF007AFF), "notices"),
+    SCHEDULE("今日课表", Icons.Rounded.CalendarMonth, Color(0xFF00B894), "schedule"),
+    POWER("宿舍电费", Icons.Rounded.Bolt, Color(0xFF00B894), "power"),
+    CHARGERS("校园充电桩", Icons.Rounded.EvStation, Color(0xFF10B981), "chargers"),
+    CARD("校园卡余额", Icons.Rounded.CreditCard, Color(0xFFFF9500), "card"),
+    CLASSROOMS("空闲教室", Icons.Rounded.MeetingRoom, Color(0xFF3B82F6), "classrooms"),
+    FOOD("今天吃什么", Icons.Rounded.Restaurant, Color(0xFFF59E0B), "food"),
+    FITNESS("体质测试", Icons.Rounded.FitnessCenter, Color(0xFFAF52DE), "fitness"),
+    PARCELS("顺路取件码", Icons.Rounded.QrCode2, Color(0xFF0EA5E9), "parcels"),
+    UJING("U净洗衣", Icons.Rounded.LocalLaundryService, Color(0xFF06B6D4), "ujing"),
+    MENTORS("导师查询", Icons.Rounded.PersonSearch, Color(0xFF6366F1), "mentors"),
+    GRADES("成绩与绩点", Icons.Rounded.WorkspacePremium, Color(0xFF7C3AED), "grades"),
+    ELECTIVES("选课中心", Icons.Rounded.Checklist, Color(0xFF2563EB), "electives"),
+    EVALUATION("终结性评教", Icons.Rounded.RateReview, Color(0xFF9333EA), "evaluation"),
+    HEKEHUI("河科汇", Icons.Rounded.AutoStories, Color(0xFFEC4899), "hekehui"),
+    GUIDE("生存指北", Icons.AutoMirrored.Rounded.MenuBook, Color(0xFF14B8A6), "guide"),
+    ASSISTANT("科小喵助手", Icons.Rounded.AutoAwesome, Color(0xFF8B5CF6), "assistant"),
 }
 
 private val defaultPinned = listOf(

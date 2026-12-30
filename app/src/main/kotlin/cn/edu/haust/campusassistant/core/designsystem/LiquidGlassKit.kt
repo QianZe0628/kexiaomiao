@@ -202,6 +202,126 @@ fun LiquidFloatingTabBar(
     }
 }
 
+/**
+ * 平板 / 大屏（screenWidthDp >= 600dp）左侧悬浮液态玻璃侧边栏：
+ * 与 [LiquidFloatingTabBar] 保持同源液态玻璃材质、SleepDown 激活配色与系统清脆触感。
+ */
+@Composable
+fun LiquidFloatingSideRail(
+    tabs: List<AppTab>,
+    selected: AppTab,
+    onSelect: (AppTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (tabs.isEmpty()) return
+
+    val iris = IrisKeepsake.palette
+    val dark = LocalIsDarkTheme.current
+    val mode = LocalVisualEffectMode.current
+    val accelerated = LocalView.current.isHardwareAccelerated
+    val backdrop = LocalLiquidBackdrop.current.takeIf { accelerated && LiquidOpticalTokens.supportsLiquidGlass() }
+    val haze = LocalAmbientHaze.current
+    val haptics = LocalHapticFeedback.current
+    val activeTint = if (dark) Color(0xFF9DCFFF) else Color(0xFF004F9F)
+    val inactiveTint = if (dark) Color.White.copy(alpha = 0.78f) else Color.Black.copy(alpha = 0.78f)
+    val railShape = RoundedCornerShape(32.dp)
+    val pillFill = LiquidOpticalTokens.dockIndicatorFill(dark)
+
+    val chromeModifier = when {
+        mode == VisualEffectMode.LIQUID_GLASS && backdrop != null -> Modifier.drawBackdrop(
+            backdrop = backdrop,
+            shape = { railShape },
+            effects = {
+                blur(4.5.dp.toPx())
+                sleepDownGlassOptics(
+                    dark = dark,
+                    tier = 3f,
+                    tint = if (dark) Color(0xFF1C1C22).copy(alpha = 0.72f) else Color(0xFFFAFAFA).copy(alpha = 0.76f),
+                    lensHeight = 14.dp,
+                    lensAmount = 18.dp,
+                    rimAlpha = if (dark) 0.54f else 0.44f,
+                    rimWidth = 1.6.dp,
+                    rimInnerGlow = if (dark) 0.03f else 0.07f,
+                    saturation = 1.15f,
+                    cornerRadius = 32.dp,
+                )
+            },
+            highlight = null,
+            shadow = { LiquidOpticalTokens.chromeShadow(dark) },
+            innerShadow = null,
+            onDrawSurface = null,
+        )
+        mode == VisualEffectMode.COUI_GLOW -> Modifier.couiContourGlowEdge(
+            backdrop = backdrop,
+            shape = CouiShape(32.dp, 2.5f),
+            tint = LiquidOpticalTokens.glowSurfaceFill(dark),
+            dark = dark,
+            fallbackFill = iris.card,
+            shadow = { LiquidOpticalTokens.chromeShadow(dark).copy(radius = 12.dp) },
+        )
+        mode == VisualEffectMode.LIQUID_GLASS && haze != null && accelerated -> Modifier
+            .shadow(12.dp, railShape, clip = false)
+            .clip(railShape)
+            .hazeEffect(haze, HazeMaterials.ultraThin())
+            .background(LiquidOpticalTokens.chromeFill(dark))
+        else -> Modifier
+            .shadow(6.dp, railShape, clip = false, ambientColor = Color(0x18000000), spotColor = Color(0x22000000))
+            .background(iris.card, railShape)
+            .border(0.5.dp, iris.hairline, railShape)
+    }
+
+    Column(
+        modifier = modifier
+            .width(74.dp)
+            .then(chromeModifier)
+            .padding(vertical = 8.dp, horizontal = 5.dp)
+            .selectableGroup(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        tabs.forEach { tab ->
+            val isSelected = tab == selected
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(if (isSelected) pillFill else Color.Transparent)
+                    .selectable(
+                        selected = isSelected,
+                        interactionSource = null,
+                        indication = null,
+                        role = Role.Tab,
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelect(tab)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                ) {
+                    Icon(
+                        imageVector = if (isSelected) tab.activeIcon else tab.icon,
+                        contentDescription = null,
+                        tint = if (isSelected) activeTint else inactiveTint,
+                        modifier = Modifier.size(if (isSelected) 23.dp else 22.dp),
+                    )
+                    Text(
+                        text = tab.label,
+                        color = if (isSelected) activeTint else inactiveTint,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun LiquidSegmentedControl(
     items: List<String>,

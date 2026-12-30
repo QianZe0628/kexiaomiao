@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -66,6 +67,7 @@ import cn.edu.haust.campusassistant.core.designsystem.FluidSubpageOverlay
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
+import cn.edu.haust.campusassistant.core.designsystem.LiquidFloatingSideRail
 import cn.edu.haust.campusassistant.core.designsystem.LiquidFloatingTabBar
 import cn.edu.haust.campusassistant.core.designsystem.LocalAmbientHaze
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
@@ -260,7 +262,9 @@ fun MainShellScreen(
         ?.takeIf { today >= termStart && it in 1..52 }
     val signedIn = data.username.isNotBlank()
     val busy = activity.starting || activity.changingAccount
-    val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 82.dp
+    val useSideRail = LocalConfiguration.current.screenWidthDp >= 600
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomPadding = navBarBottom + if (useSideRail) 12.dp else 82.dp
 
     fun closeAllSubpages() {
         showMap = false
@@ -446,7 +450,7 @@ fun MainShellScreen(
             CompositionLocalProvider(LocalTabSwitchWave provides tabWaveScope) {
                 HorizontalPager(
                     state = pager,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().padding(start = if (useSideRail) 90.dp else 0.dp),
                     beyondViewportPageCount = tabs.size - 1,
                     key = { tabs[it].name },
                     userScrollEnabled = (winter || pager.currentPage != AppTab.HOME.ordinal) && !profileDetailVisible,
@@ -684,36 +688,49 @@ fun MainShellScreen(
             }
         }
         if (!profileDetailVisible) CompositionLocalProvider(LocalLiquidBackdrop provides backdrop, LocalAmbientHaze provides haze) {
-            LiquidFloatingTabBar(
-                tabs = tabs,
-                selected = tabs[pager.currentPage],
-                pagerPosition = pager.currentPage + pager.currentPageOffsetFraction,
-                onSelect = { tab ->
-                    val target = tab.ordinal
-                    val current = pager.currentPage
-                    if (target != current) {
-                        programmaticTabTarget = target
-                        tabWaveJob?.cancel()
-                        tabWaveJob = scope.launch {
-                            tabWaveMotion.animateTo(target)
-                        }
-                        scope.launch {
-                            val dist = kotlin.math.abs(target - current)
-                            if (dist == 1) {
-                                pager.animateScrollToPage(
-                                    page = target,
-                                    animationSpec = SleepDownTabMotionSpec.pageTween,
-                                )
-                            } else {
-                                // 高跨度切页直接直达目标页（零中间页预渲染/重组），仅由弹性波浪提供方向落位感
-                                pager.scrollToPage(target)
-                            }
+            val onSelectTab: (AppTab) -> Unit = { tab ->
+                val target = tab.ordinal
+                val current = pager.currentPage
+                if (target != current) {
+                    programmaticTabTarget = target
+                    tabWaveJob?.cancel()
+                    tabWaveJob = scope.launch {
+                        tabWaveMotion.animateTo(target)
+                    }
+                    scope.launch {
+                        val dist = kotlin.math.abs(target - current)
+                        if (dist == 1) {
+                            pager.animateScrollToPage(
+                                page = target,
+                                animationSpec = SleepDownTabMotionSpec.pageTween,
+                            )
+                        } else {
+                            // 高跨度切页直接直达目标页（零中间页预渲染/重组），仅由弹性波浪提供方向落位感
+                            pager.scrollToPage(target)
                         }
                     }
-                },
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp).widthIn(max = 420.dp),
-            )
+                }
+            }
+            if (useSideRail) {
+                LiquidFloatingSideRail(
+                    tabs = tabs,
+                    selected = tabs[pager.currentPage],
+                    onSelect = onSelectTab,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .navigationBarsPadding()
+                        .padding(start = 10.dp),
+                )
+            } else {
+                LiquidFloatingTabBar(
+                    tabs = tabs,
+                    selected = tabs[pager.currentPage],
+                    pagerPosition = pager.currentPage + pager.currentPageOffsetFraction,
+                    onSelect = onSelectTab,
+                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp).widthIn(max = 420.dp),
+                )
+            }
         }
         if (winter && homeTabActive && !anySubpageOpen && !showOnboarding && !login.visible && webAuth == null) {
             val pet = rememberKxmPetBitmap(KxmPetFrame.IDLE)
