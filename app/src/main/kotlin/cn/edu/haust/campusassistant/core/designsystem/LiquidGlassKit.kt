@@ -257,8 +257,7 @@ internal fun LiquidSelectionTrack(
     val hasPager by rememberUpdatedState(pagerPosition != null)
     var dragging by remember(animation) { mutableStateOf(false) }
     var pendingPage by remember(animation) { mutableStateOf<Int?>(null) }
-    var panelDrag by remember(animation) { mutableFloatStateOf(0f) }
-    val panelReturn = remember(animation) { Animatable(0f) }
+    val offsetAnimation = remember(animation) { Animatable(0f) }
     LaunchedEffect(pageSlot, dragging, pendingPage) {
         if (!dragging && pendingPage?.let { abs(pageSlot - it) > 0.04f } != true) {
             pendingPage = null
@@ -286,7 +285,6 @@ internal fun LiquidSelectionTrack(
     val indicatorBackdrop = dockSurfaceBackdrop
     val spotlight = if (mode == VisualEffectMode.COUI_GLOW) rememberOpticalPress() else null
     val haptics = LocalHapticFeedback.current
-    val nativeHaptics = rememberNativeHaptics()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val inset = 4.dp
 
@@ -307,7 +305,7 @@ internal fun LiquidSelectionTrack(
         }
 
         fun panelOffset(): Float = if (dock) {
-            val fraction = ((if (dragging) panelDrag else panelReturn.value) / barWidthPx).coerceIn(-1f, 1f)
+            val fraction = (offsetAnimation.value / barWidthPx).coerceIn(-1f, 1f)
             with(density) { 4.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction)) }
         } else 0f
 
@@ -508,7 +506,6 @@ internal fun LiquidSelectionTrack(
                                     change.consume()
                                 }
                                 if (start != null) {
-                                    panelDrag = panelReturn.value
                                     dragging = true
                                     var dragRaw = animation.value
                                     fun scrub(deltaX: Float, x: Float) {
@@ -517,10 +514,10 @@ internal fun LiquidSelectionTrack(
                                         val fromStart = if (rtl) size.width - x else x
                                         val slot = fromStart * labels.size / size.width.coerceAtLeast(1) - 0.5f
                                         val next = slot.roundToInt().coerceIn(0, lastIndex)
-                                        if (next != preview) nativeHaptics.perform(HapticKind.TICK)
+                                        if (next != preview) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         preview = next
                                         animation.updateValue(applyDockOverscroll(dragRaw, lastIndex))
-                                        panelDrag += deltaX
+                                        scope.launch { offsetAnimation.snapTo(offsetAnimation.value + deltaX) }
                                     }
                                     scrub(0f, start.position.x)
                                     completed = horizontalDrag(start.id) { change ->
@@ -534,12 +531,8 @@ internal fun LiquidSelectionTrack(
                                     val changed = completed && preview != latestSelected
                                     if (changed && hasPager) pendingPage = preview
                                     animation.settleToValue(if (completed) preview.toFloat() else latestPageSlot)
-                                    val end = panelDrag
-                                    scope.launch {
-                                        panelReturn.snapTo(end)
-                                        panelReturn.animateTo(0f, spring(1f, 300f, 0.5f))
-                                    }
                                     dragging = false
+                                    scope.launch { offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f)) }
                                     if (changed) latestSelect(preview)
                                 }
                                 animation.release()
@@ -559,7 +552,7 @@ internal fun LiquidSelectionTrack(
                                 if (index != selectedIndex) {
                                     if (hasPager) pendingPage = index
                                     animation.animateToValue(index.toFloat())
-                                    nativeHaptics.perform(HapticKind.CLICK)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelect(index)
                                 } else {
                                     animation.press()
@@ -608,7 +601,7 @@ private fun liquidTrackChrome(backdrop: Backdrop?, dock: Boolean, spotlight: Opt
     val mode = LocalVisualEffectMode.current
     val coupledShape = CouiShape(100.dp)
     val haze = LocalAmbientHaze.current
-    val shadow = if (dock) 6.dp else 2.dp
+    val shadow = if (dock) 14.dp else 4.dp
     return when {
         mode == VisualEffectMode.LIQUID_GLASS && backdrop != null && dock -> Modifier.drawBackdrop(
             backdrop = backdrop,
@@ -622,7 +615,7 @@ private fun liquidTrackChrome(backdrop: Backdrop?, dock: Boolean, spotlight: Opt
                     lensHeight = 14.dp,
                     lensAmount = 18.dp,
                     rimAlpha = if (dark) 0.54f else 0.44f,
-                    rimWidth = 0.5.dp,
+                    rimWidth = 1.8.dp,
                     rimInnerGlow = if (dark) 0.03f else 0.07f,
                     saturation = 1.15f,
                 )
@@ -644,7 +637,7 @@ private fun liquidTrackChrome(backdrop: Backdrop?, dock: Boolean, spotlight: Opt
                     lensHeight = 10.dp,
                     lensAmount = 18.dp,
                     rimAlpha = if (dark) 0.50f else 0.40f,
-                    rimWidth = 0.5.dp,
+                    rimWidth = 1.8.dp,
                     rimInnerGlow = if (dark) 0.03f else 0.07f,
                     saturation = 1.2f,
                 )
