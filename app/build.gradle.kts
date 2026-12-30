@@ -21,6 +21,11 @@ val signDebugWithRelease = providers.gradleProperty("signDebugWithRelease")
     .map { it.equals("true", ignoreCase = true) }
     .orElse(false)
     .get()
+val useReleaseSigningForDebug = signDebugWithRelease && hasReleaseKeystore
+val coexistDebugBuild = providers.gradleProperty("coexistDebug")
+    .map { it.equals("true", ignoreCase = true) }
+    .orElse(!useReleaseSigningForDebug)
+    .get()
 val includeAllAbis = providers.gradleProperty("includeAllAbis")
     .map { it.equals("true", ignoreCase = true) }
     .orElse(false)
@@ -53,13 +58,17 @@ android {
 
     buildTypes {
         debug {
-            if (signDebugWithRelease && hasReleaseKeystore) {
+            if (useReleaseSigningForDebug) {
                 signingConfig = signingConfigs.getByName("release")
+            }
+            if (coexistDebugBuild) {
+                applicationIdSuffix = ".debug"
+                versionNameSuffix = "-beta"
             }
             ndk {
                 abiFilters += listOf("arm64-v8a", "x86_64")
             }
-            buildConfigField("boolean", "SIGNED_WITH_RELEASE_KEY", (signDebugWithRelease && hasReleaseKeystore).toString())
+            buildConfigField("boolean", "SIGNED_WITH_RELEASE_KEY", useReleaseSigningForDebug.toString())
         }
         release {
             if (hasReleaseKeystore) {
@@ -77,6 +86,14 @@ android {
                 }
             }
             buildConfigField("boolean", "SIGNED_WITH_RELEASE_KEY", hasReleaseKeystore.toString())
+        }
+    }
+
+    sourceSets {
+        getByName("debug") {
+            if (coexistDebugBuild) {
+                res.srcDir("src/debugCoexist/res")
+            }
         }
     }
 

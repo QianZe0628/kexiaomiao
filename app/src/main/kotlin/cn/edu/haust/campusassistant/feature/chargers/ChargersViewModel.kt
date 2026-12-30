@@ -45,6 +45,8 @@ data class ChargersUiState(
     val siteDetailError: String? = null,
     val watched: Set<String> = emptySet(),
     val watchBusyKey: String? = null,
+    val hasUserLocation: Boolean = false,
+    val locating: Boolean = false,
     val message: String? = null,
     val guideModal: ChargeGuideModal? = null,
 )
@@ -65,6 +67,8 @@ class ChargersViewModel @Inject constructor(
     val uiState = _uiState.asStateFlow()
     private val watchLock = Mutex()
     private var detailJob: Job? = null
+    @Volatile private var userLat: Double? = null
+    @Volatile private var userLng: Double? = null
 
     init {
         viewModelScope.launch {
@@ -95,15 +99,21 @@ class ChargersViewModel @Inject constructor(
         if (_uiState.value.refreshing) return
         _uiState.update { it.copy(refreshing = true) }
         viewModelScope.launch {
-            val snap = repository.fetchStations(poll = poll)
+            val snap = repository.fetchStations(userLat = userLat, userLng = userLng, poll = poll)
             _uiState.update { it.copy(refreshing = false, snapshot = snap) }
             if (!poll) repository.fetchAppConfig()
         }
     }
 
+    fun setLocating(locating: Boolean) {
+        _uiState.update { it.copy(locating = locating) }
+    }
+
     fun recomputeDistances(lat: Double, lng: Double) {
+        userLat = lat
+        userLng = lng
         val updated = repository.recomputeDistances(lat, lng)
-        _uiState.update { it.copy(snapshot = updated) }
+        _uiState.update { it.copy(snapshot = updated, hasUserLocation = true, locating = false) }
     }
 
     fun toggleFavorite(key: String) = repository.toggleFavorite(key)

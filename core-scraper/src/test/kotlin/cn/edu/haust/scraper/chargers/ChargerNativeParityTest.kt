@@ -37,8 +37,23 @@ class ChargerNativeParityTest {
             lat = 34.6, lng = 112.4, distanceMeters = 987.0, jump = ChargerJump("服务", "fixture-app"))
         val row = ChargerCore.groupStations(listOf(input)).single()
         assertEquals(input.jump, row.jump)
-        assertEquals(0, ChargerCore.withDistances(listOf(row), 34.6, 112.4).single().distanceMeters)
+        val (wgsLat, wgsLng) = ChargerCore.gcj02ToWgs84(34.6, 112.4)!!
+        assertEquals(0, ChargerCore.withDistances(listOf(row), wgsLat, wgsLng).single().distanceMeters)
+        val rawOffset = ChargerCore.withDistances(listOf(row), 34.6, 112.4).single().distanceMeters!!
+        assertTrue("Expected GCJ-02 to WGS-84 offset around 500-600m, got $rawOffset", rawOffset in 450..650)
+
+        val calibratedRow = ChargerCore.groupStations(
+            listOf(ChargerStationItem(provider = "zzsx", stationId = "qy8", name = "河科大开元校区乾园8", lat = 34.599, lng = 112.430)),
+        ).single()
+        assertEquals(0, ChargerCore.withDistances(listOf(calibratedRow), 34.60178, 112.422179).single().distanceMeters)
+
+        val noCoordCalibrated = ChargerCore.groupStations(
+            listOf(ChargerStationItem(provider = "isfdz", stationId = "xbm1", name = "河科大小北门大功率1")),
+        ).single()
+        assertEquals(0, ChargerCore.withDistances(listOf(noCoordCalibrated), 34.607294, 112.410467).single().distanceMeters)
+
         assertEquals(987, ChargerCore.withDistances(listOf(row), Double.NaN, 112.4).single().distanceMeters)
+        assertEquals(987, ChargerCore.withDistances(listOf(row), 0.0, 0.0).single().distanceMeters)
         assertEquals("port:zzsx:station:00", ChargerCore.notifyPortKeyOf("zzsx", "station", "00"))
         assertEquals("00", ChargerCore.recommendPort(listOf(ChargerConnector("00", "AVAILABLE"))))
         assertEquals("0", ChargerCore.pinLabel(0))

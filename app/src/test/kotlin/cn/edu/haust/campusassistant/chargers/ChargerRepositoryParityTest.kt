@@ -223,10 +223,14 @@ class ChargerRepositoryParityTest {
                 else -> error(request.url.encodedPath)
             }
         }, FixtureCipher())
-        val snap = repo.fetchStations(34.6, 112.4, poll = true)
+        val (wgsLat, wgsLng) = ChargerCore.gcj02ToWgs84(34.6, 112.4)!!
+        val snap = repo.fetchStations(wgsLat, wgsLng, poll = true)
         assertFalse(snap.localCache)
         assertEquals(4, snap.ageSec)
         assertEquals(0, snap.rows.single().distanceMeters)
+        val rawShift = repo.recomputeDistances(34.6, 112.4).rows.single().distanceMeters!!
+        assertTrue("Expected GCJ-02 offset when user is at raw WGS-84, got $rawShift", rawShift in 450..650)
+        assertEquals(0, repo.recomputeDistances(wgsLat, wgsLng).rows.single().distanceMeters)
     }
 
     @Test
