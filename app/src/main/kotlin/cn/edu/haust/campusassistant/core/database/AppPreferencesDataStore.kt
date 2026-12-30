@@ -89,7 +89,17 @@ class AppPreferencesDataStore @Inject constructor(
     }
 
     val visualEffectMode: Flow<String> = context.appSettingsDataStore.data.map { prefs ->
-        prefs[visualEffectModeKey]?.takeIf { it in visualEffectModes } ?: "liquid"
+        val explicit = prefs[visualEffectModeKey]?.takeIf { it in visualEffectModes }
+        if (explicit != null) {
+            explicit
+        } else {
+            val tier = cn.edu.haust.campusassistant.core.designsystem.detectDevicePerformanceTier(context)
+            if (tier == cn.edu.haust.campusassistant.core.designsystem.DevicePerformanceTier.LOW_END) {
+                "low_power"
+            } else {
+                "liquid"
+            }
+        }
     }
 
     val uiStyle: Flow<String> = context.appSettingsDataStore.data.map { prefs ->

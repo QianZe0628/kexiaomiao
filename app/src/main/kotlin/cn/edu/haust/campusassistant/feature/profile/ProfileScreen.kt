@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -97,6 +99,7 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
+import cn.edu.haust.campusassistant.core.designsystem.LocalAdaptiveLayout
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
 import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
 import cn.edu.haust.campusassistant.core.designsystem.rememberOpticalBackdrop
@@ -206,6 +209,8 @@ fun ProfileScreen(
         ProfileModal.SUPPORT, ProfileModal.FEEDBACK, ProfileModal.GUIDE, ProfileModal.UPDATE, ProfileModal.ABOUT -> true
         else -> false
     }
+    val adaptive = LocalAdaptiveLayout.current
+    val splitPane = adaptive.isExpanded
     var lastDetailModal by rememberSaveable { mutableStateOf<ProfileModal?>(null) }
     LaunchedEffect(activeModal, showDetail) {
         if (showDetail && activeModal != null) {
@@ -213,7 +218,8 @@ fun ProfileScreen(
         }
     }
     val reportDetailVisibility by rememberUpdatedState(onDetailVisibilityChange)
-    LaunchedEffect(showDetail) { reportDetailVisibility(showDetail) }
+    // 宽屏双栏模式下不遮盖左侧悬浮导航栏，仅单栏手机模式弹出全屏详情时隐藏底栏
+    LaunchedEffect(showDetail, splitPane) { reportDetailVisibility(showDetail && !splitPane) }
     DisposableEffect(Unit) {
         onDispose { reportDetailVisibility(false) }
     }
@@ -313,105 +319,9 @@ fun ProfileScreen(
         val rowsByGroup = filteredRows.groupBy(ProfileRowModel::group)
         val showBrand = terms.all { "科小喵 关于应用 隐私 开源许可 新手引导 $versionTag".contains(it, ignoreCase = true) }
 
-        LiquidDetailScaffold(
-            title = "我的",
-            titleStyle = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
-            modifier = Modifier.background(iris.ground),
-            headerExtra = {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .heightIn(min = 42.dp)
-                        .clip(CouiShape(22.dp, 2.5f))
-                        .background(iris.chip)
-                        .padding(start = 14.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Outlined.Search, null, tint = iris.grey, modifier = Modifier.size(18.dp))
-                    Box(Modifier.weight(1f).padding(vertical = 9.dp)) {
-                        if (searchQuery.isEmpty()) {
-                            Text("搜索设置项", style = MaterialTheme.typography.bodyMedium, color = iris.grey)
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                                onValueChange = {
-                                    searchQuery = it
-                                    listState.requestScrollToItem(0)
-                                },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = iris.ink),
-                            cursorBrush = SolidColor(iris.iris),
-                            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "搜索设置项" },
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                            LiquidCircleButton(
-                                onClick = {
-                                    searchQuery = ""
-                                    listState.requestScrollToItem(0)
-                                },
-                                size = 34.dp,
-                                contentDescription = "清空搜索",
-                            ) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = null,
-                                modifier = Modifier.align(Alignment.Center).size(17.dp),
-                                tint = iris.ink,
-                            )
-                        }
-                    }
-                }
-            },
-        ) { headerInsets ->
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                state = listState,
-                contentPadding = PaddingValues(
-                    start = IrisDimens.SidePadding,
-                    top = headerInsets.calculateTopPadding() + 8.dp,
-                    end = IrisDimens.SidePadding,
-                    bottom = bottomPadding + 16.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                if (showBrand) {
-                    item(key = "app_identity") {
-                        if (uiStyle == UiStyle.WINTER) {
-                            WinterCatHeroBanner(
-                                scene = WinterCatScene.PROFILE,
-                                eyebrow = "科小喵 · $versionTag",
-                                showAppIcon = true,
-                                headline = "你好，${studentName ?: "同学"}",
-                                subtitle = "河南科技大学 · 点击查看关于",
-                                minHeight = 152.dp,
-                                onClick = { open(ProfileModal.ABOUT) },
-                            )
-                        } else ProfileBrandCard(versionTag, onClick = { open(ProfileModal.ABOUT) })
-                    }
-                }
-                ProfileGroup.entries.forEach { group ->
-                    val rows = rowsByGroup[group].orEmpty()
-                    if (rows.isNotEmpty()) {
-                        item(key = group.name) { ProfileGroupCard(group.title, rows) }
-                    }
-                }
-                if (filteredRows.isEmpty() && !showBrand) {
-                    item {
-                        Text("没有匹配的设置项", style = MaterialTheme.typography.bodyMedium, color = iris.grey)
-                    }
-                }
-            }
-        }
-
-        FluidSubpageOverlay(
-            visible = showDetail,
-            onDismiss = closeDetail,
-            enableEdgeSwipeBack = true,
-            backEnabled = showDetail && detailBackEnabled && !accountActionsOpen,
-        ) {
-            AmbientGlassBackground {
-                when (lastDetailModal) {
+        val renderDetailContent: @Composable (ProfileModal, () -> Unit) -> Unit = { modal, onDetailBack ->
+            AmbientGlassBackground(recordBackdrop = false) {
+                when (modal) {
                     ProfileModal.NETWORK -> CompositionLocalProvider(
                         LocalProfileServices provides services.copy(
                             onManageSchoolAccount = if (signedIn) ({ manageSchoolAccount = true }) else null,
@@ -426,7 +336,7 @@ fun ProfileScreen(
                             onClearCache = services.onClearCache ?: { context.profileToast("暂时无法清除本地业务缓存") },
                             onLogoutChaoxing = services.onLogoutChaoxing ?: { context.profileToast("暂时无法退出学习通会话") },
                             onClearAllCredentials = services.onClearAllCredentials ?: { context.profileToast("暂时无法清除登录凭据") },
-                            onBack = closeDetail,
+                            onBack = onDetailBack,
                         )
                     }
                     ProfileModal.PUSH -> PushRemindersPage(
@@ -436,24 +346,24 @@ fun ProfileScreen(
                         onLeadChange = onLeadChange,
                         onTestAlarm = onTestAlarm,
                         onLivePreview = onLivePreview,
-                        onBack = closeDetail,
+                        onBack = onDetailBack,
                     )
-                    ProfileModal.WIDGETS -> WidgetsConfigPage(onBack = closeDetail)
-                    ProfileModal.CHARGER_DEVICE -> ChargerDeviceStatusPage(onBack = closeDetail)
-                    ProfileModal.SUPPORT -> SupportDeveloperPage(onBack = closeDetail)
-                    ProfileModal.FEEDBACK -> FeedbackExchangePage(onOpenDiagnostics = onDiagnostics, onBack = closeDetail)
-                    ProfileModal.GUIDE -> InAppWebGuidePage(onBack = closeDetail)
+                    ProfileModal.WIDGETS -> WidgetsConfigPage(onBack = onDetailBack)
+                    ProfileModal.CHARGER_DEVICE -> ChargerDeviceStatusPage(onBack = onDetailBack)
+                    ProfileModal.SUPPORT -> SupportDeveloperPage(onBack = onDetailBack)
+                    ProfileModal.FEEDBACK -> FeedbackExchangePage(onOpenDiagnostics = onDiagnostics, onBack = onDetailBack)
+                    ProfileModal.GUIDE -> InAppWebGuidePage(onBack = onDetailBack)
                     ProfileModal.UPDATE -> SoftwareUpdatePage(
                         versionName = BuildConfig.VERSION_NAME,
                         versionCode = BuildConfig.VERSION_CODE,
                         onCheckUpdate = onCheckUpdate,
-                        onBack = closeDetail,
+                        onBack = onDetailBack,
                     )
                     ProfileModal.ABOUT -> AboutAppPage(
                         versionTag = versionTag,
                         termWeek = services.termWeek,
                         onReplayOnboarding = {
-                            closeDetail()
+                            onDetailBack()
                             onReplayOnboarding()
                         },
                         onPreviewNewYearSplash = onPreviewNewYearSplash,
@@ -461,10 +371,132 @@ fun ProfileScreen(
                             updateOpenedFromAbout = true
                             open(ProfileModal.UPDATE)
                         },
-                        onBack = closeDetail,
+                        onBack = onDetailBack,
                     )
                     else -> Unit
                 }
+            }
+        }
+
+        val masterList: @Composable (Modifier) -> Unit = { listModifier ->
+            LiquidDetailScaffold(
+                title = "我的",
+                titleStyle = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+                modifier = listModifier.background(iris.ground),
+                headerExtra = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .heightIn(min = 42.dp)
+                            .clip(CouiShape(22.dp, 2.5f))
+                            .background(iris.chip)
+                            .padding(start = 14.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Outlined.Search, null, tint = iris.grey, modifier = Modifier.size(18.dp))
+                        Box(Modifier.weight(1f).padding(vertical = 9.dp)) {
+                            if (searchQuery.isEmpty()) {
+                                Text("搜索设置项", style = MaterialTheme.typography.bodyMedium, color = iris.grey)
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = {
+                                    searchQuery = it
+                                    listState.requestScrollToItem(0)
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = iris.ink),
+                                cursorBrush = SolidColor(iris.iris),
+                                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "搜索设置项" },
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            LiquidCircleButton(
+                                onClick = {
+                                    searchQuery = ""
+                                    listState.requestScrollToItem(0)
+                                },
+                                size = 34.dp,
+                                contentDescription = "清空搜索",
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.align(Alignment.Center).size(17.dp),
+                                    tint = iris.ink,
+                                )
+                            }
+                        }
+                    }
+                },
+            ) { headerInsets ->
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        start = IrisDimens.SidePadding,
+                        top = headerInsets.calculateTopPadding() + 8.dp,
+                        end = IrisDimens.SidePadding,
+                        bottom = bottomPadding + 16.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (showBrand) {
+                        item(key = "app_identity") {
+                            if (uiStyle == UiStyle.WINTER) {
+                                WinterCatHeroBanner(
+                                    scene = WinterCatScene.PROFILE,
+                                    eyebrow = "科小喵 · $versionTag",
+                                    showAppIcon = true,
+                                    headline = "你好，${studentName ?: "同学"}",
+                                    subtitle = "河南科技大学 · 点击查看关于",
+                                    minHeight = 152.dp,
+                                    onClick = { open(ProfileModal.ABOUT) },
+                                )
+                            } else ProfileBrandCard(versionTag, onClick = { open(ProfileModal.ABOUT) })
+                        }
+                    }
+                    ProfileGroup.entries.forEach { group ->
+                        val rowsInGroup = rowsByGroup[group].orEmpty()
+                        if (rowsInGroup.isNotEmpty()) {
+                            item(key = group.name) { ProfileGroupCard(group.title, rowsInGroup) }
+                        }
+                    }
+                    if (filteredRows.isEmpty() && !showBrand) {
+                        item {
+                            Text("没有匹配的设置项", style = MaterialTheme.typography.bodyMedium, color = iris.grey)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (splitPane) {
+            Row(Modifier.fillMaxSize().background(iris.ground)) {
+                // 左侧设置栏（在沉浸侧边栏右侧展开）
+                Box(Modifier.width(360.dp + adaptive.sideRailInset).fillMaxHeight()) {
+                    masterList(Modifier.fillMaxSize())
+                }
+                Box(Modifier.width(0.5.dp).fillMaxHeight().background(iris.hairline))
+                // 右侧详情面板（实时切换，子页独立铺满右栏）
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    CompositionLocalProvider(LocalAdaptiveLayout provides adaptive.copy(isTablet = false, isExpanded = false)) {
+                        renderDetailContent(lastDetailModal ?: ProfileModal.ABOUT) {
+                            activeModal = ProfileModal.ABOUT
+                            lastDetailModal = ProfileModal.ABOUT
+                        }
+                    }
+                }
+            }
+        } else {
+            masterList(Modifier.fillMaxSize())
+            FluidSubpageOverlay(
+                visible = showDetail,
+                onDismiss = closeDetail,
+                enableEdgeSwipeBack = true,
+                backEnabled = showDetail && detailBackEnabled && !accountActionsOpen,
+            ) {
+                lastDetailModal?.let { renderDetailContent(it, closeDetail) }
             }
         }
     }

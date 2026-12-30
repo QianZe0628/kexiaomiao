@@ -31,10 +31,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -117,6 +119,7 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidExpandableSearchBar
 import cn.edu.haust.campusassistant.core.designsystem.LiquidPill
+import cn.edu.haust.campusassistant.core.designsystem.LocalAdaptiveLayout
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
 import cn.edu.haust.campusassistant.core.designsystem.irisPress
@@ -198,6 +201,7 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val iris = IrisKeepsake.palette
     val dark = LocalIsDarkTheme.current
+    val adaptive = LocalAdaptiveLayout.current
     val focus = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
 
@@ -471,20 +475,27 @@ fun HomeScreen(
 
         // 2. Map-mode Top Floating Controls + Bottom POI Dock (legacy Home.tsx)
         CompositionLocalProvider(LocalLiquidBackdrop provides null) {
+            // 平板模式下左侧悬浮抽屉展开时，地图依然保留在右侧，仅手机全屏抽屉时隐藏顶部地图栏
+            val showMapChrome = !sheetOpen || adaptive.isTablet
             AnimatedVisibility(
-                visible = !sheetOpen,
+                visible = showMapChrome,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(Modifier.fillMaxSize()) {
-                    // Top floating bar
+                    // Top floating bar（平板自动右移避让沉浸侧边栏，抽屉展开时再避让侧浮窗）
+                    val topStartPad = when {
+                        adaptive.isTablet && sheetOpen -> adaptive.sideRailInset + 408.dp
+                        adaptive.isTablet -> adaptive.sideRailInset
+                        else -> 14.dp
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .onSizeChanged { searchHeight = (it.height / density.density).roundToInt() }
                             .statusBarsPadding()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(start = topStartPad, end = 14.dp, top = 10.dp, bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val isSearching = searchExpanded || searchQuery.isNotEmpty()
@@ -790,7 +801,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(start = 14.dp, end = 14.dp, bottom = bottomPadding + 6.dp),
+                            .padding(start = topStartPad, end = 14.dp, bottom = bottomPadding + 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -817,8 +828,8 @@ fun HomeScreen(
                             )
                             // 底部同基线布局：^ 卡片居中贴底，快捷入口胶囊与展开列表靠右下角贴齐，视觉更稳重和谐
                             Box(modifier = Modifier.fillMaxWidth()) {
-                                // 简洁克制的磨砂上滑胶囊（仅胶囊自身响应上滑手势，避免拖动地图误触）
-                                Surface(
+                                // 平板抽屉已展开时隐藏底部“卡片”胶囊，避免与左侧悬浮抽屉冗余重叠
+                                if (!sheetOpen) Surface(
                                     onClick = { settleSheet(true) },
                                     shape = CircleShape,
                                     color = if (dark) Color(0xCC1E1E24) else Color(0xE8FFFFFF),
@@ -1065,13 +1076,30 @@ fun HomeScreen(
         }
 
         if (sheetOpen || showSheet) {
-            val sheetShape = RoundedCornerShape(topStart = IrisDimens.RadiusSheet, topEnd = IrisDimens.RadiusSheet)
-            Surface(
-                modifier = Modifier
+            val tabletPanel = adaptive.isTablet
+            val sheetShape = if (tabletPanel) {
+                RoundedCornerShape(28.dp)
+            } else {
+                RoundedCornerShape(topStart = IrisDimens.RadiusSheet, topEnd = IrisDimens.RadiusSheet)
+            }
+            val panelModifier = if (tabletPanel) {
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(start = adaptive.sideRailInset, top = 10.dp, bottom = 10.dp)
+                    .width(396.dp)
+                    .fillMaxHeight()
+                    .offset { IntOffset(0, sheet.offset.roundToInt()) }
+            } else {
+                Modifier
                     .fillMaxSize()
                     .offset { IntOffset(0, sheet.offset.roundToInt()) }
+            }
+            Surface(
+                modifier = panelModifier
                     .shadow(
-                        elevation = 5.dp,
+                        elevation = if (tabletPanel) 14.dp else 5.dp,
                         shape = sheetShape,
                         clip = false,
                         ambientColor = if (dark) Color.Black.copy(alpha = 0.55f) else Color(0xFF5A3E8C).copy(alpha = 0.16f),
@@ -1083,7 +1111,7 @@ fun HomeScreen(
                 Column(
                     Modifier
                         .fillMaxSize()
-                        .statusBarsPadding()
+                        .then(if (tabletPanel) Modifier else Modifier.statusBarsPadding())
                         .nestedScroll(drawerPullDownConnection),
                 ) {
                     // Drag handle to pull down back to 3D map (supports both tap and velocity drag)

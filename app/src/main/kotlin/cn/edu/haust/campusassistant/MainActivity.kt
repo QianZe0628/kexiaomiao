@@ -22,8 +22,10 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.edu.haust.campusassistant.core.analytics.AnonymousDauTracker
 import cn.edu.haust.campusassistant.core.database.AppPreferencesDataStore
+import cn.edu.haust.campusassistant.core.designsystem.DevicePerformanceTier
 import cn.edu.haust.campusassistant.core.designsystem.KeXiaoMiaoTheme
 import cn.edu.haust.campusassistant.core.designsystem.UiStyle
+import cn.edu.haust.campusassistant.core.designsystem.detectDevicePerformanceTier
 import cn.edu.haust.campusassistant.core.designsystem.resolveUiPalette
 import androidx.compose.ui.graphics.toArgb
 import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
@@ -100,9 +102,14 @@ class MainActivity : ComponentActivity() {
         push.registerScreenSelfHeal()
         enableEdgeToEdge()
         val systemBars = WindowCompat.getInsetsController(window, window.decorView)
+        val defaultVisualKey = if (detectDevicePerformanceTier(applicationContext) == DevicePerformanceTier.LOW_END) {
+            "low_power"
+        } else {
+            "liquid"
+        }
         setContent {
             val themeMode by preferences.themeMode.collectAsStateWithLifecycle(initialValue = "system")
-            val visualModeKey by preferences.visualEffectMode.collectAsStateWithLifecycle(initialValue = "liquid")
+            val visualModeKey by preferences.visualEffectMode.collectAsStateWithLifecycle(initialValue = defaultVisualKey)
             val onboardingDone by preferences.onboardingCompleted.collectAsStateWithLifecycle(initialValue = true)
             val visualEffectMode = VisualEffectMode.fromKey(visualModeKey)
             val uiStyleKey by preferences.uiStyle.collectAsStateWithLifecycle(initialValue = UiStyle.CLASSIC.key)

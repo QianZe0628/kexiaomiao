@@ -35,12 +35,13 @@ internal fun rememberOpticalBackdrop() = if (
 @Composable
 fun AmbientGlassBackground(
     modifier: Modifier = Modifier,
+    recordBackdrop: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val effectMode = LocalVisualEffectMode.current
     val hardwareAccelerated = LocalView.current.isHardwareAccelerated
-    val backdrop = rememberOpticalBackdrop()
-    val haze = if (effectMode != VisualEffectMode.LOW_POWER && hardwareAccelerated &&
+    val backdrop = if (recordBackdrop) rememberOpticalBackdrop() else null
+    val haze = if (recordBackdrop && effectMode != VisualEffectMode.LOW_POWER && hardwareAccelerated &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdrop == null
     ) {
         remember { HazeState() }
@@ -76,8 +77,8 @@ fun AmbientGlassBackground(
             },
         )
         CompositionLocalProvider(
-            LocalLiquidBackdrop provides backdrop,
-            LocalAmbientHaze provides haze,
+            LocalLiquidBackdrop provides (backdrop ?: LocalLiquidBackdrop.current),
+            LocalAmbientHaze provides (haze ?: LocalAmbientHaze.current),
             LocalContentColor provides palette.ink,
         ) {
             content()

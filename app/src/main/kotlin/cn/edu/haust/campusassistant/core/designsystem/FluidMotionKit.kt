@@ -14,16 +14,26 @@ import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -386,23 +396,27 @@ fun FluidSubpageOverlay(
     onDismiss: () -> Unit,
     enableEdgeSwipeBack: Boolean = true,
     backEnabled: Boolean = visible,
+    tabletFullWidth: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val view = LocalView.current
     val nativeHaptics = rememberNativeHaptics()
-    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-    var isDragging by remember { mutableStateOf(false) }
-    var predictiveProgress by remember { mutableFloatStateOf(0f) }
-    var predictiveEdge by remember { mutableStateOf(BackEventCompat.EDGE_LEFT) }
+    val adaptive = LocalAdaptiveLayout.current
+    val useTabletModal = adaptive.isTablet && !tabletFullWidth
+
+    val dragOffsetState = remember { mutableFloatStateOf(0f) }
+    val isDraggingState = remember { mutableStateOf(false) }
+    val predictiveProgressState = remember { mutableFloatStateOf(0f) }
+    val predictiveEdgeState = remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     var predictiveTicked by remember { mutableStateOf(false) }
-    val animatedDrag by animateFloatAsState(
-        targetValue = if (isDragging) dragOffsetPx else 0f,
+    val animatedDragState = animateFloatAsState(
+        targetValue = if (isDraggingState.value) dragOffsetState.floatValue else 0f,
         animationSpec = SleepDownMotionSpecs.spatialSpring,
         label = "Subpage edge swipe",
     )
-    val animatedPredictive by animateFloatAsState(
-        targetValue = predictiveProgress,
-        animationSpec = if (predictiveProgress > 0f) {
+    val animatedPredictiveState = animateFloatAsState(
+        targetValue = predictiveProgressState.floatValue,
+        animationSpec = if (predictiveProgressState.floatValue > 0f) {
             spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh)
         } else {
             SleepDownMotionSpecs.spatialSpring
@@ -412,109 +426,170 @@ fun FluidSubpageOverlay(
 
     PredictiveBackHandler(enabled = backEnabled) { progressFlow ->
         predictiveTicked = false
-        isDragging = false
-        dragOffsetPx = 0f
+        isDraggingState.value = false
+        dragOffsetState.floatValue = 0f
         try {
             progressFlow.collect { event ->
-                predictiveEdge = event.swipeEdge
-                predictiveProgress = event.progress.coerceIn(0f, 1f)
-                if (!predictiveTicked && predictiveProgress >= 0.25f) {
+                predictiveEdgeState.intValue = event.swipeEdge
+                val p = event.progress.coerceIn(0f, 1f)
+                predictiveProgressState.floatValue = p
+                if (!predictiveTicked && p >= 0.25f) {
                     predictiveTicked = true
                     nativeHaptics.perform(HapticKind.TICK)
                 }
             }
-            predictiveProgress = 0f
+            predictiveProgressState.floatValue = 0f
             predictiveTicked = false
             nativeHaptics.perform(HapticKind.CLICK)
             onDismiss()
         } catch (_: CancellationException) {
-            predictiveProgress = 0f
+            predictiveProgressState.floatValue = 0f
             predictiveTicked = false
         }
     }
 
-    AnimatedVisibility(
-        visible = visible,
-        enter = slideInHorizontally(
+    val enterSpec = if (useTabletModal) {
+        fadeIn(spring(stiffness = Spring.StiffnessMedium)) + scaleIn(
+            initialScale = 0.94f,
+            animationSpec = SleepDownMotionSpecs.detailFloatSpec,
+        )
+    } else {
+        slideInHorizontally(
             animationSpec = SleepDownMotionSpecs.detailSlideSpec,
             initialOffsetX = { fullWidth -> fullWidth },
-        ),
-        exit = slideOutHorizontally(
+        )
+    }
+    val exitSpec = if (useTabletModal) {
+        fadeOut(spring(stiffness = Spring.StiffnessMedium)) + scaleOut(
+            targetScale = 0.95f,
+            animationSpec = SleepDownMotionSpecs.detailFloatSpec,
+        )
+    } else {
+        slideOutHorizontally(
             animationSpec = SleepDownMotionSpecs.detailSlideSpec,
             targetOffsetX = { fullWidth -> fullWidth },
-        ),
+        )
+    }
+    val roundedModalShape = remember { RoundedCornerShape(28.dp) }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = enterSpec,
+        exit = exitSpec,
         modifier = Modifier.fillMaxSize(),
     ) {
-        val currentOffset = if (isDragging) dragOffsetPx else animatedDrag
-        val pBack = animatedPredictive.coerceIn(0f, 1f)
-        val usePredictive = pBack > 0.002f
-        val activeCorner = when {
-            usePredictive -> (pBack * 28f).dp
-            currentOffset > 2f -> 28.dp
-            else -> 0.dp
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    if (usePredictive) {
-                        val scale = 1f - pBack * 0.085f
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = if (predictiveEdge == BackEventCompat.EDGE_RIGHT) {
-                            -pBack * size.width * 0.10f
-                        } else {
-                            pBack * size.width * 0.14f
-                        }
-                        shadowElevation = 24.dp.toPx()
-                    } else {
-                        translationX = currentOffset.coerceAtLeast(0f)
-                        val progress = (currentOffset / (size.width.coerceAtLeast(1f))).coerceIn(0f, 1f)
-                        val scale = 1f - progress * 0.035f
-                        scaleX = scale
-                        scaleY = scale
-                        shadowElevation = if (currentOffset > 1f) 24.dp.toPx() else 12.dp.toPx()
-                    }
-                }
-                .clip(RoundedCornerShape(activeCorner)),
-        ) {
-            content()
-            if (enableEdgeSwipeBack && predictiveProgress <= 0.001f) {
+        if (useTabletModal) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.34f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    )
+                    .padding(horizontal = 36.dp, vertical = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .fillMaxHeight()
-                        .width(24.dp)
-                        .pointerInput(onDismiss, nativeHaptics) {
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    isDragging = true
-                                    dragOffsetPx = 0f
-                                },
-                                onHorizontalDrag = { _, dragAmount ->
-                                    if (predictiveProgress <= 0.001f) {
-                                        dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
-                                    }
-                                },
-                                onDragEnd = {
-                                    val threshold = view.width * 0.26f
-                                    if (dragOffsetPx > threshold) {
-                                        nativeHaptics.perform(HapticKind.CLICK)
-                                        isDragging = false
-                                        dragOffsetPx = 0f
-                                        onDismiss()
-                                    } else {
-                                        isDragging = false
-                                        dragOffsetPx = 0f
-                                    }
-                                },
-                                onDragCancel = {
-                                    isDragging = false
-                                    dragOffsetPx = 0f
-                                },
-                            )
-                        },
+                        .fillMaxWidth()
+                        .widthIn(max = 760.dp)
+                        .fillMaxHeight(0.94f)
+                        .graphicsLayer {
+                            val pBack = animatedPredictiveState.value.coerceIn(0f, 1f)
+                            val scale = 1f - pBack * 0.06f
+                            scaleX = scale
+                            scaleY = scale
+                            shape = roundedModalShape
+                            clip = true
+                            shadowElevation = 28.dp.toPx()
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                    content = content,
                 )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val currentOffset = if (isDraggingState.value) dragOffsetState.floatValue else animatedDragState.value
+                        val pBack = animatedPredictiveState.value.coerceIn(0f, 1f)
+                        val usePredictive = pBack > 0.002f
+                        if (usePredictive) {
+                            val scale = 1f - pBack * 0.085f
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = if (predictiveEdgeState.intValue == BackEventCompat.EDGE_RIGHT) {
+                                -pBack * size.width * 0.10f
+                            } else {
+                                pBack * size.width * 0.14f
+                            }
+                            shape = roundedModalShape
+                            clip = true
+                            shadowElevation = 24.dp.toPx()
+                        } else {
+                            translationX = currentOffset.coerceAtLeast(0f)
+                            val progress = (currentOffset / (size.width.coerceAtLeast(1f))).coerceIn(0f, 1f)
+                            val scale = 1f - progress * 0.035f
+                            scaleX = scale
+                            scaleY = scale
+                            if (currentOffset > 2f) {
+                                shape = roundedModalShape
+                                clip = true
+                                shadowElevation = 24.dp.toPx()
+                            } else {
+                                clip = false
+                                shadowElevation = 0f
+                            }
+                        }
+                    },
+            ) {
+                content()
+                if (enableEdgeSwipeBack) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxHeight()
+                            .width(24.dp)
+                            .pointerInput(onDismiss, nativeHaptics) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        if (predictiveProgressState.floatValue <= 0.001f) {
+                                            isDraggingState.value = true
+                                            dragOffsetState.floatValue = 0f
+                                        }
+                                    },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        if (predictiveProgressState.floatValue <= 0.001f) {
+                                            dragOffsetState.floatValue = (dragOffsetState.floatValue + dragAmount).coerceAtLeast(0f)
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val threshold = view.width * 0.26f
+                                        if (dragOffsetState.floatValue > threshold) {
+                                            nativeHaptics.perform(HapticKind.CLICK)
+                                            isDraggingState.value = false
+                                            dragOffsetState.floatValue = 0f
+                                            onDismiss()
+                                        } else {
+                                            isDraggingState.value = false
+                                            dragOffsetState.floatValue = 0f
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        isDraggingState.value = false
+                                        dragOffsetState.floatValue = 0f
+                                    },
+                                )
+                            },
+                    )
+                }
             }
         }
     }

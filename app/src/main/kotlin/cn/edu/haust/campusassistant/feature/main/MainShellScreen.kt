@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -69,10 +70,12 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidFloatingSideRail
 import cn.edu.haust.campusassistant.core.designsystem.LiquidFloatingTabBar
+import cn.edu.haust.campusassistant.core.designsystem.LocalAdaptiveLayout
 import cn.edu.haust.campusassistant.core.designsystem.LocalAmbientHaze
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
 import cn.edu.haust.campusassistant.core.designsystem.LocalNativeHaptics
+import cn.edu.haust.campusassistant.core.designsystem.rememberAdaptiveLayoutSpec
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.core.designsystem.LocalTabSwitchPageIndex
 import cn.edu.haust.campusassistant.core.designsystem.LocalTabSwitchWave
@@ -262,9 +265,10 @@ fun MainShellScreen(
         ?.takeIf { today >= termStart && it in 1..52 }
     val signedIn = data.username.isNotBlank()
     val busy = activity.starting || activity.changingAccount
-    val useSideRail = LocalConfiguration.current.screenWidthDp >= 600
+    val adaptive = rememberAdaptiveLayoutSpec()
+    val useSideRail = adaptive.isTablet
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomPadding = navBarBottom + if (useSideRail) 12.dp else 82.dp
+    val bottomPadding = navBarBottom + if (useSideRail) 16.dp else 82.dp
 
     fun closeAllSubpages() {
         showMap = false
@@ -359,46 +363,32 @@ fun MainShellScreen(
     LaunchedEffect(winter, homeTabActive, anySubpageOpen, showOnboarding, login.visible) {
         onWinterHeroVisibilityChange(winter && homeTabActive && !anySubpageOpen && !showOnboarding && !login.visible)
     }
-    val shellScale by animateFloatAsState(
-        targetValue = when {
-            anySubpageOpen && !homeTabActive -> 0.955f
-            else -> 1f
-        },
+    val shellParallaxEnabled = anySubpageOpen && !homeTabActive && !useSideRail
+    val shellScaleState = animateFloatAsState(
+        targetValue = if (shellParallaxEnabled) 0.955f else 1f,
         animationSpec = SleepDownMotionSpecs.detailFloatSpec,
         label = "Shell depth scale",
     )
-    val shellParallaxFraction by animateFloatAsState(
-        targetValue = if (anySubpageOpen && !homeTabActive) -0.22f else 0f,
+    val shellParallaxState = animateFloatAsState(
+        targetValue = if (shellParallaxEnabled) -0.22f else 0f,
         animationSpec = SleepDownMotionSpecs.detailFloatSpec,
         label = "Shell parallax",
     )
-    val allowBlur = visualEffectMode != VisualEffectMode.LOW_POWER &&
-        hardwareAccelerated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val shellBlur by animateDpAsState(
-        targetValue = when {
-            anySubpageOpen && allowBlur -> 8.dp
-            else -> 0.dp
-        },
-        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.84f, stiffness = 380f),
-        label = "Shell depth blur",
-    )
-    val shellCorner by animateDpAsState(
-        targetValue = if (anySubpageOpen && !homeTabActive) 26.dp else 0.dp,
-        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.84f, stiffness = 380f),
-        label = "Shell depth corner",
-    )
-
-    val shellDimAlpha by animateFloatAsState(
-        targetValue = if (anySubpageOpen) 0.24f else 0f,
+    val shellDimAlphaState = animateFloatAsState(
+        targetValue = if (anySubpageOpen && !useSideRail) 0.24f else 0f,
         animationSpec = SleepDownMotionSpecs.detailFloatSpec,
         label = "Shell depth dim",
     )
+    val shellCornerShape = remember { RoundedCornerShape(26.dp) }
     val rootGround = if (LocalIsDarkTheme.current) Color.Black else IrisKeepsake.palette.ground
     val shellHaptics = rememberNativeHaptics()
 
-    CompositionLocalProvider(LocalNativeHaptics provides shellHaptics) {
+    CompositionLocalProvider(
+        LocalNativeHaptics provides shellHaptics,
+        LocalAdaptiveLayout provides adaptive,
+    ) {
     Box(Modifier.fillMaxSize().background(rootGround)) {
-        // 主容器随二级页弹出同步 SleepDown 视差退让 + 景深微缩 + 柔暗遮罩
+        // 主容器随二级页弹出同步 SleepDown 视差退让 + 景深微缩（全绘制期零重组）
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -413,11 +403,17 @@ fun MainShellScreen(
                     } else Modifier,
                 )
                 .graphicsLayer {
-                    scaleX = shellScale
-                    scaleY = shellScale
-                    translationX = size.width * shellParallaxFraction
-                }
-                .let { mod -> if (shellCorner > 0.dp) mod.clip(RoundedCornerShape(shellCorner)) else mod },
+                    val s = shellScaleState.value
+                    scaleX = s
+                    scaleY = s
+                    translationX = size.width * shellParallaxState.value
+                    if (s < 0.999f) {
+                        shape = shellCornerShape
+                        clip = true
+                    } else {
+                        clip = false
+                    }
+                },
         ) {
         // Page controls sample the ambient layer. The floating bar samples the full page beneath it.
         val tabWaveMotion = rememberTabSwitchWaveMotion(initialPage = pager.currentPage)
@@ -446,11 +442,15 @@ fun MainShellScreen(
                 direction = waveDirection,
             )
         }
-        AmbientGlassBackground(modifier = pagerBackdrop.onSizeChanged { pagerWidthPx.intValue = it.width }) {
+        // 主壳顶层已使用 pagerBackdrop 录制，背景不再重复嵌套第二层离屏 layerBackdrop
+        AmbientGlassBackground(
+            modifier = pagerBackdrop.onSizeChanged { pagerWidthPx.intValue = it.width },
+            recordBackdrop = false,
+        ) {
             CompositionLocalProvider(LocalTabSwitchWave provides tabWaveScope) {
                 HorizontalPager(
                     state = pager,
-                    modifier = Modifier.fillMaxSize().padding(start = if (useSideRail) 90.dp else 0.dp),
+                    modifier = Modifier.fillMaxSize(),
                     beyondViewportPageCount = tabs.size - 1,
                     key = { tabs[it].name },
                     userScrollEnabled = (winter || pager.currentPage != AppTab.HOME.ordinal) && !profileDetailVisible,
@@ -744,12 +744,17 @@ fun MainShellScreen(
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottomPadding))
-        if (shellDimAlpha > 0.005f) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = shellDimAlpha)))
-        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val a = shellDimAlphaState.value
+                    if (a > 0.005f) drawRect(Color.Black.copy(alpha = a))
+                },
+        )
         }
 
-        FluidSubpageOverlay(visible = showMap, onDismiss = { showMap = false }, enableEdgeSwipeBack = false) {
+        FluidSubpageOverlay(visible = showMap, onDismiss = { showMap = false }, enableEdgeSwipeBack = false, tabletFullWidth = true) {
             AmbientGlassBackground {
                 CampusMapScreen(
                     repository = viewModel.campusMapRepository,
@@ -794,7 +799,7 @@ fun MainShellScreen(
                 ElectricityScreen(Modifier.fillMaxSize().navigationBarsPadding())
             }
         }
-        FluidSubpageOverlay(visible = showSchedule, onDismiss = { showSchedule = false }) {
+        FluidSubpageOverlay(visible = showSchedule, onDismiss = { showSchedule = false }, tabletFullWidth = true) {
             AmbientGlassBackground {
                 ScheduleScreen(
                     data = data.courses,

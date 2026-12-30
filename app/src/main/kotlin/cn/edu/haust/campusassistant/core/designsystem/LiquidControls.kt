@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
@@ -321,6 +322,10 @@ fun LiquidDetailScaffold(
     content: @Composable BoxScope.(PaddingValues) -> Unit,
 ) {
     val iris = IrisKeepsake.palette
+    val adaptive = LocalAdaptiveLayout.current
+    // 一级主 Tab 在平板下预留悬浮液态玻璃侧边栏安全宽度，背景本身依然 100% 铺满全屏实现真正沉浸折射
+    val railStartInset = if (onBack == null && adaptive.isTablet) adaptive.sideRailInset else 0.dp
+    val maxBodyWidth = if (onBack == null && adaptive.isTablet) adaptive.contentMaxWidth else Dp.Unspecified
     val ambient = LocalLiquidBackdrop.current
     val page = rememberOpticalBackdrop()
     val backdrop = if (ambient != null && page != null) rememberCombinedBackdrop(ambient, page) else page
@@ -329,7 +334,19 @@ fun LiquidDetailScaffold(
         val overlayConstraints = constraints.copy(minHeight = 0)
         val header = subcompose(DetailSlot.Header) {
             CompositionLocalProvider(LocalLiquidBackdrop provides page, LocalContentColor provides iris.ink) {
-                Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = railStartInset),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(if (maxBodyWidth != Dp.Unspecified) Modifier.widthIn(max = maxBodyWidth) else Modifier)
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().heightIn(min = if (onBack == null) 62.dp else 54.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -385,6 +402,7 @@ fun LiquidDetailScaffold(
                         Box(Modifier.heightIn(min = 8.dp))
                     }
                 }
+                }
             }
         }.single().measure(overlayConstraints)
         val bottom = floatingBottom?.let { overlay ->
@@ -397,9 +415,21 @@ fun LiquidDetailScaffold(
         val contentPadding = PaddingValues(top = header.height.toDp(), bottom = (bottom?.height ?: 0).toDp())
         val body = subcompose(DetailSlot.Content) {
             // Only the page content is recorded; clear LocalLiquidBackdrop inside so children never sample recursively.
-            Box(Modifier.fillMaxSize().then(if (page != null) Modifier.layerBackdrop(page) else Modifier)) {
-                CompositionLocalProvider(LocalLiquidBackdrop provides null) {
-                    content(contentPadding)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (page != null) Modifier.layerBackdrop(page) else Modifier)
+                    .padding(start = railStartInset),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(if (maxBodyWidth != Dp.Unspecified) Modifier.widthIn(max = maxBodyWidth) else Modifier),
+                ) {
+                    CompositionLocalProvider(LocalLiquidBackdrop provides null) {
+                        content(contentPadding)
+                    }
                 }
             }
         }.single().measure(constraints)

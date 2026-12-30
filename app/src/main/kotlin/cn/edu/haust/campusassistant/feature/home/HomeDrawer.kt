@@ -208,12 +208,32 @@ internal fun HomeDrawerContent(
     val bentoRows = remember(pinned, largeText) {
         pinned.filterNot { it in fullWidthModules }.chunked(if (largeText) 1 else 2)
     }
-    val toolColumns = if (largeText) 2 else 3
-    val toolRows = remember(pinned, toolColumns) {
-        // A card removed from 常用 must still be individually recoverable here.
-        HomeModule.entries.filterNot {
-            it in pinned && (it == HomeModule.FOCUS || it == HomeModule.CHAOXING || it == HomeModule.CHARGERS)
-        }.chunked(toolColumns)
+    val toolColumns = if (largeText) 3 else 4
+    val toolGroups = remember {
+        listOf(
+            "学业教务" to listOf(
+                HomeModule.SCHEDULE,
+                HomeModule.EXAM,
+                HomeModule.GRADES,
+                HomeModule.CLASSROOMS,
+                HomeModule.ELECTIVES,
+                HomeModule.EVALUATION,
+            ),
+            "校园生活" to listOf(
+                HomeModule.POWER,
+                HomeModule.CARD,
+                HomeModule.PARCELS,
+                HomeModule.FOOD,
+                HomeModule.UJING,
+                HomeModule.FITNESS,
+            ),
+            "资讯与助手" to listOf(
+                HomeModule.NOTICES,
+                HomeModule.MENTORS,
+                HomeModule.GUIDE,
+                HomeModule.ASSISTANT,
+            ),
+        )
     }
     fun savePinned(next: List<HomeModule>) {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -422,16 +442,15 @@ internal fun HomeDrawerContent(
                                 }
                             }
                         } else {
-                            items(toolRows, key = { "tools-" + it.first().key }, contentType = { "tools" }) { row ->
-                                Row(
-                                    Modifier.fillMaxWidth().height(IntrinsicSize.Max),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    row.forEach { module ->
-                                        HomeToolTile(module, cardData.getValue(module), Modifier.weight(1f).fillMaxHeight()) { customModule = module }
-                                    }
-                                    repeat(toolColumns - row.size) { Spacer(Modifier.weight(1f)) }
-                                }
+                            items(toolGroups, key = { "group-" + it.first }, contentType = { "tool_group" }) { (groupTitle, modules) ->
+                                HomeToolGroupCard(
+                                    title = groupTitle,
+                                    modules = modules,
+                                    columns = toolColumns,
+                                    entryOf = { cardData.getValue(it) },
+                                    pinnedModules = pinned,
+                                    onLongClick = { customModule = it },
+                                )
                             }
                             if (pinned != defaultPinned) item(key = "restore", contentType = "restore") {
                                 LiquidButton(text = "恢复默认卡片", onClick = { savePinned(defaultPinned) }, primary = false)

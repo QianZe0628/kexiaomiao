@@ -573,6 +573,91 @@ internal fun HomeToolBadge(
     }
 }
 
+/**
+ * 分组聚合大白卡 + 组内 4 列清爽实心图标矩阵：
+ * 对齐「我的」页分组质感，告别平铺小卡片套娃与视觉割裂，一眼直达学业/生活/资讯工具。
+ */
+@Composable
+internal fun HomeToolGroupCard(
+    title: String,
+    modules: List<HomeModule>,
+    columns: Int,
+    entryOf: (HomeModule) -> HomeCardData,
+    pinnedModules: List<HomeModule>,
+    onLongClick: (HomeModule) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val iris = IrisKeepsake.palette
+    val rows = remember(modules, columns) { modules.chunked(columns.coerceAtLeast(1)) }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = iris.grey,
+            modifier = Modifier.padding(start = 6.dp),
+        )
+        IrisCard(modifier = Modifier.fillMaxWidth(), shape = CouiShape(22.dp, 2.5f)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                rows.forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        row.forEach { module ->
+                            val entry = entryOf(module)
+                            val isPinned = module in pinnedModules
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .homeModuleGesture(entry.onOpen, if (isPinned) "移出常用" else "添加到常用") {
+                                        onLongClick(module)
+                                    }
+                                    .padding(vertical = 6.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                HomeToolBadge(module, 38.dp)
+                                Text(
+                                    text = module.title,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp,
+                                    ),
+                                    fontWeight = FontWeight.Medium,
+                                    color = iris.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                )
+                                if (module == HomeModule.EXAM && entry.accessory.isNotBlank()) {
+                                    Text(
+                                        text = entry.accessory,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = iris.iris,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                        }
+                        repeat(columns - row.size) {
+                            Box(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun HomeToolTile(
     module: HomeModule,
