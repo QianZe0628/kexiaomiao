@@ -761,9 +761,10 @@ fun MainShellScreen(
                 val railAlign = if (sideRailPosition == SideRailPosition.RIGHT) Alignment.CenterEnd else Alignment.CenterStart
                 val edgePad by animateDpAsState(
                     targetValue = if (railCollapsed) 0.dp else 10.dp,
-                    animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.84f, stiffness = 420f),
+                    animationSpec = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 420f),
                     label = "railEdgePad",
                 )
+                val safeEdgePad = edgePad.coerceAtLeast(0.dp)
                 LiquidFloatingSideRail(
                     tabs = tabs,
                     selected = tabs[pager.currentPage],
@@ -779,8 +780,8 @@ fun MainShellScreen(
                         .align(railAlign)
                         .navigationBarsPadding()
                         .padding(
-                            start = if (sideRailPosition == SideRailPosition.LEFT) edgePad else 0.dp,
-                            end = if (sideRailPosition == SideRailPosition.RIGHT) edgePad else 0.dp,
+                            start = if (sideRailPosition == SideRailPosition.LEFT) safeEdgePad else 0.dp,
+                            end = if (sideRailPosition == SideRailPosition.RIGHT) safeEdgePad else 0.dp,
                         ),
                 )
             } else {

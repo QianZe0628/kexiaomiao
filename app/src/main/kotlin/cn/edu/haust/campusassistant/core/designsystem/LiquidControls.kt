@@ -329,14 +329,16 @@ fun LiquidDetailScaffold(
     // 一级主 Tab 在平板下平滑过渡左右手悬浮液态玻璃侧边栏安全宽度，背景本身始终 100% 铺满全屏实现真正沉浸折射
     val railStartInset by animateDpAsState(
         targetValue = if (onBack == null && adaptive.isTablet) adaptive.contentStartInset else 0.dp,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+        animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
         label = "detailRailStartInset",
     )
     val railEndInset by animateDpAsState(
         targetValue = if (onBack == null && adaptive.isTablet) adaptive.contentEndInset else 0.dp,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+        animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
         label = "detailRailEndInset",
     )
+    val safeStartInset = railStartInset.coerceAtLeast(0.dp)
+    val safeEndInset = railEndInset.coerceAtLeast(0.dp)
     val maxBodyWidth = if (onBack == null && adaptive.isTablet) adaptive.contentMaxWidth else Dp.Unspecified
     val ambient = LocalLiquidBackdrop.current
     val page = rememberOpticalBackdrop()
@@ -349,7 +351,7 @@ fun LiquidDetailScaffold(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = railStartInset, end = railEndInset),
+                        .padding(start = safeStartInset, end = safeEndInset),
                     contentAlignment = Alignment.TopCenter,
                 ) {
                 Column(
@@ -431,7 +433,7 @@ fun LiquidDetailScaffold(
                 Modifier
                     .fillMaxSize()
                     .then(if (page != null) Modifier.layerBackdrop(page) else Modifier)
-                    .padding(start = railStartInset, end = railEndInset),
+                    .padding(start = safeStartInset, end = safeEndInset),
                 contentAlignment = Alignment.TopCenter,
             ) {
                 Box(

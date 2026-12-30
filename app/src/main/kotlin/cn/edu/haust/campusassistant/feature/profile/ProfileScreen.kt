@@ -480,20 +480,20 @@ fun ProfileScreen(
         if (splitPane) {
             val masterWidth by animateDpAsState(
                 targetValue = 356.dp + adaptive.contentStartInset,
-                animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+                animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
                 label = "profileMasterW",
             )
             val detailEndPad by animateDpAsState(
                 targetValue = adaptive.contentEndInset,
-                animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+                animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
                 label = "profileDetailEndPad",
             )
             Row(Modifier.fillMaxSize().background(iris.ground)) {
                 // 左侧设置栏（左手侧栏时自动避让，收起时顺滑归零）
-                Box(Modifier.width(masterWidth).fillMaxHeight()) {
+                Box(Modifier.width(masterWidth.coerceAtLeast(320.dp)).fillMaxHeight()) {
                     CompositionLocalProvider(
                         LocalAdaptiveLayout provides adaptive.copy(
-                            sideRailPosition = if (adaptive.sideRailPosition == SideRailPosition.LEFT) SideRailPosition.LEFT else SideRailPosition.LEFT,
+                            sideRailPosition = SideRailPosition.LEFT,
                             sideRailCollapsed = adaptive.sideRailCollapsed || adaptive.sideRailPosition == SideRailPosition.RIGHT,
                         ),
                     ) {
@@ -502,7 +502,7 @@ fun ProfileScreen(
                 }
                 Box(Modifier.width(0.5.dp).fillMaxHeight().background(iris.hairline))
                 // 右侧详情面板（实时切换，右手侧栏时自动避让右缘）
-                Box(Modifier.weight(1f).fillMaxHeight().padding(end = detailEndPad)) {
+                Box(Modifier.weight(1f).fillMaxHeight().padding(end = detailEndPad.coerceAtLeast(0.dp))) {
                     CompositionLocalProvider(LocalAdaptiveLayout provides adaptive.copy(isTablet = false, isExpanded = false)) {
                         renderDetailContent(lastDetailModal ?: ProfileModal.ABOUT) {
                             activeModal = ProfileModal.ABOUT

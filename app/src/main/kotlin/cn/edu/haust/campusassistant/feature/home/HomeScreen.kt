@@ -497,14 +497,16 @@ fun HomeScreen(
             }
             val topStartPad by animateDpAsState(
                 targetValue = targetStartPad,
-                animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+                animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
                 label = "homeStartPad",
             )
             val topEndPad by animateDpAsState(
                 targetValue = targetEndPad,
-                animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+                animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
                 label = "homeEndPad",
             )
+            val safeTopStartPad = topStartPad.coerceAtLeast(0.dp)
+            val safeTopEndPad = topEndPad.coerceAtLeast(0.dp)
             AnimatedVisibility(
                 visible = showMapChrome,
                 enter = fadeIn(),
@@ -518,7 +520,7 @@ fun HomeScreen(
                             .fillMaxWidth()
                             .onSizeChanged { searchHeight = (it.height / density.density).roundToInt() }
                             .statusBarsPadding()
-                            .padding(start = topStartPad, end = topEndPad, top = 10.dp, bottom = 10.dp),
+                            .padding(start = safeTopStartPad, end = safeTopEndPad, top = 10.dp, bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val isSearching = searchExpanded || searchQuery.isNotEmpty()
@@ -824,7 +826,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(start = topStartPad, end = topEndPad, bottom = bottomPadding + 6.dp),
+                            .padding(start = safeTopStartPad, end = safeTopEndPad, bottom = bottomPadding + 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -1102,12 +1104,12 @@ fun HomeScreen(
         val railOnRight = adaptive.sideRailPosition == SideRailPosition.RIGHT
         val drawerStartPad by animateDpAsState(
             targetValue = if (tabletPanel && !railOnRight) adaptive.contentStartInset.coerceAtLeast(12.dp) else 0.dp,
-            animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+            animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
             label = "tabletDrawerStartPad",
         )
         val drawerEndPad by animateDpAsState(
             targetValue = if (tabletPanel && railOnRight) adaptive.contentEndInset.coerceAtLeast(12.dp) else 0.dp,
-            animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+            animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
             label = "tabletDrawerEndPad",
         )
 
@@ -1140,7 +1142,12 @@ fun HomeScreen(
                     .align(if (railOnRight) Alignment.CenterEnd else Alignment.CenterStart)
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(start = drawerStartPad, end = drawerEndPad, top = 10.dp, bottom = 10.dp)
+                    .padding(
+                        start = drawerStartPad.coerceAtLeast(0.dp),
+                        end = drawerEndPad.coerceAtLeast(0.dp),
+                        top = 10.dp,
+                        bottom = 10.dp,
+                    )
                     .width(396.dp)
                     .fillMaxHeight()
             } else {
