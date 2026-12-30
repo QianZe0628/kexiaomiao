@@ -568,7 +568,7 @@ internal fun HomeToolBadge(
             imageVector = module.icon,
             contentDescription = null,
             tint = iconTint,
-            modifier = Modifier.size(size * 0.68f),
+            modifier = Modifier.size((size * 0.54f).coerceIn(18.dp, 24.dp)),
         )
     }
 }
@@ -582,17 +582,17 @@ internal fun HomeToolTile(
 ) {
     val iris = IrisKeepsake.palette
     IrisCard(
-        modifier = modifier.heightIn(min = 116.dp).homeModuleGesture(entry.onOpen, "自定义常用", onLongClick),
+        modifier = modifier.heightIn(min = 104.dp).homeModuleGesture(entry.onOpen, "自定义常用", onLongClick),
         shape = CouiShape(20.dp, 2.5f),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(vertical = 11.dp, horizontal = 8.dp),
+                .padding(vertical = 12.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.Top),
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
         ) {
-            HomeToolBadge(module, 42.dp)
+            HomeToolBadge(module, 38.dp)
             Text(
                 text = module.title,
                 style = MaterialTheme.typography.labelMedium,
