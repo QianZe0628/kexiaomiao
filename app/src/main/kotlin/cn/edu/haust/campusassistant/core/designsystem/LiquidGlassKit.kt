@@ -607,7 +607,7 @@ private fun liquidTrackChrome(backdrop: Backdrop?, dock: Boolean, spotlight: Opt
             backdrop = backdrop,
             shape = { CircleShape },
             effects = {
-                blur(6.dp.toPx())
+                blur(4.5.dp.toPx())
                 sleepDownGlassOptics(
                     dark = dark,
                     tier = 3f,
@@ -924,7 +924,7 @@ private fun LiquidSurface(
                     lensHeight = LiquidOpticalTokens.PillLensHeight,
                     lensAmount = LiquidOpticalTokens.PillLensAmount,
                     rimAlpha = if (dark) 0.62f else 0.48f,
-                    rimWidth = 0.5.dp,
+                    rimWidth = 1.2.dp,
                     rimInnerGlow = if (dark) 0.04f else 0.095f,
                     saturation = 1.12f,
                 )

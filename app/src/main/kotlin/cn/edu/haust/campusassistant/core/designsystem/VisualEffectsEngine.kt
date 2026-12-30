@@ -42,16 +42,16 @@ val LocalVisualEffectMode = staticCompositionLocalOf { VisualEffectMode.LIQUID_G
 object LiquidOpticalTokens {
     val DockHeight = 56.dp
     val DockIndicatorHeight = 48.dp
-    val DockBlur = 2.2.dp
+    val DockBlur = 2.0.dp
     val DockLensHeight = 10.dp
-    val DockLensAmount = 40.dp
+    val DockLensAmount = 24.dp
     val DockIndicatorLensHeight = 12.dp
     val DockIndicatorLensAmount = 17.dp
     val PressExpansion = 14.dp
 
-    val PillBlur = DockBlur
-    val PillLensHeight = 10.dp
-    val PillLensAmount = DockLensAmount
+    val PillBlur = 1.6.dp
+    val PillLensHeight = 9.dp
+    val PillLensAmount = 16.dp
 
     val CardShape = CouiShape(24.dp, 2.5f)
     val TileShape = CouiShape(20.dp, 2.5f)

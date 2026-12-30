@@ -44,8 +44,16 @@ object CampusWidgetStore {
     private const val KEY_OPACITY = "appearance_opacity"
     private const val KEY_SHOW_WEEKEND = "appearance_show_weekend"
     private const val KEY_CHAOXING_TODO = "chaoxing_todo_count"
+    private const val KEY_WEEK_OFFSET = "week_view_offset"
 
     private val WEEKDAY_CN = arrayOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
+    private val WEEK_SLOT_IDS = intArrayOf(
+        R.id.week_slot_1,
+        R.id.week_slot_2,
+        R.id.week_slot_3,
+        R.id.week_slot_4,
+        R.id.week_slot_5,
+    )
     private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
     private val CARD_DRAWABLES = intArrayOf(
@@ -101,6 +109,17 @@ object CampusWidgetStore {
 
     fun getShowWeekend(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_SHOW_WEEKEND, false)
 
+    fun getWeekOffset(ctx: Context): Int = prefs(ctx).getInt(KEY_WEEK_OFFSET, 0).coerceIn(-25, 25)
+
+    fun shiftWeekOffset(ctx: Context, delta: Int) {
+        val next = (getWeekOffset(ctx) + delta).coerceIn(-25, 25)
+        prefs(ctx).edit().putInt(KEY_WEEK_OFFSET, next).apply()
+    }
+
+    fun resetWeekOffset(ctx: Context) {
+        prefs(ctx).edit().putInt(KEY_WEEK_OFFSET, 0).apply()
+    }
+
     fun updateChaoxingTodoCount(ctx: Context, count: Int) {
         prefs(ctx).edit().putInt(KEY_CHAOXING_TODO, count).apply()
         val snap = readSnapshot(ctx)
@@ -137,8 +156,7 @@ object CampusWidgetStore {
             merged
         }
 
-        val coursesArray = JSONArray()
-        weekCourses.forEach { course ->
+        fun courseToJson(course: CourseItem): JSONObject {
             val startTime = PeriodSchedule.timesFor(course.startPeriod, today)?.first
             val endTime = PeriodSchedule.timesFor(course.endPeriod, today)?.second
             val timeText = if (startTime != null && endTime != null) {
@@ -146,16 +164,23 @@ object CampusWidgetStore {
             } else {
                 "${course.startPeriod}-${course.endPeriod}节"
             }
-            coursesArray.put(
-                JSONObject()
-                    .put("name", course.name.trim())
-                    .put("room", course.room.trim())
-                    .put("weekday", course.dayOfWeek)
-                    .put("startPeriod", course.startPeriod.coerceAtLeast(1))
-                    .put("endPeriod", course.endPeriod.coerceAtLeast(course.startPeriod.coerceAtLeast(1)))
-                    .put("timeText", timeText),
-            )
+            val weeksArr = JSONArray()
+            course.weeks.forEach { weeksArr.put(it) }
+            return JSONObject()
+                .put("name", course.name.trim())
+                .put("room", course.room.trim())
+                .put("teacher", course.teacher.trim())
+                .put("weekday", course.dayOfWeek)
+                .put("startPeriod", course.startPeriod.coerceAtLeast(1))
+                .put("endPeriod", course.endPeriod.coerceAtLeast(course.startPeriod.coerceAtLeast(1)))
+                .put("timeText", timeText)
+                .put("weeks", weeksArr)
         }
+
+        val coursesArray = JSONArray()
+        weekCourses.forEach { coursesArray.put(courseToJson(it)) }
+        val allCoursesArray = JSONArray()
+        merged.forEach { allCoursesArray.put(courseToJson(it)) }
 
         val nextExam = examOccurrences(snapshot.exams.items)
             .filter { occ -> occ.date?.let { !it.isBefore(today) } == true }
@@ -181,7 +206,9 @@ object CampusWidgetStore {
         val todoCount = prefs(ctx).getInt(KEY_CHAOXING_TODO, -1)
         val payload = JSONObject()
             .put("currentWeek", currentWeek)
+            .put("termMonday", monday?.toString().orEmpty())
             .put("courses", coursesArray)
+            .put("allCourses", allCoursesArray)
             .put("chaoxingTodoCount", todoCount)
             .put("dormRoom", dormRoomLabel)
             .put("dormBalance", balanceLabel)
@@ -265,31 +292,59 @@ object CampusWidgetStore {
     private data class WidgetCourseItem(
         val name: String,
         val room: String,
+        val teacher: String,
         val weekday: Int,
         val startPeriod: Int,
         val endPeriod: Int,
         val timeText: String,
+        val weeks: Set<Int> = emptySet(),
     )
 
-    private fun parseCourses(snap: JSONObject): List<WidgetCourseItem> {
-        val arr = snap.optJSONArray("courses") ?: return emptyList()
+    private fun parseCoursesArray(arr: JSONArray?): List<WidgetCourseItem> {
+        if (arr == null) return emptyList()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val name = o.optString("name", "").trim()
                 if (name.isEmpty()) continue
+                val weeksArr = o.optJSONArray("weeks")
+                val weeks = if (weeksArr != null && weeksArr.length() > 0) {
+                    buildSet(weeksArr.length()) {
+                        for (j in 0 until weeksArr.length()) {
+                            val w = weeksArr.optInt(j, -1)
+                            if (w > 0) add(w)
+                        }
+                    }
+                } else emptySet()
                 add(
                     WidgetCourseItem(
                         name = name,
                         room = o.optString("room", "").trim(),
+                        teacher = o.optString("teacher", "").trim(),
                         weekday = o.optInt("weekday", 1),
                         startPeriod = o.optInt("startPeriod", 1).coerceAtLeast(1),
                         endPeriod = o.optInt("endPeriod", 2).coerceAtLeast(1),
                         timeText = o.optString("timeText", "").trim(),
+                        weeks = weeks,
                     ),
                 )
             }
         }
+    }
+
+    private fun parseCourses(snap: JSONObject): List<WidgetCourseItem> =
+        parseCoursesArray(snap.optJSONArray("courses"))
+
+    private fun createWeekActionIntent(ctx: Context, action: String, reqCode: Int): PendingIntent {
+        val intent = Intent(ctx, WeekScheduleWidgetProvider::class.java).apply {
+            this.action = action
+        }
+        return PendingIntent.getBroadcast(
+            ctx,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     fun buildTodayRemoteViews(ctx: Context, reqCode: Int): RemoteViews {
@@ -360,30 +415,94 @@ object CampusWidgetStore {
         val views = RemoteViews(ctx.packageName, R.layout.widget_week_schedule)
         applyAdaptiveBackdrop(ctx, views)
         views.setOnClickPendingIntent(R.id.widget_root, createLaunchIntent(ctx, "schedule", reqCode))
+        views.setOnClickPendingIntent(
+            R.id.week_btn_prev,
+            createWeekActionIntent(ctx, WeekScheduleWidgetProvider.ACTION_PREV_WEEK, reqCode + 1000),
+        )
+        views.setOnClickPendingIntent(
+            R.id.week_btn_next,
+            createWeekActionIntent(ctx, WeekScheduleWidgetProvider.ACTION_NEXT_WEEK, reqCode + 2000),
+        )
 
         val snap = readSnapshot(ctx)
-        val currentWeek = snap.optInt("currentWeek", 0)
+        val todayDate = LocalDate.now(CampusZone)
         val today = todayWeekday1To7()
-        val courses = parseCourses(snap)
+        val termMonday = runCatching {
+            val raw = snap.optString("termMonday", "").trim()
+            if (raw.isNotEmpty()) LocalDate.parse(raw) else null
+        }.getOrNull()
+        val baseWeek = snap.optInt("currentWeek", 0).let { w ->
+            if (w > 0) w else termMonday?.let {
+                if (todayDate < it) 1 else (ChronoUnit.WEEKS.between(it, todayDate).toInt() + 1).coerceIn(1, 30)
+            } ?: 0
+        }
+        val weekOffset = getWeekOffset(ctx)
+        val displayWeek = if (baseWeek > 0) (baseWeek + weekOffset).coerceIn(1, 30) else 0
+        val effectiveOffset = if (baseWeek > 0) displayWeek - baseWeek else weekOffset
+
+        if (effectiveOffset != 0) {
+            views.setOnClickPendingIntent(
+                R.id.week_title,
+                createWeekActionIntent(ctx, WeekScheduleWidgetProvider.ACTION_RESET_WEEK, reqCode + 3000),
+            )
+        } else {
+            views.setOnClickPendingIntent(R.id.week_title, createLaunchIntent(ctx, "schedule", reqCode))
+        }
+
+        val allCourses = parseCoursesArray(snap.optJSONArray("allCourses"))
+        val courses = when {
+            allCourses.isNotEmpty() && displayWeek > 0 ->
+                allCourses.filter { it.weeks.isEmpty() || displayWeek in it.weeks }
+            allCourses.isNotEmpty() -> allCourses
+            else -> parseCourses(snap)
+        }
+
+        val thisWeekMonday = todayDate.minusDays((today - 1).toLong())
+        val displayWeekMonday = if (termMonday != null && displayWeek > 0) {
+            termMonday.plusWeeks((displayWeek - 1).toLong())
+        } else {
+            thisWeekMonday.plusWeeks(effectiveOffset.toLong())
+        }
 
         val hasWeekendCourse = courses.any { it.weekday >= 6 }
         val dayCols = if (getShowWeekend(ctx) || hasWeekendCourse) 7 else 5
 
-        views.setTextViewText(
-            R.id.week_title,
-            if (currentWeek > 0) "第 $currentWeek 周课表" else "本周课表",
-        )
-        views.setTextViewText(R.id.week_meta, "${WEEKDAY_CN[today]} · ${courses.size} 门")
+        val titleText = when {
+            displayWeek > 0 && effectiveOffset != 0 -> "第 $displayWeek 周 · 点此回本周"
+            displayWeek > 0 -> "第 $displayWeek 周课表"
+            else -> "本周课表"
+        }
+        views.setTextViewText(R.id.week_title, titleText)
+        views.setTextViewText(R.id.week_meta, "${courses.size} 门")
+        views.setTextViewText(R.id.week_month_label, "${displayWeekMonday.monthValue}月")
+
+        // 左侧 5 大节时间（随夏/冬令时动态显示）
+        for (r in 0 until 5) {
+            val p1 = r * 2 + 1
+            val p2 = r * 2 + 2
+            val tStart = PeriodSchedule.timesFor(p1, displayWeekMonday)?.first
+            val tEnd = PeriodSchedule.timesFor(p2, displayWeekMonday)?.second
+            val slotLabel = if (tStart != null && tEnd != null) {
+                "$p1-$p2\n${TIME_FMT.format(tStart)}\n${TIME_FMT.format(tEnd)}"
+            } else {
+                "$p1\n$p2"
+            }
+            views.setTextViewText(WEEK_SLOT_IDS[r], slotLabel)
+        }
 
         views.removeAllViews(R.id.week_days_header)
         for (d in 1..dayCols) {
+            val date = displayWeekMonday.plusDays((d - 1).toLong())
+            val isToday = date == todayDate
             val dayCell = RemoteViews(ctx.packageName, R.layout.widget_week_day_header)
             dayCell.setTextViewText(R.id.week_day_text, WEEKDAY_CN[d])
-            if (d == today) {
-                dayCell.setInt(R.id.week_day_text, "setBackgroundResource", R.drawable.widget_week_today_pill)
+            dayCell.setTextViewText(R.id.week_day_date, "${date.monthValue}/${date.dayOfMonth}")
+            if (isToday) {
+                dayCell.setInt(R.id.week_day_box, "setBackgroundResource", R.drawable.widget_week_today_pill)
                 dayCell.setTextColor(R.id.week_day_text, Color.WHITE)
+                dayCell.setTextColor(R.id.week_day_date, Color.WHITE)
             } else {
-                dayCell.setInt(R.id.week_day_text, "setBackgroundResource", 0)
+                dayCell.setInt(R.id.week_day_box, "setBackgroundResource", 0)
             }
             views.addView(R.id.week_days_header, dayCell)
         }
@@ -414,14 +533,21 @@ object CampusWidgetStore {
                     cell.setTextViewText(R.id.week_cell_name, item.name)
                     if (item.room.isNotEmpty()) {
                         cell.setViewVisibility(R.id.week_cell_room, View.VISIBLE)
-                        cell.setTextViewText(R.id.week_cell_room, item.room)
+                        cell.setTextViewText(R.id.week_cell_room, "@${item.room}")
                     } else {
                         cell.setViewVisibility(R.id.week_cell_room, View.GONE)
+                    }
+                    if (item.teacher.isNotEmpty()) {
+                        cell.setViewVisibility(R.id.week_cell_teacher, View.VISIBLE)
+                        cell.setTextViewText(R.id.week_cell_teacher, item.teacher)
+                    } else {
+                        cell.setViewVisibility(R.id.week_cell_teacher, View.GONE)
                     }
                 } else {
                     cell.setInt(R.id.week_cell_box, "setBackgroundResource", 0)
                     cell.setTextViewText(R.id.week_cell_name, "")
                     cell.setViewVisibility(R.id.week_cell_room, View.GONE)
+                    cell.setViewVisibility(R.id.week_cell_teacher, View.GONE)
                 }
                 views.addView(rowId, cell)
             }

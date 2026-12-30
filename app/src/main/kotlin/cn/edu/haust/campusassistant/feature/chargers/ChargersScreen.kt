@@ -1178,23 +1178,30 @@ private fun KpiCard(
     labelColor: Color,
     modifier: Modifier = Modifier,
 ) {
+    val valueFontSize = when {
+        value.length >= 5 -> 15.sp
+        value.length == 4 -> 18.sp
+        else -> 21.sp
+    }
     IrisCard(modifier, shape = CouiShape(16.dp, 2.5f)) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
                 value,
                 style = MaterialTheme.typography.titleLarge.copy(
-                    fontSize = 21.sp,
+                    fontSize = valueFontSize,
                     lineHeight = 24.sp,
                     fontFeatureSettings = "tnum",
                 ),
                 fontWeight = FontWeight.Bold,
                 color = valueColor,
+                maxLines = 1,
+                softWrap = false,
             )
-            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = labelColor, maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = labelColor, maxLines = 1, softWrap = false)
         }
     }
 }

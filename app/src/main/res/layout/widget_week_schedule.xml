@@ -23,47 +23,73 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="6dp"
+            android:layout_marginBottom="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp">
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp">
 
             <TextView
                 android:id="@+id/week_title"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:ellipsize="end"
                 android:maxLines="1"
                 android:text="本周课表"
                 android:textColor="@color/widget_text_primary"
-                android:textSize="13.5sp"
+                android:textSize="13sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/week_meta"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
                 android:maxLines="1"
                 android:text="科小喵"
                 android:textColor="@color/widget_text_secondary"
-                android:textSize="11sp" />
+                android:textSize="10.5sp" />
+
+            <TextView
+                android:id="@+id/week_btn_prev"
+                android:layout_width="24dp"
+                android:layout_height="22dp"
+                android:gravity="center"
+                android:text="‹"
+                android:textColor="@color/widget_text_primary"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/week_btn_next"
+                android:layout_width="24dp"
+                android:layout_height="22dp"
+                android:gravity="center"
+                android:text="›"
+                android:textColor="@color/widget_text_primary"
+                android:textSize="15sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- 星期表头 -->
+        <!-- 星期与日期表头 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="4dp"
+            android:layout_marginBottom="3dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="22dp"
+                android:id="@+id/week_month_label"
+                android:layout_width="32dp"
                 android:layout_height="wrap_content"
                 android:gravity="center"
+                android:lineSpacingExtra="-1dp"
                 android:text=""
-                android:textSize="9.5sp" />
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="9sp"
+                android:textStyle="bold" />
 
             <LinearLayout
                 android:id="@+id/week_days_header"
@@ -73,23 +99,24 @@
                 android:orientation="horizontal" />
         </LinearLayout>
 
-        <!-- 5 大节原生网格 -->
+        <!-- 5 大节原生网格（含上下课时间） -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginBottom="3dp"
+            android:layout_marginBottom="2dp"
             android:layout_weight="1"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/week_slot_1"
-                android:layout_width="22dp"
+                android:layout_width="32dp"
                 android:layout_height="match_parent"
                 android:gravity="center"
-                android:text="1\n2"
+                android:lineSpacingExtra="-1dp"
+                android:text="1-2\n08:00\n09:40"
                 android:textColor="@color/widget_text_secondary"
-                android:textSize="9.5sp" />
+                android:textSize="8sp" />
 
             <LinearLayout
                 android:id="@+id/week_row_1"
@@ -102,19 +129,20 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginBottom="3dp"
+            android:layout_marginBottom="2dp"
             android:layout_weight="1"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/week_slot_2"
-                android:layout_width="22dp"
+                android:layout_width="32dp"
                 android:layout_height="match_parent"
                 android:gravity="center"
-                android:text="3\n4"
+                android:lineSpacingExtra="-1dp"
+                android:text="3-4\n10:00\n11:40"
                 android:textColor="@color/widget_text_secondary"
-                android:textSize="9.5sp" />
+                android:textSize="8sp" />
 
             <LinearLayout
                 android:id="@+id/week_row_2"
@@ -127,19 +155,20 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginBottom="3dp"
+            android:layout_marginBottom="2dp"
             android:layout_weight="1"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/week_slot_3"
-                android:layout_width="22dp"
+                android:layout_width="32dp"
                 android:layout_height="match_parent"
                 android:gravity="center"
-                android:text="5\n6"
+                android:lineSpacingExtra="-1dp"
+                android:text="5-6\n14:00\n15:35"
                 android:textColor="@color/widget_text_secondary"
-                android:textSize="9.5sp" />
+                android:textSize="8sp" />
 
             <LinearLayout
                 android:id="@+id/week_row_3"
@@ -152,19 +181,20 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginBottom="3dp"
+            android:layout_marginBottom="2dp"
             android:layout_weight="1"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/week_slot_4"
-                android:layout_width="22dp"
+                android:layout_width="32dp"
                 android:layout_height="match_parent"
                 android:gravity="center"
-                android:text="7\n8"
+                android:lineSpacingExtra="-1dp"
+                android:text="7-8\n15:55\n17:35"
                 android:textColor="@color/widget_text_secondary"
-                android:textSize="9.5sp" />
+                android:textSize="8sp" />
 
             <LinearLayout
                 android:id="@+id/week_row_4"
@@ -183,12 +213,13 @@
 
             <TextView
                 android:id="@+id/week_slot_5"
-                android:layout_width="22dp"
+                android:layout_width="32dp"
                 android:layout_height="match_parent"
                 android:gravity="center"
-                android:text="9\n10"
+                android:lineSpacingExtra="-1dp"
+                android:text="9-10\n19:00\n20:35"
                 android:textColor="@color/widget_text_secondary"
-                android:textSize="9.5sp" />
+                android:textSize="8sp" />
 
             <LinearLayout
                 android:id="@+id/week_row_5"

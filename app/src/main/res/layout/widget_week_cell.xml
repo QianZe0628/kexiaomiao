@@ -3,27 +3,27 @@
     android:layout_width="0dp"
     android:layout_height="match_parent"
     android:layout_weight="1"
-    android:padding="1.5dp">
+    android:padding="1dp">
 
     <LinearLayout
         android:id="@+id/week_cell_box"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:paddingStart="4dp"
-        android:paddingTop="3dp"
-        android:paddingEnd="4dp"
-        android:paddingBottom="3dp">
+        android:paddingStart="3dp"
+        android:paddingTop="2dp"
+        android:paddingEnd="3dp"
+        android:paddingBottom="2dp">
 
         <TextView
             android:id="@+id/week_cell_name"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:ellipsize="end"
-            android:lineSpacingExtra="-1dp"
-            android:maxLines="2"
+            android:lineSpacingExtra="-1.5dp"
+            android:maxLines="4"
             android:textColor="@color/widget_text_primary"
-            android:textSize="9.5sp"
+            android:textSize="8.8sp"
             android:textStyle="bold" />
 
         <TextView
@@ -32,8 +32,19 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="1dp"
             android:ellipsize="end"
-            android:maxLines="1"
+            android:lineSpacingExtra="-1dp"
+            android:maxLines="2"
             android:textColor="@color/widget_accent"
-            android:textSize="8.5sp" />
+            android:textSize="7.8sp" />
+
+        <TextView
+            android:id="@+id/week_cell_teacher"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="0.5dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/widget_text_secondary"
+            android:textSize="7.5sp" />
     </LinearLayout>
 </FrameLayout>

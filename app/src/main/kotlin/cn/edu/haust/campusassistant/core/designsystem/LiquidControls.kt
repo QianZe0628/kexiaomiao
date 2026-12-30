@@ -225,13 +225,13 @@ private fun LiquidControl(
             shape = { backdropShape },
             effects = {
                 vibrancy()
-                blur(2.2.dp.toPx())
+                blur(1.6.dp.toPx())
                 val minDim = size.minDimension
                 if (minDim >= 24.dp.toPx()) {
-                    val safeH = 12.dp.toPx().coerceAtMost(minDim * 0.36f)
-                    val safeA = 22.dp.toPx().coerceAtMost(minDim * 0.42f)
+                    val safeH = 10.dp.toPx().coerceAtMost(minDim * 0.34f)
+                    val safeA = 16.dp.toPx().coerceAtMost(minDim * 0.38f)
                     if (safeH >= 1f && safeA >= 1f) {
-                        lens(safeH, safeA, depthEffect = true)
+                        lens(safeH, safeA, depthEffect = false)
                     }
                 }
             },

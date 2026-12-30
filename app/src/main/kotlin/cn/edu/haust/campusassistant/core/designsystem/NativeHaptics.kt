@@ -191,7 +191,26 @@ class NativeHaptics internal constructor(
 
     fun perform(kind: HapticKind) {
         val hostView = viewProvider()
-        if (hostView != null && !hostView.isHapticFeedbackEnabled) return
+        if (hostView != null) {
+            if (!hostView.isHapticFeedbackEnabled) return
+            val feedbackConstant = when (kind) {
+                HapticKind.TICK -> HapticFeedbackConstants.TEXT_HANDLE_MOVE
+                HapticKind.CLICK -> HapticFeedbackConstants.CLOCK_TICK
+                HapticKind.CONFIRM -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.CONFIRM
+                } else {
+                    HapticFeedbackConstants.CLOCK_TICK
+                }
+                HapticKind.HEAVY -> HapticFeedbackConstants.LONG_PRESS
+                HapticKind.REJECT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.REJECT
+                } else {
+                    HapticFeedbackConstants.LONG_PRESS
+                }
+            }
+            val handled = runCatching { hostView.performHapticFeedback(feedbackConstant) }.getOrDefault(false)
+            if (handled) return
+        }
 
         val vib = vibrator
         val hasVib = runCatching { vib?.hasVibrator() == true }.getOrDefault(false)

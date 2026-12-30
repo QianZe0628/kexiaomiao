@@ -134,6 +134,9 @@
             android:label="@string/widget_today_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="cn.edu.haust.campusassistant.widget.ACTION_PREV_WEEK" />
+                <action android:name="cn.edu.haust.campusassistant.widget.ACTION_NEXT_WEEK" />
+                <action android:name="cn.edu.haust.campusassistant.widget.ACTION_RESET_WEEK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -146,6 +149,9 @@
             android:label="@string/widget_week_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="cn.edu.haust.campusassistant.widget.ACTION_PREV_WEEK" />
+                <action android:name="cn.edu.haust.campusassistant.widget.ACTION_NEXT_WEEK" />
+                <action android:name="cn.edu.haust.campusassistant.widget.ACTION_RESET_WEEK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -158,6 +164,9 @@
             android:label="@string/widget_status_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="cn.edu.haust.campusassistant.widget.ACTION_PREV_WEEK" />
+                <action android:name="cn.edu.haust.campusassistant.widget.ACTION_NEXT_WEEK" />
+                <action android:name="cn.edu.haust.campusassistant.widget.ACTION_RESET_WEEK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
