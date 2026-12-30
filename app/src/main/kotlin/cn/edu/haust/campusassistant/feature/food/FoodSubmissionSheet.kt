@@ -40,6 +40,7 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidGlassCard
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import androidx.compose.ui.Alignment
+import cn.edu.haust.scraper.campusmap.MapCampusId
 import com.itos.coui.shape.CouiShape
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -47,6 +48,7 @@ import java.util.UUID
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FoodSubmissionSheet(
+    defaultCampus: MapCampusId = MapCampusId.XIYUAN,
     onClose: () -> Unit,
     onStore: suspend (FoodSpot) -> Unit,
     onDone: (String) -> Unit,
@@ -55,10 +57,11 @@ internal fun FoodSubmissionSheet(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val id = rememberSaveable { "custom-${UUID.randomUUID()}" }
+    val defaultCanteenArea = if (defaultCampus == MapCampusId.XIYUAN) "西苑食堂" else canteenAreas.first()
     var localOnly by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("canteen") }
-    var area by rememberSaveable { mutableStateOf(canteenAreas.first()) }
+    var area by rememberSaveable { mutableStateOf(defaultCanteenArea) }
     var price by rememberSaveable { mutableStateOf("") }
     var note by rememberSaveable { mutableStateOf("") }
     var menu by rememberSaveable { mutableStateOf("") }
@@ -116,7 +119,7 @@ internal fun FoodSubmissionSheet(
                     FoodChoices("美食分类", foodCategories, category, publishing) { key ->
                         if (category != key) {
                             category = key
-                            area = if (key == "canteen") canteenAreas.first() else ""
+                            area = if (key == "canteen") defaultCanteenArea else ""
                         }
                     }
                     if (category == "canteen") {
@@ -176,11 +179,19 @@ internal fun FoodSubmissionSheet(
                         } else {
                             status = ""
                             publishing = true
+                            val areaClean = area.trim()
+                            val inferredCampus = when {
+                                "西苑" in areaClean || "北苑" in areaClean || "南院" in areaClean || "涧西" in areaClean -> "xiyuan"
+                                "开元" in areaClean || "嘉园" in areaClean || "菁园" in areaClean || "乾园" in areaClean -> "kaiyuan"
+                                category == "canteen" -> defaultCampus.id
+                                else -> ""
+                            }
                             val dish = FoodSpot(
-                                id, name.trim(), area.trim().ifBlank { foodCategories.getValue(category) }, category,
-                                priceHint = price.trim(), note = note.trim(), address = area.trim(), spicy = spicy,
+                                id, name.trim(), areaClean.ifBlank { foodCategories.getValue(category) }, category,
+                                priceHint = price.trim(), note = note.trim(), address = areaClean, spicy = spicy,
                                 menu = menu.split(',', '，', '、', '\n').map(String::trim).filter(String::isNotBlank).take(12),
                                 photos = listOfNotNull(photo), contributor = nickname.trim(), avatar = avatar,
+                                campus = inferredCampus,
                             )
                             scope.launch {
                                 try {

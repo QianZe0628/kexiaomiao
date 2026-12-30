@@ -226,6 +226,7 @@ class HomeVisualParityTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("校园工具箱").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/home_tools_dark.png")
+        cards.performScrollToNode(hasText("学习通待办"))
         composeRule.onNodeWithText("学习通待办").performTouchInput { longClick() }
         composeRule.onNodeWithText("添加到常用").performClick()
         composeRule.onNodeWithText("常用").performClick()

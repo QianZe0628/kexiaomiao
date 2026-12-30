@@ -88,6 +88,7 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.core.network.SchoolHttpClient
 import cn.edu.haust.campusassistant.data.CampusSnapshot
 import cn.edu.haust.campusassistant.feature.academics.BucketProgressStatus
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveAuditResult
@@ -101,6 +102,7 @@ import com.itos.coui.shape.CouiShape
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -539,62 +541,74 @@ fun CourseSelectionScreen(
         operatingId = lessonId
         banner = null
         scope.launch {
-            val res = EamsElectivesClient.operateCourse(prof.id, lessonId, elect)
-            operatingId = null
-            if (res.ok) {
-                haptics.perform(if (elect) HapticKind.CONFIRM else HapticKind.HEAVY)
-                Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
-                courses = courses.map {
-                    if (it.lessonId == lessonId) {
-                        it.copy(elected = elect, preElected = if (elect) it.preElected else false)
-                    } else it
+            try {
+                val res = EamsElectivesClient.operateCourse(prof.id, lessonId, elect)
+                operatingId = null
+                if (res.ok) {
+                    haptics.perform(if (elect) HapticKind.CONFIRM else HapticKind.HEAVY)
+                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                    courses = courses.map {
+                        if (it.lessonId == lessonId) {
+                            it.copy(elected = elect, preElected = if (elect) it.preElected else false)
+                        } else it
+                    }
+                    syncSessionStore(prof, courses, otherElectedCourses)
+                    onRefreshCourses?.invoke()
+                    val refreshed = EamsElectivesClient.fetchProfileCourses(prof.id, force = true, reuseCatalog = true)
+                    if (activeProfile?.id == prof.id && refreshed.ok) {
+                        applyCourseResponse(prof, refreshed)
+                    }
+                } else if (res.captchaRequired) {
+                    haptics.perform(HapticKind.REJECT)
+                    pendingDialog = PendingElectiveDialog.Captcha(res.message, EamsElectivesClient.activePortalUrl(prof.enterUrl))
+                } else if (res.authRequired) {
+                    haptics.perform(HapticKind.REJECT)
+                    profilesStatus = "auth_required"
+                    banner = ElectiveBannerUi(
+                        isError = true,
+                        text = res.message.ifBlank { "教务登录已过期，请重新登录" },
+                        actionLabel = "重新登录",
+                        onAction = onLogin,
+                    )
+                } else if (res.status == "eval_required") {
+                    coursesStatus = "eval_required"
+                    banner = ElectiveBannerUi(
+                        isError = false,
+                        text = res.message.ifBlank { "请先完成本学期终结性评教" },
+                        actionLabel = if (onOpenEvaluation != null) "去完成评教" else "打开官方原页",
+                        onAction = { onOpenEvaluation?.invoke() ?: run { officialWebUrl = EamsElectivesClient.activePortalUrl(prof.enterUrl) } },
+                    )
+                } else if (res.status == "error") {
+                    // 结果不明确：自动重拉实时已选状态核对是否实际成功
+                    val check = EamsElectivesClient.fetchProfileCourses(prof.id, force = true, reuseCatalog = true)
+                    if (activeProfile?.id == prof.id && check.ok) {
+                        applyCourseResponse(prof, check)
+                    }
+                    banner = ElectiveBannerUi(
+                        isError = false,
+                        text = res.message.ifBlank { "未能确认操作结果，已自动刷新已选课程，请核对后再决定是否重试。" },
+                        actionLabel = "打开官方原页",
+                        onAction = { officialWebUrl = EamsElectivesClient.activePortalUrl(prof.enterUrl) },
+                    )
+                } else {
+                    haptics.perform(HapticKind.REJECT)
+                    banner = ElectiveBannerUi(
+                        isError = true,
+                        text = res.message.ifBlank { "教务拒绝了本次操作" },
+                        actionLabel = "刷新已选课程",
+                        onAction = { loadProfileCourses(prof, force = true, reuseCatalog = true) },
+                    )
                 }
-                syncSessionStore(prof, courses, otherElectedCourses)
-                onRefreshCourses?.invoke()
-                val refreshed = EamsElectivesClient.fetchProfileCourses(prof.id, force = true, reuseCatalog = true)
-                if (activeProfile?.id == prof.id && refreshed.ok) {
-                    applyCourseResponse(prof, refreshed)
-                }
-            } else if (res.captchaRequired) {
-                haptics.perform(HapticKind.REJECT)
-                pendingDialog = PendingElectiveDialog.Captcha(res.message, prof.enterUrl)
-            } else if (res.authRequired) {
-                haptics.perform(HapticKind.REJECT)
-                profilesStatus = "auth_required"
-                banner = ElectiveBannerUi(
-                    isError = true,
-                    text = res.message.ifBlank { "教务登录已过期，请重新登录" },
-                    actionLabel = "重新登录",
-                    onAction = onLogin,
-                )
-            } else if (res.status == "eval_required") {
-                coursesStatus = "eval_required"
+            } catch (e: CancellationException) {
+                if (!currentCoroutineContext().isActive) throw e
                 banner = ElectiveBannerUi(
                     isError = false,
-                    text = res.message.ifBlank { "请先完成本学期终结性评教" },
-                    actionLabel = if (onOpenEvaluation != null) "去完成评教" else "打开官方原页",
-                    onAction = { onOpenEvaluation?.invoke() ?: run { officialWebUrl = prof.enterUrl } },
-                )
-            } else if (res.status == "error") {
-                // 结果不明确：自动重拉实时已选状态核对是否实际成功
-                val check = EamsElectivesClient.fetchProfileCourses(prof.id, force = true, reuseCatalog = true)
-                if (activeProfile?.id == prof.id && check.ok) {
-                    applyCourseResponse(prof, check)
-                }
-                banner = ElectiveBannerUi(
-                    isError = false,
-                    text = res.message.ifBlank { "未能确认操作结果，已自动刷新已选课程，请核对后再决定是否重试。" },
-                    actionLabel = "打开官方原页",
-                    onAction = { officialWebUrl = prof.enterUrl },
-                )
-            } else {
-                haptics.perform(HapticKind.REJECT)
-                banner = ElectiveBannerUi(
-                    isError = true,
-                    text = res.message.ifBlank { "教务拒绝了本次操作" },
-                    actionLabel = "刷新已选课程",
+                    text = "教务会话正在刷新，请先刷新已选课程确认结果",
+                    actionLabel = "刷新",
                     onAction = { loadProfileCourses(prof, force = true, reuseCatalog = true) },
                 )
+            } finally {
+                if (operatingId == lessonId) operatingId = null
             }
         }
     }
@@ -709,7 +723,15 @@ fun CourseSelectionScreen(
 
     val isEvalRequired = profilesStatus == "eval_required" || coursesStatus == "eval_required"
     val isAuthRequired = !signedIn || profilesStatus == "auth_required" || coursesStatus == "auth_required"
-    val isNotOpen = coursesStatus == "not_open" || (activeProfile != null && !activeProfile!!.open && courses.isEmpty())
+    val isConnectionError = !isAuthRequired && !isEvalRequired && (
+        profilesStatus == "error" ||
+            (activeProfile != null && coursesStatus == "error" && courses.isEmpty())
+    )
+    val isNotOpen = !isConnectionError && (
+        profilesStatus == "not_open" ||
+            coursesStatus == "not_open" ||
+            (activeProfile != null && !activeProfile!!.open && courses.isEmpty())
+    )
 
     CourseSelectionContent(
         profiles = profiles,
@@ -728,6 +750,7 @@ fun CourseSelectionScreen(
         isAuthRequired = isAuthRequired,
         signedIn = signedIn,
         isEvalRequired = isEvalRequired,
+        isConnectionError = isConnectionError,
         isNoProfiles = activeProfile == null && !loadingProfiles,
         isNotOpen = isNotOpen,
         activeTab = activeTab,
@@ -763,7 +786,9 @@ fun CourseSelectionScreen(
             if (cur != null && !isAuthRequired) loadProfileCourses(cur, force = true)
             else loadProfiles(force = true)
         },
-        onOpenPortal = { officialWebUrl = activeProfile?.enterUrl ?: EamsElectivesClient.PORTAL_URL },
+        onOpenPortal = {
+            officialWebUrl = EamsElectivesClient.activePortalUrl(activeProfile?.enterUrl ?: EamsElectivesClient.PORTAL_URL)
+        },
         onLogin = onLogin,
         onOpenEvaluation = onOpenEvaluation,
         onRefreshGrades = onRefreshGrades,
@@ -977,7 +1002,21 @@ fun CourseSelectionScreen(
     }
 
     officialWebUrl?.let { url ->
-        ElectiveOfficialWebDialog(url = url, onDismiss = { officialWebUrl = null })
+        ElectiveOfficialWebDialog(
+            url = url,
+            onDismiss = {
+                officialWebUrl = null
+                runCatching { CookieManager.getInstance().flush() }
+                if (signedIn) {
+                    val cur = activeProfile
+                    if (cur != null && profilesStatus == "ok") {
+                        loadProfileCourses(cur, force = true)
+                    } else {
+                        loadProfiles(force = true)
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -1000,6 +1039,7 @@ fun CourseSelectionContent(
     isAuthRequired: Boolean = false,
     signedIn: Boolean = true,
     isEvalRequired: Boolean = false,
+    isConnectionError: Boolean = false,
     isNoProfiles: Boolean = false,
     isNotOpen: Boolean = false,
     activeTab: CourseSelectionTab = CourseSelectionTab.PUBLIC,
@@ -1146,7 +1186,7 @@ fun CourseSelectionContent(
         }
     }
 
-    val isUnavailable = isAuthRequired || isEvalRequired || isNoProfiles || (isNotOpen && !loadingCourses)
+    val isUnavailable = isAuthRequired || isEvalRequired || isConnectionError || isNoProfiles || (isNotOpen && !loadingCourses)
 
     LiquidDetailScaffold(
         title = "选课中心",
@@ -1164,10 +1204,12 @@ fun CourseSelectionContent(
             ) {
                 Text(
                     text = "官方原页",
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
                     fontWeight = FontWeight.Bold,
                     color = iris.iris,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
             LiquidCircleButton(
@@ -1337,6 +1379,18 @@ fun CourseSelectionContent(
                             onSecondary = onOpenPortal,
                         )
                     }
+                    isConnectionError -> item(key = "cs_conn_error") {
+                        ElectiveStateCard(
+                            title = "暂时无法连接教务系统",
+                            subtitle = statusMessage ?: "未能连接到河科大教务系统，已支持校内直连与 WebVPN 自动切换，请检查网络或重新验证教务会话后重试。",
+                            primaryLabel = "重试连接",
+                            onPrimary = onRefresh,
+                            secondaryLabel = "打开官方原页",
+                            onSecondary = onOpenPortal,
+                            tertiaryLabel = "重新验证教务登录",
+                            onTertiary = onLogin,
+                        )
+                    }
                     else -> item(key = "cs_not_open") {
                         ElectiveStateCard(
                             title = "当前不在教务选课开放时间",
@@ -1427,27 +1481,41 @@ fun CourseSelectionContent(
                 } else {
                     item(key = "cs_toolbar") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Surface(
-                                shape = CircleShape,
-                                color = iris.card,
-                                border = BorderStroke(1.dp, iris.iris.copy(alpha = 0.35f)),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { sortMenuOpen = !sortMenuOpen },
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Surface(
+                                    shape = CircleShape,
+                                    color = iris.card,
+                                    border = BorderStroke(1.dp, iris.iris.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { sortMenuOpen = !sortMenuOpen },
                                 ) {
-                                    Icon(Icons.Outlined.Tune, null, tint = iris.iris, modifier = Modifier.size(13.dp))
-                                    Text(
-                                        text = "排序：${SORT_LABELS[sortMode] ?: "线上优先 · 按类分组"}",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        color = iris.iris,
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Outlined.Tune, null, tint = iris.iris, modifier = Modifier.size(13.dp))
+                                        Text(
+                                            text = "排序：${SORT_LABELS[sortMode] ?: "线上优先 · 按类分组"}",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                            fontWeight = FontWeight.Bold,
+                                            color = iris.iris,
+                                        )
+                                    }
                                 }
+                                Text(
+                                    text = "共 ${filteredCourses.size} 门",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = iris.grey,
+                                )
                             }
                             if (sortMenuOpen) {
                                 Surface(
@@ -1486,12 +1554,12 @@ fun CourseSelectionContent(
                                 ElectiveFilterPill("隐藏冲突", hideConflicts, onToggleHideConflicts)
                                 ElectiveFilterPill("有余量", onlyAvailable, onToggleAvailable)
                             }
-                            // Compact 38dp BasicTextField search box
+                            // Unified Winter search box
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = iris.card,
                                 border = BorderStroke(0.75.dp, iris.hairline),
-                                modifier = Modifier.fillMaxWidth().height(38.dp),
+                                modifier = Modifier.fillMaxWidth().height(42.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxSize().padding(horizontal = 13.dp),
@@ -1503,7 +1571,7 @@ fun CourseSelectionContent(
                                         value = query,
                                         onValueChange = onQueryChange,
                                         singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodySmall.copy(color = iris.ink, fontSize = 13.sp),
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(color = iris.ink, fontSize = 13.5.sp),
                                         cursorBrush = SolidColor(iris.iris),
                                         modifier = Modifier.weight(1f),
                                         decorationBox = { inner ->
@@ -1528,7 +1596,11 @@ fun CourseSelectionContent(
                                             Icons.Outlined.Close,
                                             contentDescription = "清空",
                                             tint = iris.grey,
-                                            modifier = Modifier.size(16.dp).clickable { onQueryChange("") },
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onQueryChange("") }
+                                                .padding(3.dp),
                                         )
                                     }
                                 }
@@ -2511,6 +2583,8 @@ private fun ElectiveStateCard(
     onPrimary: () -> Unit,
     secondaryLabel: String? = null,
     onSecondary: (() -> Unit)? = null,
+    tertiaryLabel: String? = null,
+    onTertiary: (() -> Unit)? = null,
 ) {
     val iris = IrisKeepsake.palette
     IrisCard(Modifier.fillMaxWidth()) {
@@ -2526,6 +2600,18 @@ private fun ElectiveStateCard(
                     LiquidButton(secondaryLabel, onSecondary, primary = false, height = 40.dp, modifier = Modifier.weight(1f))
                 }
                 LiquidButton(primaryLabel, onPrimary, primary = true, height = 40.dp, modifier = Modifier.weight(1f))
+            }
+            if (tertiaryLabel != null && onTertiary != null) {
+                Text(
+                    text = tertiaryLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = iris.iris,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onTertiary)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                )
             }
         }
     }
@@ -2600,6 +2686,7 @@ internal fun ElectiveOfficialWebDialog(
                             settings.displayZoomControls = false
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
+                            settings.userAgentString = SchoolHttpClient.USER_AGENT
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webChromeClient = object : WebChromeClient() {
@@ -2617,6 +2704,9 @@ internal fun ElectiveOfficialWebDialog(
         }
     }
     DisposableEffect(Unit) {
-        onDispose { runCatching { webViewRef?.stopLoading(); webViewRef?.destroy() } }
+        onDispose {
+            runCatching { CookieManager.getInstance().flush() }
+            runCatching { webViewRef?.stopLoading(); webViewRef?.destroy() }
+        }
     }
 }

@@ -1,5 +1,12 @@
 package cn.edu.haust.campusassistant.feature.main
 
+import cn.edu.haust.campusassistant.feature.chaoxing.ChaoxingSection
+import cn.edu.haust.campusassistant.data.CampusDirectory
+import cn.edu.haust.campusassistant.feature.assistant.FloatingKxmCatOverlay
+import cn.edu.haust.campusassistant.feature.focus.FocusModeScreen
+import cn.edu.haust.campusassistant.feature.notices.NoticesViewModel
+import cn.edu.haust.campusassistant.feature.notices.computeNoticeUnreadCount
+import cn.edu.haust.campusassistant.feature.resources.ResourcesHubTab
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
@@ -157,6 +164,7 @@ internal enum class ShellRouteTarget {
     EXAMS,
     GRADES,
     ELECTIVES,
+    FOCUS,
     EVALUATION,
 }
 
@@ -170,6 +178,7 @@ internal fun resolveShellRoute(rawRoute: String?): ShellRouteTarget? {
         "exams", "exam" -> ShellRouteTarget.EXAMS
         "grades", "academics" -> ShellRouteTarget.GRADES
         "electives", "course_selection" -> ShellRouteTarget.ELECTIVES
+        "focus", "pomodoro" -> ShellRouteTarget.FOCUS
         "evaluation", "evaluate" -> ShellRouteTarget.EVALUATION
         "chaoxing", "dashboard", "study" -> ShellRouteTarget.STUDY
         "resources" -> ShellRouteTarget.RESOURCES
@@ -189,7 +198,7 @@ fun MainShellScreen(
     viewModel: MainShellViewModel = hiltViewModel(),
 ) {
     val winter = LocalUiStyle.current == UiStyle.WINTER
-    var winterCampus by rememberSaveable { mutableStateOf(MapCampusId.KAIYUAN) }
+    val selectedCampus by viewModel.selectedCampus.collectAsStateWithLifecycle()
     val data by viewModel.data.collectAsStateWithLifecycle()
     val chaoxingSummary by viewModel.chaoxingSummary.collectAsStateWithLifecycle()
     val chargerSnapshot by viewModel.chargerSnapshot.collectAsStateWithLifecycle()
@@ -202,6 +211,9 @@ fun MainShellScreen(
     val hideFromRecents by viewModel.hideFromRecents.collectAsStateWithLifecycle()
     val route by viewModel.pendingRoute.collectAsStateWithLifecycle()
     val studyViewModel: ChaoxingViewModel = hiltViewModel()
+    val studyState by studyViewModel.uiState.collectAsStateWithLifecycle()
+    val noticesViewModel: NoticesViewModel = hiltViewModel()
+    val noticesState by noticesViewModel.state.collectAsStateWithLifecycle()
     val tabs = AppTab.entries
     val pager = rememberPagerState { tabs.size }
     val dauContext = LocalContext.current
@@ -248,6 +260,7 @@ fun MainShellScreen(
     var showFood by rememberSaveable { mutableStateOf(false) }
     var showParcels by rememberSaveable { mutableStateOf(false) }
     var showMentors by rememberSaveable { mutableStateOf(false) }
+    var showFocus by rememberSaveable { mutableStateOf(false) }
     var showAssistant by rememberSaveable { mutableStateOf(false) }
     var showElectives by rememberSaveable { mutableStateOf(false) }
     var showEvaluation by rememberSaveable { mutableStateOf(false) }
@@ -255,6 +268,19 @@ fun MainShellScreen(
     var showGuide by rememberSaveable { mutableStateOf(false) }
     var showAutoNewYearSplash by rememberSaveable { mutableStateOf(false) }
     val appContext = LocalContext.current
+    val floatingCatPrefs = remember(appContext) {
+        appContext.getSharedPreferences("kxm_floating_cat", android.content.Context.MODE_PRIVATE)
+    }
+    var floatingCatHidden by remember(floatingCatPrefs) {
+        mutableStateOf(floatingCatPrefs.getBoolean("hidden", false))
+    }
+    var floatingCatOpened by rememberSaveable { mutableStateOf(false) }
+    var noticeReadRevision by remember { mutableIntStateOf(0) }
+    var requestedStudySection by remember { mutableStateOf<ChaoxingSection?>(null) }
+    var requestedResourcesTab by remember { mutableStateOf<ResourcesHubTab?>(null) }
+    val noticeUnreadCount = remember(noticesState.notices, noticeReadRevision) {
+        computeNoticeUnreadCount(appContext, noticesState.notices)
+    }
     var mapCampusHint by rememberSaveable { mutableStateOf<String?>(null) }
     var mapBuildingHint by rememberSaveable { mutableStateOf<String?>(null) }
     var classroomCampusHint by rememberSaveable { mutableStateOf<String?>(null) }
@@ -323,6 +349,7 @@ fun MainShellScreen(
         showParcels = false
         showMentors = false
         showAssistant = false
+        showFocus = false
         showElectives = false
         showEvaluation = false
         showGuide = false
@@ -352,6 +379,7 @@ fun MainShellScreen(
                 showElectives = true
                 AppShortcutsManager.reportUsed(appContext, AppShortcutsManager.ROUTE_ELECTIVES)
             }
+            ShellRouteTarget.FOCUS -> showFocus = true
             ShellRouteTarget.EVALUATION -> showEvaluation = true
             ShellRouteTarget.STUDY -> pager.scrollToPage(AppTab.STUDY.ordinal)
             ShellRouteTarget.RESOURCES -> pager.scrollToPage(AppTab.RESOURCES.ordinal)
@@ -399,7 +427,7 @@ fun MainShellScreen(
     var drawingReveal by remember(showOnboarding) { mutableStateOf(false) }
     val anySubpageOpen = showMap || showClassrooms || showNotices || showElectricity ||
         showSchedule || showAcademics || showFitness || showFood || showParcels || showMentors ||
-        showAssistant || showElectives || showEvaluation || showGuide || showDiagnostics
+        showFocus || showAssistant || showElectives || showEvaluation || showGuide || showDiagnostics
     val homeTabActive = pager.currentPage == AppTab.HOME.ordinal
     LaunchedEffect(winter, homeTabActive, anySubpageOpen, showOnboarding, login.visible) {
         onWinterHeroVisibilityChange(winter && homeTabActive && !anySubpageOpen && !showOnboarding && !login.visible)
@@ -514,23 +542,33 @@ fun MainShellScreen(
                         when (tabs[page]) {
                     AppTab.HOME -> if (winter) WinterHomeDashboardScreen(
                         data = data, settings = settings, chaoxingSummary = chaoxingSummary,
-                        selectedCampus = winterCampus, noticeUnreadCount = 0,
+                        selectedCampus = selectedCampus, noticeUnreadCount = noticeUnreadCount,
                         today = today, termStart = termStart, week = week, busy = busy,
                         refreshing = activity.refreshing, bottomPadding = bottomPadding,
-                        onToggleCampus = { winterCampus = if (winterCampus == MapCampusId.KAIYUAN) MapCampusId.XIYUAN else MapCampusId.KAIYUAN },
+                        onToggleCampus = viewModel::toggleSelectedCampus,
                         onRefresh = viewModel::refresh, onLogin = viewModel::openLogin,
-                        onOpenMap = { mapCampusHint = winterCampus.shortLabel; mapBuildingHint = null; showMap = true },
-                        onOpenNoticesTab = { showNotices = true },
+                        onOpenMap = { mapCampusHint = selectedCampus.shortLabel; mapBuildingHint = null; showMap = true },
+                        onOpenNoticesTab = {
+                            requestedResourcesTab = ResourcesHubTab.NOTICES
+                            scope.launch { pager.scrollToPage(AppTab.RESOURCES.ordinal) }
+                        },
                         onOpenChaoxingTab = { scope.launch { pager.animateScrollToPage(AppTab.STUDY.ordinal) } },
                         onOpenGradesTab = { showExams = false; showAcademics = true },
-                        onOpenResources = { scope.launch { pager.animateScrollToPage(AppTab.RESOURCES.ordinal) } },
+                        onOpenFocus = { showFocus = true },
+                        onUpdatePinnedTools = viewModel::setHomePinnedToolIds,
                         onOpenChargersTab = { scope.launch { pager.animateScrollToPage(AppTab.CHARGERS.ordinal) } },
                         onOpenSchedule = { showSchedule = true },
-                        onOpenClassrooms = { classroomCampusHint = winterCampus.shortLabel; classroomBuildingHint = null; showClassrooms = true },
-                        onOpenExams = { showExams = true; showAcademics = true },
+                        onOpenClassrooms = { classroomCampusHint = selectedCampus.shortLabel; classroomBuildingHint = null; showClassrooms = true },
+                        onOpenExams = {
+                            requestedStudySection = ChaoxingSection.EXAMS
+                            scope.launch { pager.scrollToPage(AppTab.STUDY.ordinal) }
+                        },
                         onOpenFitness = { showFitness = true }, onOpenFood = { showFood = true },
                         onOpenAssistant = { showAssistant = true }, onOpenParcels = { showParcels = true },
-                        onOpenMentors = { showMentors = true },
+                        onOpenMentors = {
+                            requestedResourcesTab = ResourcesHubTab.MENTORS
+                            scope.launch { pager.scrollToPage(AppTab.RESOURCES.ordinal) }
+                        },
                         onOpenUjing = {
                             if (!AlipayShortcuts.openAllowedAlipayUrl(appContext, AlipayShortcuts.UJING_ALIPAY_APP)) {
                                 scope.launch { snackbar.showSnackbar("未检测到支付宝，请先安装支付宝后重试") }
@@ -546,6 +584,8 @@ fun MainShellScreen(
                         onOpenEvaluation = { showEvaluation = true }, onOpenGuide = { showGuide = true },
                         onLocateCampusBuilding = { campus, building -> mapCampusHint = campus.shortLabel; mapBuildingHint = building; showMap = true },
                     ) else HomeScreen(
+                        selectedCampus = selectedCampus,
+                        onSelectCampus = viewModel::setSelectedCampus,
                         data = data,
                         chaoxingSummary = chaoxingSummary,
                         chargerSnapshot = chargerSnapshot,
@@ -561,12 +601,12 @@ fun MainShellScreen(
                         onRefresh = viewModel::refresh,
                         onLogin = viewModel::openLogin,
                         onOpenMap = {
-                            mapCampusHint = null
+                            mapCampusHint = selectedCampus.shortLabel
                             mapBuildingHint = null
                             showMap = true
                         },
                         onOpenClassrooms = {
-                            classroomCampusHint = null
+                            classroomCampusHint = selectedCampus.shortLabel
                             classroomBuildingHint = null
                             showClassrooms = true
                         },
@@ -596,7 +636,7 @@ fun MainShellScreen(
                             showExams = false
                             showAcademics = true
                         },
-                        onOpenElectives = { showElectives = true },
+                        onOpenElectives = { electiveInitialBucket = null; showElectives = true },
                         onOpenEvaluation = { showEvaluation = true },
                         onOpenHekehui = {
                             scope.launch { pager.animateScrollToPage(AppTab.RESOURCES.ordinal) }
@@ -612,11 +652,35 @@ fun MainShellScreen(
                     AppTab.STUDY -> ChaoxingScreen(
                         timetableCourseNames = data.courses.items.map { it.name }.distinct(),
                         bottomPadding = bottomPadding,
+                        requestedSection = requestedStudySection,
+                        onRequestedSectionConsumed = { requestedStudySection = null },
+                        schoolExams = data.exams,
+                        schoolSignedIn = signedIn,
+                        schoolBusy = busy,
+                        onSchoolLogin = viewModel::openLogin,
+                        onSchoolRefresh = viewModel::refresh,
+                        onLocateExamRoom = { room ->
+                            mapCampusHint = CampusDirectory.inferCampusForRoom(room, fallback = selectedCampus).shortLabel
+                            mapBuildingHint = room
+                            showMap = true
+                        },
+                        onOpenExamResources = {
+                            requestedResourcesTab = ResourcesHubTab.RESOURCES
+                            scope.launch { pager.scrollToPage(AppTab.RESOURCES.ordinal) }
+                        },
                         viewModel = studyViewModel,
                     )
                     AppTab.RESOURCES -> ResourcesScreen(
                         bottomPadding = bottomPadding,
+                        noticesViewModel = noticesViewModel,
                         campusData = data,
+                        selectedCampus = selectedCampus,
+                        onToggleCampus = viewModel::toggleSelectedCampus,
+                        requestedTab = requestedResourcesTab,
+                        onRequestedTabConsumed = { requestedResourcesTab = null },
+                        noticeUnreadCount = noticeUnreadCount,
+                        onNoticeUnreadCountChange = { noticeReadRevision += 1 },
+                        gradesRefreshing = activity.refreshing,
                         schoolSignedIn = data.username.isNotBlank() && !data.authExpired,
                         onLogin = viewModel::openLogin,
                         onRefreshGrades = viewModel::refresh,
@@ -635,6 +699,8 @@ fun MainShellScreen(
                         onOpenAssistant = { showAssistant = true },
                     )
                     AppTab.CHARGERS -> ChargersScreen(
+                        selectedCampus = selectedCampus,
+                        onSelectCampus = viewModel::setSelectedCampus,
                         bottomPadding = bottomPadding,
                         onOpenMap = { campus ->
                             mapCampusHint = campus.shortLabel
@@ -679,6 +745,16 @@ fun MainShellScreen(
                             themeMode = themeMode,
                             visualEffectMode = visualEffectMode,
                             sideRailPosition = sideRailPosition,
+                            selectedCampus = selectedCampus,
+                            onSelectCampus = viewModel::setSelectedCampus,
+                            floatingCatVisible = !floatingCatHidden,
+                            onToggleFloatingCat = {
+                                val nextHidden = !floatingCatHidden
+                                floatingCatHidden = nextHidden
+                                floatingCatPrefs.edit().putBoolean("hidden", nextHidden).apply()
+                                if (nextHidden) floatingCatOpened = false
+                            },
+                            onOpenFocus = { showFocus = true },
                             onThemeModeChange = viewModel::setThemeMode,
                             onVisualEffectModeChange = viewModel::setVisualEffectMode,
                             onSideRailPositionChange = viewModel::setSideRailPosition,
@@ -795,16 +871,25 @@ fun MainShellScreen(
                 )
             }
         }
-        if (winter && homeTabActive && !anySubpageOpen && !showOnboarding && !login.visible && webAuth == null) {
-            val pet = rememberKxmPetBitmap(KxmPetFrame.IDLE)
-            if (pet != null) {
-                IconButton(
-                    onClick = { showAssistant = true },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = bottomPadding + 12.dp).size(58.dp),
-                ) {
-                    Image(pet, contentDescription = "打开科小喵 AI 助手", modifier = Modifier.fillMaxSize())
-                }
-            }
+        androidx.compose.runtime.key(data.username, data.authExpired, studyState.authExpired, studyState.loggingOut, selectedCampus) {
+            FloatingKxmCatOverlay(
+                visible = !floatingCatHidden && !update.promptVisible && !anySubpageOpen && !profileDetailVisible && !showOnboarding && !showAutoNewYearSplash && !login.visible && webAuth == null,
+                opened = floatingCatOpened,
+                onOpenedChange = { floatingCatOpened = it },
+                onHidePet = {
+                    floatingCatHidden = true
+                    floatingCatPrefs.edit().putBoolean("hidden", true).apply()
+                },
+                onOpenFullAssistant = {
+                    showAssistant = true
+                },
+                data = data,
+                study = studyState,
+                selectedCampus = selectedCampus,
+                today = today,
+                week = week,
+                bottomPadding = bottomPadding,
+            )
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottomPadding))
         Box(
@@ -820,6 +905,7 @@ fun MainShellScreen(
         FluidSubpageOverlay(visible = showMap, onDismiss = { showMap = false }, enableEdgeSwipeBack = false, tabletFullWidth = true) {
             AmbientGlassBackground {
                 CampusMapScreen(
+                    onSelectCampus = viewModel::setSelectedCampus,
                     repository = viewModel.campusMapRepository,
                     initialCampusHint = mapCampusHint,
                     initialBuildingHint = mapBuildingHint,
@@ -839,6 +925,7 @@ fun MainShellScreen(
                     initialCampusHint = classroomCampusHint,
                     initialBuildingHint = classroomBuildingHint,
                     onBack = { showClassrooms = false },
+                    onCampusChanged = viewModel::setSelectedCampus,
                     onLocateOnMap = { campus, building ->
                         showClassrooms = false
                         mapCampusHint = campus
@@ -859,7 +946,7 @@ fun MainShellScreen(
         }
         FluidSubpageOverlay(visible = showElectricity, onDismiss = { showElectricity = false }) {
             IrisSubpageScaffold("宿舍电费", onBack = { showElectricity = false }) {
-                ElectricityScreen(Modifier.fillMaxSize().navigationBarsPadding())
+                ElectricityScreen(Modifier.fillMaxSize().navigationBarsPadding(), selectedCampus = selectedCampus)
             }
         }
         FluidSubpageOverlay(visible = showSchedule, onDismiss = { showSchedule = false }, tabletFullWidth = true) {
@@ -876,7 +963,7 @@ fun MainShellScreen(
                     onRefresh = viewModel::refresh,
                     onBack = { showSchedule = false },
                     onLocateRoom = { room ->
-                        mapCampusHint = campusForRoom(room, MapCampusId.KAIYUAN).shortLabel
+                        mapCampusHint = CampusDirectory.inferCampusForRoom(room, fallback = selectedCampus).shortLabel
                         mapBuildingHint = room
                         showSchedule = false
                         showMap = true
@@ -905,7 +992,7 @@ fun MainShellScreen(
                         showElectives = true
                     },
                     onLocateRoom = { room ->
-                        mapCampusHint = campusForRoom(room, MapCampusId.KAIYUAN).shortLabel
+                        mapCampusHint = CampusDirectory.inferCampusForRoom(room, fallback = selectedCampus).shortLabel
                         mapBuildingHint = room
                         showAcademics = false
                         showMap = true
@@ -926,6 +1013,8 @@ fun MainShellScreen(
             AmbientGlassBackground {
                 FoodPickerScreen(
                     onBack = { showFood = false },
+                    selectedCampus = selectedCampus,
+                    onSelectCampus = viewModel::setSelectedCampus,
                     onLocateBuilding = { campus, building ->
                         mapCampusHint = campus
                         mapBuildingHint = building
@@ -937,7 +1026,18 @@ fun MainShellScreen(
         }
         FluidSubpageOverlay(visible = showParcels, onDismiss = { showParcels = false }) {
             AmbientGlassBackground {
-                ParcelsScreen(onBack = { showParcels = false }, modifier = Modifier.navigationBarsPadding())
+                ParcelsScreen(
+                    onBack = { showParcels = false },
+                    selectedCampus = selectedCampus,
+                    onSelectCampus = viewModel::setSelectedCampus,
+                    onLocateStation = { campus, building ->
+                        mapCampusHint = campus.shortLabel
+                        mapBuildingHint = building
+                        showParcels = false
+                        showMap = true
+                    },
+                    modifier = Modifier.navigationBarsPadding(),
+                )
             }
         }
         FluidSubpageOverlay(visible = showMentors, onDismiss = { showMentors = false }) {
@@ -952,6 +1052,7 @@ fun MainShellScreen(
                     today = today,
                     week = week,
                     bottomPadding = 24.dp,
+                    selectedCampus = selectedCampus,
                     modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                 )
             }
@@ -991,6 +1092,17 @@ fun MainShellScreen(
                 )
             }
         }
+        FluidSubpageOverlay(visible = showFocus, onDismiss = { showFocus = false }) {
+            AmbientGlassBackground {
+                androidx.compose.runtime.key(data.username) {
+                    FocusModeScreen(
+                        username = data.username,
+                        bottomPadding = 24.dp,
+                        onBack = { showFocus = false },
+                    )
+                }
+            }
+        }
         FluidSubpageOverlay(visible = showGuide, onDismiss = { showGuide = false }) {
             AmbientGlassBackground {
                 InAppWebGuidePage(onBack = { showGuide = false })
@@ -1025,6 +1137,18 @@ fun MainShellScreen(
             )
         }
     }
+    }
+
+    if (update.promptVisible && !showOnboarding && !showAutoNewYearSplash && !login.visible && webAuth == null) {
+        update.available?.let { availableManifest ->
+            AutoUpdatePushDialog(
+                manifest = availableManifest,
+                update = update,
+                onInstall = { viewModel.installUpdate(availableManifest) },
+                onLater = { viewModel.dismissUpdatePrompt(ignoreVersion = false) },
+                onIgnoreVersion = { viewModel.dismissUpdatePrompt(ignoreVersion = true) },
+            )
+        }
     }
 
     if (login.visible) {

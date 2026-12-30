@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -34,6 +35,7 @@ class CourseAlarmActivity : ComponentActivity() {
 
     private var alarmTitle = "课表闹钟 · 该起床啦"
     private var alarmBody = "即将开课，请及时起床准备"
+    private var audioSourceLabel = "闹钟通道响铃中"
     private var snoozeMinutes = 5
 
     private val clockTicker = object : Runnable {
@@ -45,6 +47,7 @@ class CourseAlarmActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_ALARM
         applyLockScreenFlags()
         readExtras(intent)
         CourseAlarmService.registerActiveActivity(this)
@@ -107,6 +110,11 @@ class CourseAlarmActivity : ComponentActivity() {
         if (intent == null) return
         intent.getStringExtra(PushContract.EXTRA_TITLE)?.trim()?.takeIf { it.isNotEmpty() }?.let { alarmTitle = it }
         intent.getStringExtra(PushContract.EXTRA_BODY)?.trim()?.takeIf { it.isNotEmpty() }?.let { alarmBody = it }
+        intent.getStringExtra(CourseAlarmService.EXTRA_AUDIO_SOURCE_LABEL)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            audioSourceLabel = it
+        } ?: run {
+            audioSourceLabel = CourseAlarmService.activeAudioSourceLabel
+        }
         snoozeMinutes = intent.getIntExtra(PushContract.EXTRA_SNOOZE_MINUTES, 5).coerceIn(3, 30)
     }
 
@@ -205,6 +213,18 @@ class CourseAlarmActivity : ComponentActivity() {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ).apply { topMargin = dp(8) }
+            },
+        )
+        infoCard.addView(
+            TextView(this).apply {
+                text = "🔊 $audioSourceLabel"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(Color.parseColor("#8AC4FF"))
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(10) }
             },
         )
         root.addView(infoCard)

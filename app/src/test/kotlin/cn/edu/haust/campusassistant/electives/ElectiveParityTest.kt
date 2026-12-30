@@ -1,10 +1,12 @@
 package cn.edu.haust.campusassistant.electives
 
+import cn.edu.haust.campusassistant.core.network.RouteMode
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveEngine
 import cn.edu.haust.campusassistant.feature.electives.*
 import cn.edu.haust.scraper.eams.CourseItem
 import cn.edu.haust.scraper.eams.GradeItem
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.JsonObject
@@ -561,5 +563,72 @@ class ElectiveParityTest {
             "JSESSIONID=EAMSMOD.node1; GSESSIONID=VALID.node1; JSESSIONID=STALE.node1; semester.id=623",
             overridden,
         )
+    }
+
+    @Test
+    fun supportsDirectAndWebVpnRoutesAuthRedirectsAndSingleRoundRedirect() = runBlocking {
+        // 1. Direct & WebVPN EAMS URLs are both allowlisted while external hosts remain rejected
+        val directPortal = "${EamsElectivesClient.DIRECT_BASE}stdElectCourse.action"
+        assertEquals(directPortal, checkedEamsUrl(directPortal).toString())
+        assertEquals(directPortal, remapEamsBase(EamsElectivesClient.PORTAL_URL, EamsElectivesClient.DIRECT_BASE))
+        assertThrows(IllegalArgumentException::class.java) { checkedEamsUrl("http://jwgl.haust.edu.cn/eams/stdElectCourse.action") }
+        assertThrows(IllegalArgumentException::class.java) { checkedEamsUrl("https://evil.example/eams/stdElectCourse.action") }
+
+        // 2. HAUST WebVPN gateway redirects (vpn.haust.edu.cn / auth.htm / wengine) must trigger auth recovery
+        assertTrue(eamsAuthRequired(EamsHttpResponse(302, "", "https://vpn.haust.edu.cn/auth.htm")))
+        assertTrue(eamsAuthRequired(EamsHttpResponse(302, "", "https://vpn.haust.edu.cn/wengine-vpn/login")))
+        assertTrue(eamsAuthRequired(EamsHttpResponse(200, """<form action="/auth.htm"></form>""")))
+
+        // 3. Same-origin /eams/ redirects (including HTTP->HTTPS reverse proxy downgrade) are safely resolved, cross-origin rejected
+        val current = directPortal.toHttpUrl()
+        assertEquals(
+            "${EamsElectivesClient.DIRECT_BASE}stdElectCourse!index.action",
+            resolveSafeSameOriginRedirect(current, "/eams/stdElectCourse!index.action")?.toString(),
+        )
+        assertEquals(
+            "${EamsElectivesClient.DIRECT_BASE}stdElectCourse!defaultPage.action?electionProfile.id=2529",
+            resolveSafeSameOriginRedirect(current, "http://jwgl.haust.edu.cn/eams/stdElectCourse!defaultPage.action?electionProfile.id=2529")?.toString(),
+        )
+        assertNull(resolveSafeSameOriginRedirect(current, "https://vpn.haust.edu.cn/auth.htm"))
+        assertNull(resolveSafeSameOriginRedirect(current, "https://example.test/eams/stdElectCourse.action"))
+
+        // 4. EamsSchoolHttp respects Direct cookie auto-detection & explicit RouteMode
+        val directCookieHttp = EamsSchoolHttp(
+            browserCookies = { url -> if (url.startsWith(EamsElectivesClient.DIRECT_BASE)) "JSESSIONID=direct-1" else "" },
+            routeModeProvider = { RouteMode.AUTO },
+        )
+        assertEquals(EamsElectivesClient.DIRECT_BASE, directCookieHttp.currentActiveBase())
+        val forcedDirectHttp = EamsSchoolHttp(browserCookies = { "" }, routeModeProvider = { RouteMode.DIRECT })
+        assertEquals(EamsElectivesClient.DIRECT_BASE, forcedDirectHttp.currentActiveBase())
+
+        // 5. Single-round redirect directly landing on defaultPage still yields a valid ElectiveProfile
+        val directService = ElectiveService(EamsTransport { _, _, _, _ ->
+            EamsHttpResponse(
+                code = 200,
+                body = "<h1>2026-2027学年2学期 公选课选课</h1><div>选课主页</div>",
+                finalUrl = "${EamsElectivesClient.BASE}stdElectCourse!defaultPage.action?electionProfile.id=2529",
+            )
+        })
+        try {
+            val res = directService.fetchProfiles(force = true)
+            assertTrue(res.ok)
+            assertEquals("2529", res.profiles.single().id)
+            assertEquals("2026-2027学年2学期 公选课选课", res.profiles.single().name)
+        } finally {
+            directService.reset()
+        }
+
+        // 6. IO errors preserve clear connection error message & status="error"
+        val errorService = ElectiveService(EamsTransport { _, _, _, _ ->
+            throw IOException("连接教务系统超时，请稍后重试或切换线路")
+        })
+        try {
+            val res = errorService.fetchProfiles(force = true)
+            assertFalse(res.ok)
+            assertEquals("error", res.status)
+            assertEquals("连接教务系统超时，请稍后重试或切换线路", res.message)
+        } finally {
+            errorService.reset()
+        }
     }
 }

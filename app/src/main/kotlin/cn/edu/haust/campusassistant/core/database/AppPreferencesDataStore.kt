@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import cn.edu.haust.campusassistant.BuildConfig
 import cn.edu.haust.campusassistant.core.push.jsonArray
 import cn.edu.haust.campusassistant.core.push.objects
 import cn.edu.haust.campusassistant.core.push.pushPreferences
@@ -57,6 +58,8 @@ data class AppSettings(
     val airconBalance: ElectricityBalanceCache? = null,
     val autoCheckUpdates: Boolean = true,
     val includeBetaUpdates: Boolean = false,
+    val homePinnedToolIds: List<String> = emptyList(),
+    val subscribedNoticeKeywords: Set<String> = emptySet(),
 )
 
 @Singleton
@@ -67,6 +70,7 @@ class AppPreferencesDataStore @Inject constructor(
     private val visualEffectModeKey = stringPreferencesKey("visual_effect_mode")
     private val uiStyleKey = stringPreferencesKey("ui_style_v1")
     private val sideRailPositionKey = stringPreferencesKey("tablet_side_rail_pos_v1")
+    private val selectedCampusKey = stringPreferencesKey("selected_campus_id")
     private val onboardingCompletedKey = booleanPreferencesKey("onboarding_completed_v1")
     private val activeUsernameKey = stringPreferencesKey("active_username")
     private val rememberPasswordKey = booleanPreferencesKey("remember_password")
@@ -81,9 +85,12 @@ class AppPreferencesDataStore @Inject constructor(
     private val airconBalanceKey = stringPreferencesKey("aircon_balance")
     private val autoCheckUpdatesKey = booleanPreferencesKey("auto_check_updates")
     private val includeBetaUpdatesKey = booleanPreferencesKey("include_beta_updates")
+    private val homePinnedToolIdsKey = stringPreferencesKey("home_pinned_tools_v1")
+    private val subscribedNoticeKeywordsKey = stringPreferencesKey("subscribed_notice_keywords_v1")
     private val defaults = AppSettings()
     private val routeModes = setOf("AUTO", "DIRECT", "WEBVPN")
     private val visualEffectModes = setOf("liquid", "glow", "low_power")
+    private val campusIds = setOf("xiyuan", "kaiyuan")
 
     val themeMode: Flow<String> = context.appSettingsDataStore.data.map { prefs ->
         prefs[themeModeKey] ?: "system"
@@ -115,6 +122,11 @@ class AppPreferencesDataStore @Inject constructor(
         context.appSettingsDataStore.edit { prefs -> prefs[uiStyleKey] = style.key }
     }
 
+
+    val selectedCampus: Flow<String> = context.appSettingsDataStore.data.map { prefs ->
+        prefs[selectedCampusKey]?.takeIf { it in campusIds } ?: "kaiyuan"
+    }
+
     val onboardingCompleted: Flow<Boolean> = context.appSettingsDataStore.data.map { prefs ->
         prefs[onboardingCompletedKey] ?: false
     }
@@ -135,6 +147,13 @@ class AppPreferencesDataStore @Inject constructor(
     suspend fun setSideRailPosition(pos: cn.edu.haust.campusassistant.core.designsystem.SideRailPosition) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[sideRailPositionKey] = pos.key
+        }
+    }
+
+    suspend fun setSelectedCampus(campus: String) {
+        val safe = if (campus in campusIds) campus else "xiyuan"
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[selectedCampusKey] = safe
         }
     }
 
@@ -160,6 +179,18 @@ class AppPreferencesDataStore @Inject constructor(
             airconBalance = decodeBalance(prefs[airconBalanceKey]),
             autoCheckUpdates = prefs[autoCheckUpdatesKey] ?: defaults.autoCheckUpdates,
             includeBetaUpdates = prefs[includeBetaUpdatesKey] ?: defaults.includeBetaUpdates,
+            homePinnedToolIds = prefs[homePinnedToolIdsKey]
+                ?.split(',')
+                ?.map(String::trim)
+                ?.filter(String::isNotBlank)
+                ?.distinct()
+                ?: defaults.homePinnedToolIds,
+            subscribedNoticeKeywords = prefs[subscribedNoticeKeywordsKey]
+                ?.split('\u001F')
+                ?.map(String::trim)
+                ?.filter(String::isNotBlank)
+                ?.toSet()
+                ?: defaults.subscribedNoticeKeywords,
         )
     }
 
@@ -194,6 +225,22 @@ class AppPreferencesDataStore @Inject constructor(
 
     suspend fun setIncludeBetaUpdates(enabled: Boolean) {
         context.appSettingsDataStore.edit { it[includeBetaUpdatesKey] = enabled }
+    }
+
+    suspend fun setHomePinnedToolIds(ids: List<String>) {
+        val clean = ids.map(String::trim).filter(String::isNotBlank).distinct()
+        context.appSettingsDataStore.edit { prefs ->
+            if (clean.isEmpty()) prefs.remove(homePinnedToolIdsKey)
+            else prefs[homePinnedToolIdsKey] = clean.joinToString(",")
+        }
+    }
+
+    suspend fun setSubscribedNoticeKeywords(keywords: Set<String>) {
+        val clean = keywords.map { it.trim().replace("\u001F", "") }.filter(String::isNotBlank).distinct().take(12)
+        context.appSettingsDataStore.edit { prefs ->
+            if (clean.isEmpty()) prefs.remove(subscribedNoticeKeywordsKey)
+            else prefs[subscribedNoticeKeywordsKey] = clean.joinToString("\u001F")
+        }
     }
 
     internal suspend fun clearElectricityBalanceCache() {

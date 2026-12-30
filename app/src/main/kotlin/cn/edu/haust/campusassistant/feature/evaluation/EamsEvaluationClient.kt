@@ -1,5 +1,6 @@
 package cn.edu.haust.campusassistant.feature.evaluation
 
+import cn.edu.haust.campusassistant.core.network.RouteMode
 import cn.edu.haust.campusassistant.feature.electives.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -7,8 +8,13 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 
 object EamsEvaluationClient {
     private val identityGate = Any()
-    private val http = EamsSchoolHttp()
     @Volatile var recoverSession: (suspend () -> Boolean)? = null
+    @Volatile var routeModeProvider: (() -> RouteMode)? = null
+    @Volatile var activeRouteHint: (() -> RouteMode?)? = null
+    private val http = EamsSchoolHttp(
+        routeModeProvider = { routeModeProvider?.invoke() ?: RouteMode.AUTO },
+        activeRouteHint = { activeRouteHint?.invoke() },
+    )
     private val service = EvaluationService(http, {
         (recoverSession?.invoke() == true).also { if (it) http.adoptBrowserIdentity() }
     }, http::reset)

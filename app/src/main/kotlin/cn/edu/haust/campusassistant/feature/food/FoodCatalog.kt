@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import android.util.LruCache
+import cn.edu.haust.scraper.campusmap.MapCampusId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -36,6 +37,21 @@ data class FoodSpot(
 
 internal data class FoodMapTarget(val campus: String?, val building: String)
 
+private val foodXiyuanRegex = Regex("西苑|北苑餐厅|南苑餐厅|南院食堂|青滇路|涧西|万达")
+private val foodKaiyuanRegex = Regex("开元|嘉园|菁园|乾园|乾元|龙翔街|龙祥街|洛宜路|学子街|泉舜|正大|洛龙|小北门|龙门实验室")
+
+internal fun FoodSpot.inferredCampus(): MapCampusId? {
+    val normCampus = campus.trim().lowercase()
+    if (normCampus == "xiyuan" || "西苑" in normCampus) return MapCampusId.XIYUAN
+    if (normCampus == "kaiyuan" || "开元" in normCampus) return MapCampusId.KAIYUAN
+    val text = "$name $canteen $address $mapBuilding"
+    return when {
+        foodXiyuanRegex.containsMatchIn(text) -> MapCampusId.XIYUAN
+        foodKaiyuanRegex.containsMatchIn(text) -> MapCampusId.KAIYUAN
+        else -> null
+    }
+}
+
 internal fun FoodSpot.mapTarget(): FoodMapTarget? {
     val location = "$name $canteen $address"
     val building = mapBuilding.ifBlank {
@@ -43,13 +59,15 @@ internal fun FoodSpot.mapTarget(): FoodMapTarget? {
             "嘉园" in location -> "嘉园餐厅"
             "菁园" in location -> "菁园餐厅"
             "乾园" in location || "乾元" in location -> "乾元餐厅"
-            "西苑" in location -> "北苑餐厅"
+            "青滇路" in location -> "青滇路小吃街"
+            "南院食堂" in location || "南苑餐厅" in location -> "南院食堂（南苑餐厅）"
+            "北苑餐厅" in location || "西苑" in location -> "北苑餐厅"
             else -> return null
         }
     }.replace("乾园餐厅", "乾元餐厅")
     val campusHint = when {
         campus == "xiyuan" || "西苑" in building || "西苑" in location ||
-            "北苑餐厅" in building || "南苑餐厅" in building -> "西苑"
+            "北苑餐厅" in building || "南苑餐厅" in building || "南院食堂" in building || "青滇路" in building -> "西苑"
         campus == "kaiyuan" || "开元" in location ||
             building in setOf("嘉园餐厅", "菁园餐厅", "乾元餐厅") -> "开元"
         else -> null
@@ -63,7 +81,7 @@ internal val foodCategories = linkedMapOf(
     "dessert" to "冰品甜点", "fitness" to "减脂轻食", "quirky" to "猎奇榜单",
 )
 
-internal val canteenAreas = listOf("开元 · 嘉园", "开元 · 菁园", "开元 · 乾园", "西苑食堂")
+internal val canteenAreas = listOf("开元 · 嘉园", "开元 · 菁园", "开元 · 乾园", "西苑 · 北苑餐厅", "西苑 · 南院食堂", "西苑食堂")
 internal val foodAvatars = listOf("🐱", "🐶", "🦊", "🐼", "🐰", "🐻", "🍜", "🧋", "🍰", "🌶️")
 private const val FOOD_ORIGIN = "https://charge.qianze.top"
 private const val MAX_CATALOG_BYTES = 4 * 1024 * 1024

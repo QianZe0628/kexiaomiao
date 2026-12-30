@@ -41,6 +41,7 @@ data class NoticesUiState(
     val listError: String? = null,
     val detail: NoticeDetailState? = null,
     val subscribedCollegeIds: Set<String> = emptySet(),
+    val subscribedKeywords: Set<String> = emptySet(),
     val settingsLoaded: Boolean = false,
     val savingSubscriptions: Boolean = false,
     val subscriptionError: String? = null,
@@ -96,6 +97,26 @@ class NoticesViewModel @Inject constructor(
                 _state.update { it.copy(savingSubscriptions = false) }
             }
         }
+    }
+
+    fun setSubscribedKeywords(keywords: Set<String>) {
+        val clean = keywords.map(NoticeKeywordMatcher::normalizeKeyword)
+            .filter(String::isNotBlank)
+            .distinct()
+            .take(NoticeKeywordMatcher.MAX_KEYWORDS)
+            .toSet()
+        _state.update { it.copy(subscribedKeywords = clean) }
+        viewModelScope.launch {
+            runCatching { repository.setSubscribedKeywords(clean) }
+        }
+    }
+
+    fun toggleSubscribedKeyword(keyword: String) {
+        val normalized = NoticeKeywordMatcher.normalizeKeyword(keyword)
+        if (normalized.isBlank()) return
+        val current = _state.value.subscribedKeywords
+        val next = if (normalized in current) current - normalized else (current + normalized)
+        setSubscribedKeywords(next)
     }
 
     fun refresh() {
@@ -162,16 +183,17 @@ class NoticesViewModel @Inject constructor(
         if (settingsJob?.isActive == true) return
         _state.update { it.copy(loading = true, listError = null) }
         settingsJob = viewModelScope.launch {
-            repository.settings.map { it.activeUsername to it.subscribedCollegeIds }
+            repository.settings.map { Triple(it.activeUsername, it.subscribedCollegeIds, it.subscribedNoticeKeywords) }
                 .distinctUntilChanged()
                 .catch { error ->
                     if (error !is IOException) throw error
                     _state.update { it.copy(settingsLoaded = false) }
                     showListError("暂时无法读取订阅，请重试。")
                 }
-                .collect { (username, storedIds) ->
+                .collect { (username, storedIds, storedKeywords) ->
                     val previous = _state.value
                     val identityChanged = activeUsername?.let { it != username } == true
+                    val collegeIdsChanged = previous.subscribedCollegeIds != storedIds.mapNotNull(CollegeCatalog::findById).take(MAX_NOTICE_COLLEGES).mapTo(mutableSetOf()) { it.id }
                     activeUsername = username
                     val colleges = storedIds.mapNotNull(CollegeCatalog::findById).take(MAX_NOTICE_COLLEGES)
                     val ids = colleges.mapTo(mutableSetOf()) { it.id }
@@ -180,6 +202,7 @@ class NoticesViewModel @Inject constructor(
                         it.copy(
                             settingsLoaded = true,
                             subscribedCollegeIds = ids,
+                            subscribedKeywords = storedKeywords,
                             notices = if (identityChanged) emptyList() else it.notices.filter { item ->
                                 item.sourceKind != NoticeSourceKind.COLLEGE || item.sourceId in ids
                             },
@@ -190,14 +213,18 @@ class NoticesViewModel @Inject constructor(
                         previous.settingsLoaded && previous.subscribedCollegeIds != ids ->
                             repository.syncDigestColleges(repository.digestEnabled, repository.digestTime, colleges)
                     }
-                    refresh()
+                    if (!previous.settingsLoaded || identityChanged || collegeIdsChanged) {
+                        refresh()
+                    }
                 }
         }
     }
 
     private fun publishNotices(notices: List<NoticeListItem>) {
-        val colleges = _state.value.subscribedCollegeIds.mapNotNull(CollegeCatalog::findById)
+        val current = _state.value
+        val colleges = current.subscribedCollegeIds.mapNotNull(CollegeCatalog::findById)
         repository.syncDigestColleges(repository.digestEnabled, repository.digestTime, colleges, notices)
+        repository.checkKeywordAlerts(notices, current.subscribedKeywords)
         _state.update { it.copy(notices = notices, loading = false, listError = null) }
     }
 

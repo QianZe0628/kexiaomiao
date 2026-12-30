@@ -162,11 +162,13 @@ private enum class ChargerCampus(val label: String, val mapCampus: MapCampusId?)
     ALL("全校", null),
 }
 
-private val westCampusName = Regex("西苑|南院|北院")
+private val westCampusName = Regex("西苑|南院|北院|北苑|南苑")
 private val eastCampusName = Regex("开元|嘉园|菁园|乾园|乾元|德园|公教|博园|致远|农医|小北门|工科[1-6一二三四五六]|文科[1-6一二三四五六]")
 private val campusWhitespace = Regex("\\s+")
 
-internal fun ChargerSiteRow.campus(): MapCampusId {
+internal fun ChargerSiteRow.campus(): MapCampusId = classifyChargerCampus(rawName, name, lat)
+
+internal fun classifyChargerCampus(rawName: String, name: String, lat: Double?): MapCampusId {
     val station = Normalizer.normalize(rawName.ifBlank { name }, Normalizer.Form.NFKC)
         .replace(campusWhitespace, "")
     return when {
@@ -309,6 +311,8 @@ private suspend fun requestChargerLocation(context: Context, forceFresh: Boolean
 
 @Composable
 fun ChargersScreen(
+    selectedCampus: MapCampusId? = null,
+    onSelectCampus: ((MapCampusId) -> Unit)? = null,
     bottomPadding: Dp,
     onOpenMap: (MapCampusId) -> Unit,
     onLocateStation: (campus: MapCampusId, buildingName: String) -> Unit = { campus, _ -> onOpenMap(campus) },
@@ -393,6 +397,8 @@ fun ChargersScreen(
     }
 
     ChargersPage(
+        selectedCampus = selectedCampus,
+        onSelectCampus = onSelectCampus,
         state = state,
         bottomPadding = bottomPadding,
         onRefresh = {
@@ -486,6 +492,8 @@ fun ChargersScreen(
 
 @Composable
 fun ChargersContent(
+    selectedCampus: MapCampusId? = null,
+    onSelectCampus: ((MapCampusId) -> Unit)? = null,
     state: ChargersUiState,
     bottomPadding: Dp = 96.dp,
     initialFilter: String = "all",
@@ -502,6 +510,8 @@ fun ChargersContent(
     onAnnouncementClick: ((ChargerAnnouncement, Int) -> Unit)? = null,
 ) {
     ChargersPage(
+        selectedCampus = selectedCampus,
+        onSelectCampus = onSelectCampus,
         state = state,
         bottomPadding = bottomPadding,
         initialFilter = initialFilter,
@@ -535,6 +545,8 @@ private sealed interface ChargerNavKey {
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun ChargersPage(
+    selectedCampus: MapCampusId? = null,
+    onSelectCampus: ((MapCampusId) -> Unit)? = null,
     state: ChargersUiState,
     bottomPadding: Dp,
     initialFilter: String = "all",
@@ -567,12 +579,15 @@ private fun ChargersPage(
     val haptics = rememberNativeHaptics()
     val listState = rememberLazyListState()
     val preferences = remember(context) { context.getSharedPreferences("haust_charger_ui", Context.MODE_PRIVATE) }
-    var campus by rememberSaveable {
+    var campus by rememberSaveable(selectedCampus) {
         val saved = preferences.getString("campus", null)
-        mutableStateOf(ChargerCampus.entries.firstOrNull { it.name == saved } ?: ChargerCampus.KAIYUAN)
+        mutableStateOf(
+            if (selectedCampus != null) ChargerCampus.entries.first { it.mapCampus == selectedCampus }
+            else ChargerCampus.entries.firstOrNull { it.name == saved } ?: ChargerCampus.KAIYUAN,
+        )
     }
     var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf(initialFilter) }
+    var filter by rememberSaveable(campus) { mutableStateOf(initialFilter) }
     var sortMode by rememberSaveable { mutableStateOf(ChargerSortMode.DISTANCE) }
     var selectedPort by remember(state.selectedSite?.key) { mutableStateOf(initialPort) }
     var bgPollEnabled by remember { mutableStateOf(ChargePollScheduler.isPeriodicEnabled(context)) }
@@ -591,16 +606,14 @@ private fun ChargersPage(
     val chargingPorts = if (wholeSchool && snap.totalPorts > 0) snap.chargingPorts else campusRows.sumOf { it.chargingPorts }
     val freeStationCount = remember(campusRows) { campusRows.count { it.freePorts > 0 } }
     val favKeys = state.favorites
-    val favFreeRows = remember(snap.rows, favKeys) {
-        snap.rows.filter { it.key in favKeys && it.freePorts > 0 }
+    val favFreeRows = remember(campusRows, favKeys) {
+        campusRows.filter { it.key in favKeys && it.freePorts > 0 }
     }
     val favFreePorts = remember(favFreeRows) { favFreeRows.sumOf { it.freePorts } }
 
-    // 关键逻辑对齐：常用收藏筛选跨校区（snap.rows），其余筛选按当前校区（campusRows）
-    val filterBaseRows = if (filter == "fav") snap.rows else campusRows
-    val filteredRows = remember(filterBaseRows, query, filter, sortMode, favKeys) {
+    val filteredRows = remember(campusRows, query, filter, sortMode, favKeys) {
         val kw = query.trim().lowercase(Locale.ROOT)
-        val matched = filterBaseRows.filter { row ->
+        val matched = campusRows.filter { row ->
             when (filter) {
                 "free" -> if (row.freePorts <= 0) return@filter false
                 "fav" -> if (row.key !in favKeys) return@filter false
@@ -795,7 +808,7 @@ private fun ChargersPage(
                 val unavailable = snap.error != null && snap.rows.isEmpty()
                 WinterCatHeroBanner(
                     scene = WinterCatScene.CHARGE,
-                    eyebrow = "充电桩 · 空闲接口",
+                    eyebrow = "${campus.label} · 空闲接口",
                     headline = if (unavailable) "暂未取得站点数据" else null,
                     bigValue = if (unavailable) null else freePorts.toString(),
                     bigUnit = if (unavailable) null else "/ $totalPorts",
@@ -825,6 +838,7 @@ private fun ChargersPage(
                     onSelect = { index ->
                         val next = ChargerCampus.entries[index]
                         campus = next
+                        next.mapCampus?.let { onSelectCampus?.invoke(it) }
                         preferences.edit().putString("campus", campus.name).apply()
                         val campusKey = when (next) {
                             ChargerCampus.KAIYUAN -> "kaiyuan"
@@ -1024,7 +1038,7 @@ private fun ChargersPage(
                             label = "常用收藏",
                             selected = favSelected,
                             leadingIcon = if (favSelected) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                            badgeCount = favKeys.size.takeIf { it > 0 },
+                            badgeCount = campusRows.count { it.key in favKeys }.takeIf { it > 0 },
                             isFavStyle = true,
                             onClick = {
                             haptics.perform(HapticKind.CLICK)
@@ -1048,7 +1062,11 @@ private fun ChargersPage(
                                 filter = "free"
                             },
                         )
-                        ChargerCore.PROVIDER_ORDER.forEach { provider ->
+                        val providers = remember(campusRows) {
+                            val present = campusRows.mapTo(hashSetOf()) { it.provider }
+                            ChargerCore.PROVIDER_ORDER.filter { present.isEmpty() || it in present }
+                        }
+                        providers.forEach { provider ->
                             ChargerFilterChip(
                                 label = ChargerCore.providerLabel(provider),
                                 selected = filter == provider,
@@ -1632,7 +1650,11 @@ private fun StationCard(
                             color = if (row.freePorts > 0) idle else muted,
                         )
                         Text(
-                            text = "空闲 / ${row.totalPorts} 总数",
+                            text = when {
+                                row.totalPorts <= 0 -> "暂无端口"
+                                row.freePorts <= 0 -> "已满"
+                                else -> "空闲 / ${row.totalPorts} 总数"
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 12.sp,
                                 fontFeatureSettings = "tnum",

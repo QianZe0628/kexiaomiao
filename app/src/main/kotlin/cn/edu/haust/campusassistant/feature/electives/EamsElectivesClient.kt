@@ -1,6 +1,8 @@
 package cn.edu.haust.campusassistant.feature.electives
 
 import android.webkit.CookieManager
+import cn.edu.haust.campusassistant.core.network.RouteMode
+import cn.edu.haust.campusassistant.core.network.SchoolHttpClient
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveCalculator
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -19,7 +21,12 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import cn.edu.haust.campusassistant.feature.academics.RoundElectedCourseRef
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 data class ElectiveProfile(
     val id: String,
@@ -76,13 +83,16 @@ data class ElectiveOperateResponse(
 /**
  * 教务直连选课客户端（对齐 PR #40 隐私与安全红线）：
  * - 零落盘（纯内存计算）；
- * - 仅允许直连 https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/，禁用重定向；
+ * - 仅允许直连学校教务域名（WebVPN `jwgl-haust-edu-cn-s.haust.edu.cn/eams/` 与校内直连 `jwgl.haust.edu.cn/eams/`），
+ *   严格禁用校外重定向，仅允许校内同源 `/eams/` 安全跳转；
  * - 写入间隔 1200ms，补齐 defaultPage 同源 Referer 与 X-Requested-With: XMLHttpRequest；
  * - 使用安全字面量扫描器解析 lessonJSONs 与 lessonId2Counts，绝不执行远端脚本。
  */
 object EamsElectivesClient {
     const val BASE = "https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/"
+    const val DIRECT_BASE = "https://jwgl.haust.edu.cn/eams/"
     const val PORTAL_URL = "${BASE}stdElectCourse.action"
+    internal val ALLOWED_BASES = listOf(BASE, DIRECT_BASE)
 
 
     private val authPattern = Regex("<input\\b[^>]*type=[\"']?password\\b|统一身份认证|请重新登录|会话已(?:过期|失效)|loginForm", RegexOption.IGNORE_CASE)
@@ -106,10 +116,15 @@ object EamsElectivesClient {
 
 
     @Volatile var recoverSession: (suspend () -> Boolean)? = null
+    @Volatile var routeModeProvider: (() -> RouteMode)? = null
+    @Volatile var activeRouteHint: (() -> RouteMode?)? = null
     private val identityGate = Any()
     private val backgroundSyncMutex = Mutex()
     @Volatile private var lastBackgroundSyncMs = 0L
-    private val http = EamsSchoolHttp()
+    private val http = EamsSchoolHttp(
+        routeModeProvider = { routeModeProvider?.invoke() ?: RouteMode.AUTO },
+        activeRouteHint = { activeRouteHint?.invoke() },
+    )
     private val service = ElectiveService(http, {
         (recoverSession?.invoke() == true).also { if (it) http.adoptBrowserIdentity() }
     }, http::reset)
@@ -150,6 +165,11 @@ object EamsElectivesClient {
             dataRes.ok
         }
 
+
+    fun activePortalUrl(fallbackUrl: String = PORTAL_URL): String {
+        val base = http.currentActiveBase()
+        return runCatching { remapEamsBase(fallbackUrl, base) }.getOrDefault("${base}stdElectCourse.action")
+    }
     suspend fun fetchProfiles(force: Boolean = false): ElectiveProfilesResponse {
         invalidateIfIdentityChanged()
         return service.fetchProfiles(force)
@@ -743,15 +763,30 @@ object EamsElectivesClient {
 }
 
 
-internal data class EamsHttpResponse(val code: Int, val body: String, val location: String? = null)
+internal data class EamsHttpResponse(
+    val code: Int,
+    val body: String,
+    val location: String? = null,
+    val finalUrl: String? = null,
+)
 internal fun interface EamsTransport {
     suspend fun request(url: String, form: Map<String, String>?, referer: String?, xhr: Boolean): EamsHttpResponse
 }
 
 internal fun checkedEamsUrl(url: String): HttpUrl {
     val parsed = url.toHttpUrl()
-    require(url.startsWith(EamsElectivesClient.BASE) && parsed.toString().startsWith(EamsElectivesClient.BASE) &&
-        !Regex("%2f|%5c", RegexOption.IGNORE_CASE).containsMatchIn(parsed.encodedPath)) { "地址不在学校教务系统内" }
+    val parsedStr = parsed.toString()
+    val inAllowedBase = EamsElectivesClient.ALLOWED_BASES.any { base ->
+        url.startsWith(base) && parsedStr.startsWith(base)
+    }
+    require(
+        inAllowedBase &&
+            parsed.isHttps &&
+            parsed.port == 443 &&
+            parsed.username.isEmpty() &&
+            parsed.password.isEmpty() &&
+            !Regex("%2f|%5c", RegexOption.IGNORE_CASE).containsMatchIn(parsed.encodedPath),
+    ) { "地址不在学校教务系统内" }
     return parsed
 }
 
@@ -794,7 +829,54 @@ internal fun mergeEamsCookieHeader(browserHeader: String, moduleCookies: List<Co
     return finalPairs.joinToString("; ") { "${it.first}=${it.second}" }
 }
 
+internal fun remapEamsBase(url: String, targetBase: String): String {
+    val parsed = checkedEamsUrl(url)
+    val targetRoot = checkedEamsUrl(targetBase)
+    if (parsed.host.equals(targetRoot.host, ignoreCase = true)) return parsed.toString()
+    return parsed.newBuilder()
+        .scheme("https")
+        .host(targetRoot.host)
+        .port(443)
+        .build()
+        .toString()
+}
+
+internal fun resolveSafeSameOriginRedirect(current: HttpUrl, location: String?): HttpUrl? {
+    val raw = location?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val resolved = current.resolve(raw) ?: return null
+    val upgraded = if (
+        !resolved.isHttps &&
+        resolved.scheme.equals("http", ignoreCase = true) &&
+        resolved.port == 80 &&
+        resolved.host.equals(current.host, ignoreCase = true) &&
+        resolved.encodedPath.startsWith("/eams/")
+    ) {
+        resolved.newBuilder().scheme("https").port(443).build()
+    } else {
+        resolved
+    }
+    val verified = runCatching { checkedEamsUrl(upgraded.toString()) }.getOrNull() ?: return null
+    return verified.takeIf { it.host.equals(current.host, ignoreCase = true) }
+}
+
+private fun describeEamsIoFailure(e: IOException): String = when (e) {
+    is UnknownHostException -> "无法解析教务域名，请检查网络连接"
+    is SocketTimeoutException -> "连接教务系统超时，请稍后重试或切换线路"
+    is SSLException -> "教务安全连接异常，请检查校园网或网络代理"
+    is ConnectException, is NoRouteToHostException -> "无法连接教务系统，请检查校园网或 WebVPN 线路"
+    else -> "教务连接失败，请稍后重试"
+}
+
+private fun isRouteFailoverCandidate(e: IOException): Boolean =
+    e is UnknownHostException ||
+        e is ConnectException ||
+        e is NoRouteToHostException ||
+        e is SocketTimeoutException ||
+        e is SSLException
+
 internal class EamsSchoolHttp(
+    private val routeModeProvider: () -> RouteMode = { RouteMode.AUTO },
+    private val activeRouteHint: () -> RouteMode? = { null },
     private val browserCookies: (String) -> String = { CookieManager.getInstance().getCookie(it).orEmpty() },
 ) : EamsTransport {
     private val cookies = linkedMapOf<String, Cookie>()
@@ -804,13 +886,47 @@ internal class EamsSchoolHttp(
     private var activeBrowserIdentity: String? = null
     private var generation = 0L
 
-    private fun readBrowserIdentity(): String = browserCookies(EamsElectivesClient.BASE)
+    @Volatile
+    private var lastWorkingBase: String? = null
+
+    private fun extractSessionCookie(base: String): String = browserCookies(base)
         .split(';').map(String::trim).filter { pair ->
             val name = pair.substringBefore('=')
             name.equals("JSESSIONID", ignoreCase = true) ||
                 name.equals("GSESSIONID", ignoreCase = true) ||
                 name.equals("sdp_user_token", ignoreCase = true)
         }.joinToString(";")
+
+    private fun readBrowserIdentity(): String = EamsElectivesClient.ALLOWED_BASES.joinToString("|") { base ->
+        val session = extractSessionCookie(base)
+        if (session.isEmpty()) "" else "$base=$session"
+    }.trim('|')
+
+    fun currentActiveBase(): String {
+        val mode = routeModeProvider()
+        if (mode == RouteMode.DIRECT) return EamsElectivesClient.DIRECT_BASE
+        if (mode == RouteMode.WEBVPN) return EamsElectivesClient.BASE
+        lastWorkingBase?.let { return it }
+        return when (activeRouteHint()) {
+            RouteMode.DIRECT -> EamsElectivesClient.DIRECT_BASE
+            RouteMode.WEBVPN -> EamsElectivesClient.BASE
+            else -> {
+                val hasDirect = extractSessionCookie(EamsElectivesClient.DIRECT_BASE).isNotEmpty()
+                val hasWebVpn = extractSessionCookie(EamsElectivesClient.BASE).isNotEmpty()
+                if (hasDirect && !hasWebVpn) EamsElectivesClient.DIRECT_BASE else EamsElectivesClient.BASE
+            }
+        }
+    }
+
+    private fun candidateBases(allowFailover: Boolean): List<String> {
+        val mode = routeModeProvider()
+        if (mode == RouteMode.DIRECT) return listOf(EamsElectivesClient.DIRECT_BASE)
+        if (mode == RouteMode.WEBVPN) return listOf(EamsElectivesClient.BASE)
+        val primary = currentActiveBase()
+        if (!allowFailover) return listOf(primary)
+        val secondary = if (primary == EamsElectivesClient.BASE) EamsElectivesClient.DIRECT_BASE else EamsElectivesClient.BASE
+        return listOf(primary, secondary)
+    }
 
     /** The browser login belongs to the app account. Module response cookies live only in this client. */
     fun adoptBrowserIdentity(): Boolean = synchronized(cookies) {
@@ -822,6 +938,79 @@ internal class EamsSchoolHttp(
     }
 
     override suspend fun request(url: String, form: Map<String, String>?, referer: String?, xhr: Boolean): EamsHttpResponse {
+        checkedEamsUrl(url)
+        if (referer != null) checkedEamsUrl(referer)
+        val bases = candidateBases(allowFailover = form == null)
+        var lastError: IOException? = null
+        var firstAuthResponse: EamsHttpResponse? = null
+
+        for ((index, base) in bases.withIndex()) {
+            val mappedUrl = remapEamsBase(url, base)
+            val mappedReferer = referer?.let { remapEamsBase(it, base) }
+            val fastConnect = index == 0 && bases.size > 1 && base == EamsElectivesClient.DIRECT_BASE
+            try {
+                val response = executeWithSameOriginRedirects(mappedUrl, form, mappedReferer, xhr, fastConnect)
+                if (eamsAuthRequired(response)) {
+                    if (firstAuthResponse == null) firstAuthResponse = response
+                    val nextBase = bases.getOrNull(index + 1)
+                    if (form == null && nextBase != null && extractSessionCookie(nextBase).isNotEmpty()) {
+                        continue
+                    }
+                    return response
+                }
+                if (response.code in 200..299) {
+                    lastWorkingBase = base
+                }
+                return response
+            } catch (e: IOException) {
+                lastError = e
+                if (index + 1 < bases.size && isRouteFailoverCandidate(e)) {
+                    continue
+                }
+                if (firstAuthResponse != null) return firstAuthResponse
+                throw IOException(describeEamsIoFailure(e), e)
+            }
+        }
+        return firstAuthResponse ?: throw IOException(lastError?.let(::describeEamsIoFailure) ?: "教务连接失败", lastError)
+    }
+
+    private suspend fun executeWithSameOriginRedirects(
+        url: String,
+        form: Map<String, String>?,
+        referer: String?,
+        xhr: Boolean,
+        fastConnect: Boolean,
+    ): EamsHttpResponse {
+        var currentUrl = url
+        var currentReferer = referer
+        repeat(4) { hop ->
+            val response = executeSingleHop(
+                url = currentUrl,
+                form = if (hop == 0) form else null,
+                referer = currentReferer,
+                xhr = xhr,
+                fastConnect = fastConnect && hop == 0,
+            )
+            val isRedirect = response.code in setOf(301, 302, 303, 307, 308)
+            if (form != null || !isRedirect || eamsAuthRequired(response)) {
+                return response
+            }
+            val next = resolveSafeSameOriginRedirect(checkedEamsUrl(currentUrl), response.location)
+                ?: return response
+            if (next.toString() == currentUrl) return response
+            currentReferer = currentUrl
+            currentUrl = next.toString()
+        }
+        return executeSingleHop(currentUrl, null, currentReferer, xhr, fastConnect = false)
+    }
+
+    private suspend fun executeSingleHop(
+        url: String,
+        form: Map<String, String>?,
+        referer: String?,
+        xhr: Boolean,
+        fastConnect: Boolean,
+    ): EamsHttpResponse {
         val target = checkedEamsUrl(url)
         val browserIdentity = synchronized(cookies) {
             activeBrowserIdentity ?: readBrowserIdentity().also { activeBrowserIdentity = it }
@@ -830,7 +1019,7 @@ internal class EamsSchoolHttp(
         val request = Request.Builder().url(target)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Cache-Control", "no-store")
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
+            .header("User-Agent", SchoolHttpClient.USER_AGENT)
         val current = browserCookies(target.toString())
         val (matchingModuleCookies, epoch) = synchronized(cookies) {
             if (activeBrowserIdentity != browserIdentity || readBrowserIdentity() != browserIdentity)
@@ -843,12 +1032,17 @@ internal class EamsSchoolHttp(
         request.header("Referer", checkedEamsUrl(referer ?: EamsElectivesClient.PORTAL_URL).toString())
         if (xhr) request.header("X-Requested-With", "XMLHttpRequest")
         if (form != null) request.post(FormBody.Builder(Charsets.UTF_8).apply { form.forEach { (k, v) -> add(k, v) } }.build())
+        val hopClient = if (fastConnect) {
+            client.newBuilder().connectTimeout(3, TimeUnit.SECONDS).build()
+        } else {
+            client
+        }
         return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request.build())
+            val call = hopClient.newCall(request.build())
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    if (continuation.isActive) continuation.resumeWithException(IOException("教务连接失败"))
+                    if (continuation.isActive) continuation.resumeWithException(e)
                 }
                 override fun onResponse(call: Call, response: Response) {
                     response.use { result ->
@@ -859,7 +1053,7 @@ internal class EamsSchoolHttp(
                                 continuation.cancel(CancellationException("教务会话已变化"))
                                 return
                             }
-                            val eamsResp = EamsHttpResponse(result.code, body, result.header("Location"))
+                            val eamsResp = EamsHttpResponse(result.code, body, result.header("Location"), finalUrl = target.toString())
                             if (result.code in 200..299 && !eamsAuthRequired(eamsResp)) {
                                 synchronized(cookies) {
                                     if (generation == epoch && activeBrowserIdentity == browserIdentity && continuation.isActive) {
@@ -879,9 +1073,11 @@ internal class EamsSchoolHttp(
             })
         }
     }
+
     fun reset() = synchronized(cookies) {
         generation++
         cookies.clear()
+        lastWorkingBase = null
     }
 }
 
@@ -902,8 +1098,8 @@ internal fun eamsAttributes(tag: String): Map<String, String> = Regex("""([\w.:-
     .findAll(tag).associate { m -> m.groupValues[1].lowercase() to decodeEamsHtml((m.groups[2] ?: m.groups[3] ?: m.groups[4])!!.value) }
 
 internal fun eamsAuthRequired(response: EamsHttpResponse) = response.code == 401 || response.code == 403 ||
-    (response.code in 300..399 && Regex("cas|login|sso|authserver|webvpn", RegexOption.IGNORE_CASE).containsMatchIn(response.location.orEmpty())) ||
-    Regex("""<input\b[^>]*type=["']?password\b|请(?:先|重新)登录|(?:会话|登录)已(?:过期|失效)|已在其他(?:地方|设备|处)登录|异地登录|被迫下线|强制下线|loginForm""", RegexOption.IGNORE_CASE).containsMatchIn(response.body)
+    (response.code in 300..399 && Regex("cas|login|sso|authserver|webvpn|vpn\\.haust\\.edu\\.cn|wengine|auth\\.htm", RegexOption.IGNORE_CASE).containsMatchIn(response.location.orEmpty())) ||
+    Regex("""<input\b[^>]*type=["']?password\b|<form\b[^>]*action=["'][^"']*auth\.htm|统一身份认证|请(?:先|重新)登录|(?:会话|登录)已(?:过期|失效)|已在其他(?:地方|设备|处)登录|异地登录|被迫下线|强制下线|loginForm""", RegexOption.IGNORE_CASE).containsMatchIn(response.body)
 
 internal fun eamsAlerts(html: String): List<String> =
     Regex("""\balert\(\s*(['"])([^'"\\]*)\1\s*\)""").findAll(html)
@@ -1174,7 +1370,32 @@ internal class ElectiveService(
                 owner.async {
                     val result = try {
                         val response = recoverIfNeeded { read(EamsElectivesClient.PORTAL_URL) }
-                        val profiles = if (response.code in 200..299 && !eamsAuthRequired(response)) EamsElectivesClient.parseProfilesHtml(response.body) else emptyList()
+                        val parsedProfiles = if (response.code in 200..299 && !eamsAuthRequired(response)) {
+                            EamsElectivesClient.parseProfilesHtml(response.body)
+                        } else emptyList()
+                        val directProfile = if (parsedProfiles.isEmpty() && response.code in 200..299 && !eamsAuthRequired(response)) {
+                            response.finalUrl?.let { finalUrl ->
+                                val id = Regex("(?:electionProfile\\.id|profileId)=(\\d{1,20})", RegexOption.IGNORE_CASE)
+                                    .find(finalUrl)?.groupValues?.getOrNull(1)
+                                id?.let { profileId ->
+                                    val title = Regex("""<h[1-3]\b[^>]*>([\s\S]*?)</h[1-3]>""", RegexOption.IGNORE_CASE)
+                                        .find(response.body)?.groupValues?.get(1)?.let(::eamsVisibleText)
+                                        ?.takeIf(String::isNotBlank) ?: "当前选课轮次"
+                                    val term = Regex("\\d{4}\\s*[-–/]\\s*\\d{4}(?:\\s*(?:学年)?\\s*第?\\s*[12一二]\\s*(?:学期)?|\\s*-\\s*[12])?")
+                                        .find(eamsVisibleText(response.body))?.value.orEmpty()
+                                    ElectiveProfile(
+                                        id = profileId,
+                                        name = title,
+                                        term = term,
+                                        timeRange = "",
+                                        notice = "",
+                                        open = true,
+                                        enterUrl = EamsElectivesClient.urlFor("defaultPage", "electionProfile.id", profileId),
+                                    )
+                                }
+                            }
+                        } else null
+                        val profiles = parsedProfiles.ifEmpty { listOfNotNull(directProfile) }
                         val failure = EamsElectivesClient.failure(response)
                         when {
                             profiles.isNotEmpty() -> ElectiveProfilesResponse(true, profiles, status = if (profiles.any { it.open }) "ok" else "not_open")
@@ -1184,7 +1405,10 @@ internal class ElectiveService(
                             else -> ElectiveProfilesResponse(false, message = "未识别到选课轮次，请打开官方原页")
                         }
                     } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { ElectiveProfilesResponse(false, message = "无法读取选课轮次") }
+                    catch (e: IOException) {
+                        ElectiveProfilesResponse(false, message = e.message?.takeIf(String::isNotBlank) ?: "无法连接教务系统，请检查网络后重试")
+                    }
+                    catch (_: Exception) { ElectiveProfilesResponse(false, message = "无法读取选课轮次，请重试或打开官方原页") }
                     synchronized(gate) {
                         if (session === owner && result.ok) {
                             profilesCache = Cached(result, clock())
@@ -1226,6 +1450,8 @@ internal class ElectiveService(
                     catch (e: ReadFailure) {
                         ElectiveDataResponse(false, profileId, message = e.hint, authRequired = e.status == "auth_required",
                             captchaRequired = e.status == "captcha_required", status = e.status)
+                    } catch (e: IOException) {
+                        ElectiveDataResponse(false, profileId, message = e.message?.takeIf(String::isNotBlank) ?: "无法连接教务系统，请稍后重试")
                     } catch (_: Exception) {
                         ElectiveDataResponse(false, profileId, message = "无法读取教务选课数据")
                     }

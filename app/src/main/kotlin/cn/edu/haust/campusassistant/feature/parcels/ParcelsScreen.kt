@@ -69,7 +69,15 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuItem
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.data.CampusDirectory
+import cn.edu.haust.scraper.campusmap.MapCampusId
 import com.itos.coui.shape.CouiShape
+
+internal enum class ParcelCampusFilter(val label: String, val campus: MapCampusId?) {
+    XIYUAN("西苑校区", MapCampusId.XIYUAN),
+    KAIYUAN("开元校区", MapCampusId.KAIYUAN),
+    ALL("全部校区", null),
+}
 
 /**
  * 1:1 对齐原版 `ParcelsPage.tsx` 与 SleepDown 光学交互的顺路取件码页面：
@@ -80,6 +88,9 @@ import com.itos.coui.shape.CouiShape
 @Composable
 fun ParcelsScreen(
     onBack: () -> Unit,
+    selectedCampus: MapCampusId = MapCampusId.XIYUAN,
+    onSelectCampus: ((MapCampusId) -> Unit)? = null,
+    onLocateStation: ((campus: MapCampusId, building: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val viewModel: ParcelsViewModel = hiltViewModel()
@@ -97,6 +108,9 @@ fun ParcelsScreen(
     val listenerConnected by viewModel.listenerConnected.collectAsStateWithLifecycle()
 
     var pasteInput by remember { mutableStateOf("") }
+    var campusFilter by remember(selectedCampus) {
+        mutableStateOf(if (selectedCampus == MapCampusId.XIYUAN) ParcelCampusFilter.XIYUAN else ParcelCampusFilter.KAIYUAN)
+    }
     var selectedStation by remember { mutableStateOf("全部") }
 
     DisposableEffect(lifecycleOwner) {
@@ -109,20 +123,36 @@ fun ParcelsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val pendingCount = parcels.count { !it.picked }
-    val pickedCount = parcels.count { it.picked }
-    val stations = remember(parcels) {
-        listOf("全部") + parcels.map { it.station }.distinct()
+    val activeCampus = campusFilter.campus ?: selectedCampus
+    val campusProfile = remember(activeCampus) { CampusDirectory.profile(activeCampus) }
+    val campusScopedParcels = remember(parcels, campusFilter) {
+        val target = campusFilter.campus
+        if (target == null) parcels
+        else parcels.filter { parcel ->
+            val stCampus = ParcelParser.stationCampus(parcel.station)
+            stCampus == null || stCampus == target
+        }
+    }
+    val otherCampusPendingCount = remember(parcels, campusFilter) {
+        val target = campusFilter.campus ?: return@remember 0
+        parcels.count { parcel ->
+            !parcel.picked && ParcelParser.stationCampus(parcel.station).let { it != null && it != target }
+        }
+    }
+    val pendingCount = campusScopedParcels.count { !it.picked }
+    val pickedCount = campusScopedParcels.count { it.picked }
+    val stations = remember(campusScopedParcels) {
+        listOf("全部") + campusScopedParcels.map { it.station }.distinct()
     }
     val activeStation = if (selectedStation in stations) selectedStation else "全部"
-    val visibleParcels = remember(parcels, activeStation) {
-        val list = if (activeStation == "全部") parcels else parcels.filter { it.station == activeStation }
+    val visibleParcels = remember(campusScopedParcels, activeStation) {
+        val list = if (activeStation == "全部") campusScopedParcels else campusScopedParcels.filter { it.station == activeStation }
         list.sortedBy { it.picked }
     }
 
     LiquidDetailScaffold(
         title = "顺路取件码",
-        subtitle = "$pendingCount 件待取 · 纯本地识别",
+        subtitle = "${campusFilter.label} · $pendingCount 件待取 · 纯本地识别",
         onBack = onBack,
         modifier = modifier,
         actions = {
@@ -293,6 +323,68 @@ fun ParcelsScreen(
                 }
             }
 
+            // 校区切换与本校区驿站分布卡片
+            item {
+                IrisCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ParcelCampusFilter.entries.forEach { option ->
+                                val label = if (option == ParcelCampusFilter.ALL && otherCampusPendingCount > 0) {
+                                    "${option.label} (+$otherCampusPendingCount)"
+                                } else {
+                                    option.label
+                                }
+                                LiquidChip(
+                                    text = label,
+                                    selected = campusFilter == option,
+                                    onClick = {
+                                        campusFilter = option
+                                        selectedStation = "全部"
+                                        option.campus?.let { onSelectCampus?.invoke(it) }
+                                    },
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${campusProfile.displayName}常用驿站（点击可在 3D 地图定位）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = iris.grey,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            campusProfile.expressStations.forEach { st ->
+                                LiquidChip(
+                                    text = st.label,
+                                    selected = false,
+                                    onClick = {
+                                        if (onLocateStation != null) {
+                                            onLocateStation(activeCampus, st.mapBuilding)
+                                        } else {
+                                            Toast.makeText(context, "${st.label}：${st.detail}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        if (otherCampusPendingCount > 0) {
+                            Text(
+                                text = "提示：另一校区还有 $otherCampusPendingCount 件待取包裹，点击上方「全部校区」可一并查看。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = iris.iris,
+                            )
+                        }
+                    }
+                }
+            }
+
             // 批量粘贴短信 / 通知识别卡片
             item {
                 IrisCard(modifier = Modifier.fillMaxWidth()) {
@@ -307,10 +399,10 @@ fun ParcelsScreen(
                         ) {
                             Text("粘贴短信 / 通知批量识别", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = iris.ink)
                             LiquidChip(
-                                text = "填一条示例",
+                                text = "填${activeCampus.shortLabel}示例",
                                 selected = false,
                                 onClick = {
-                                    pasteInput = "【菜鸟驿站】您的包裹已到开元校区嘉园菜鸟驿站，凭取件码 3-2-4088 领取。\n【顺丰速运】您的快件已放入西苑南门丰巢柜，取件码 852714。"
+                                    pasteInput = ParcelParser.sampleSmsForCampus(activeCampus)
                                 },
                             )
                         }

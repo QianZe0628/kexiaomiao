@@ -89,6 +89,10 @@ class SchoolHttpClient(
         return alternate
     }
 
+    fun lastWorkingRoute(service: CampusService): RouteMode? = synchronized(lock) {
+        preferredRoutes[service]
+    }
+
     fun cancelAllInFlight() = synchronized(lock) {
         generation++
         cookieJar.invalidateSessions()

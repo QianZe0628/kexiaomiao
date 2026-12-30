@@ -167,6 +167,8 @@ internal enum class HomePowerTab(val label: String) {
 @Composable
 fun HomeScreen(
     data: CampusSnapshot,
+    selectedCampus: MapCampusId = MapCampusId.KAIYUAN,
+    onSelectCampus: (MapCampusId) -> Unit = {},
     chaoxingSummary: ChaoxingSummary = ChaoxingSummary(),
     chargerSnapshot: ChargerSnapshot = ChargerSnapshot(),
     today: LocalDate,
@@ -240,7 +242,7 @@ fun HomeScreen(
     val nextExam = exams.firstOrNull { it.isUpcoming(now) }
 
     // 1:1 Legacy Home state: map-first by default, sheet slides up full-screen on swipe or tap
-    var campusId by rememberSaveable { mutableStateOf(MapCampusId.KAIYUAN) }
+    var campusId by rememberSaveable { mutableStateOf(selectedCampus) }
     var cameraMode by rememberSaveable { mutableStateOf(MapCameraMode.TILT_25D) }
     var resetSeq by remember { mutableIntStateOf(0) }
     var focusCoord by remember { mutableStateOf<Pair<Double, Double>?>(null) }
@@ -285,6 +287,13 @@ fun HomeScreen(
         heading = null
         selectedPoi = null
         campusId = next
+    }
+    LaunchedEffect(selectedCampus) {
+        if (selectedCampus != campusId) {
+            stopLocate()
+            roomJob?.cancel()
+            changeCampus(selectedCampus)
+        }
     }
     fun showRoom(room: String, fallback: () -> Unit) {
         stopLocate()
@@ -777,7 +786,9 @@ fun HomeScreen(
                                     LiquidCircleButton(
                                         onClick = {
                                             showPlace(null)
-                                            changeCampus(if (campusId == MapCampusId.KAIYUAN) MapCampusId.XIYUAN else MapCampusId.KAIYUAN)
+                                            val next = if (campusId == MapCampusId.KAIYUAN) MapCampusId.XIYUAN else MapCampusId.KAIYUAN
+                                            changeCampus(next)
+                                            onSelectCampus(next)
                                         },
                                         size = 44.dp,
                                         contentDescription = "切换校区",

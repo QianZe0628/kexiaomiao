@@ -64,6 +64,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
@@ -74,18 +75,45 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidPill
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
+import cn.edu.haust.campusassistant.core.designsystem.WinterFilterPill
+import cn.edu.haust.campusassistant.core.designsystem.WinterPanel
+import cn.edu.haust.campusassistant.core.designsystem.WinterSearchBar
+import cn.edu.haust.campusassistant.core.designsystem.hapticOverscroll
 import com.itos.coui.shape.CouiShape
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MentorsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    var loadedMeta by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    LiquidDetailScaffold(
+        title = "导师查询",
+        subtitle = loadedMeta?.let { "${it.first} 学院 · ${it.second} 位离线导师" } ?: "离线全校导师名录",
+        onBack = onBack,
+        modifier = modifier,
+    ) { insets ->
+        MentorsEmbeddedContent(
+            bottomPadding = insets.calculateBottomPadding() + 20.dp,
+            topPadding = insets.calculateTopPadding() + 8.dp,
+            onDatasetLoaded = { ds -> loadedMeta = ds.colleges.size to ds.mentors.size },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MentorsEmbeddedContent(
+    bottomPadding: Dp,
+    topPadding: Dp = 4.dp,
+    onDatasetLoaded: (MentorDataset) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
     val iris = IrisKeepsake.palette
     var dataset by remember { mutableStateOf<MentorDataset?>(null) }
-    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = 导师名录, 1 = 学院导航
+    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = 导师名录, 1 = 按学院浏览
     var query by rememberSaveable { mutableStateOf("") }
     var collegeFilter by rememberSaveable { mutableStateOf("all") }
     var degreeFilter by rememberSaveable { mutableStateOf("all") } // all / 博导 / 硕导 / fav
@@ -94,19 +122,28 @@ fun MentorsScreen(
     var favColleges by remember { mutableStateOf(MentorsRepository.readFavColleges(context)) }
 
     LaunchedEffect(context) {
-        dataset = MentorsRepository.load(context)
+        val loaded = MentorsRepository.load(context)
+        dataset = loaded
+        onDatasetLoaded(loaded)
     }
 
     val loaded = dataset
-    val countByCollege = remember(loaded) {
-        loaded?.mentors.orEmpty().groupBy { it.collegeId }.mapValues { it.value.size }
+    if (loaded == null) {
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = iris.iris)
+        }
+        return
     }
-    val phdCount = remember(loaded) { loaded?.mentors?.count { it.degreeType == "博导" } ?: 0 }
-    val masterCount = remember(loaded) { loaded?.mentors?.count { it.degreeType == "硕导" } ?: 0 }
+
+    val countByCollege = remember(loaded) {
+        loaded.mentors.groupBy { it.collegeId }.mapValues { it.value.size }
+    }
+    val phdCount = remember(loaded) { loaded.mentors.count { it.degreeType == "博导" } }
+    val masterCount = remember(loaded) { loaded.mentors.count { it.degreeType == "硕导" } }
 
     val filteredMentors = remember(loaded, query, collegeFilter, degreeFilter, favMentors) {
         val q = query.trim().lowercase()
-        loaded?.mentors.orEmpty().filter { m ->
+        loaded.mentors.filter { m ->
             if (collegeFilter != "all" && m.collegeId != collegeFilter) return@filter false
             when (degreeFilter) {
                 "fav" -> if (m.id !in favMentors) return@filter false
@@ -128,7 +165,7 @@ fun MentorsScreen(
 
     val filteredColleges = remember(loaded, query, favColleges) {
         val q = query.trim().lowercase()
-        loaded?.colleges.orEmpty().filter { c ->
+        loaded.colleges.filter { c ->
             if (q.isEmpty()) true
             else "${c.name} ${c.shortName} ${c.group}".lowercase().contains(q)
         }.sortedWith(
@@ -137,239 +174,254 @@ fun MentorsScreen(
         )
     }
 
-    LiquidDetailScaffold(
-        title = "导师查询",
-        subtitle = loaded?.let { "${it.colleges.size} 学院 · ${it.mentors.size} 位离线导师" } ?: "离线全校导师名录",
-        onBack = onBack,
-        modifier = modifier,
-    ) { insets ->
-        if (loaded == null) {
-            Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = iris.iris)
-            }
-            return@LiquidDetailScaffold
+    LazyColumn(
+        modifier = modifier.fillMaxSize().hapticOverscroll(),
+        contentPadding = PaddingValues(
+            start = 18.dp,
+            end = 18.dp,
+            top = topPadding,
+            bottom = bottomPadding + 20.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "mentor_search") {
+            WinterSearchBar(
+                query = query,
+                onQueryChange = {
+                    query = it
+                    visibleLimit = 60
+                },
+                placeholder = if (mode == 0) "搜姓名、研究方向、学院或邮箱…" else "搜索学院名称或学科类别…",
+            )
         }
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = IrisDimens.SidePadding,
-                end = IrisDimens.SidePadding,
-                top = insets.calculateTopPadding() + 8.dp,
-                bottom = insets.calculateBottomPadding() + 28.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            item(key = "stats") {
-                IrisCard(Modifier.fillMaxWidth()) {
+        item(key = "stats") {
+            WinterPanel(Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MentorKpi(
+                        value = "${loaded.mentors.size}",
+                        label = "全校导师",
+                        color = iris.ink,
+                        modifier = Modifier.weight(1f).clip(CouiShape(12.dp)).clickable {
+                            mode = 0; degreeFilter = "all"; collegeFilter = "all"; visibleLimit = 60
+                        }.padding(vertical = 2.dp),
+                    )
+                    MentorKpi(
+                        value = "$phdCount",
+                        label = "博导",
+                        color = iris.iris,
+                        modifier = Modifier.weight(1f).clip(CouiShape(12.dp)).clickable {
+                            mode = 0; degreeFilter = "博导"; visibleLimit = 60
+                        }.padding(vertical = 2.dp),
+                    )
+                    MentorKpi(
+                        value = "$masterCount",
+                        label = "硕导",
+                        color = iris.hueTeal,
+                        modifier = Modifier.weight(1f).clip(CouiShape(12.dp)).clickable {
+                            mode = 0; degreeFilter = "硕导"; visibleLimit = 60
+                        }.padding(vertical = 2.dp),
+                    )
+                    MentorKpi(
+                        value = "${favMentors.size}",
+                        label = "已收藏",
+                        color = iris.hueRose,
+                        modifier = Modifier.weight(1f).clip(CouiShape(12.dp)).clickable {
+                            mode = 0; degreeFilter = "fav"; visibleLimit = 60
+                        }.padding(vertical = 2.dp),
+                    )
+                }
+            }
+        }
+
+        item(key = "controls") {
+            LiquidSegmentedControl(
+                items = listOf("导师名录", "按学院浏览 (${loaded.colleges.size})"),
+                selectedIndex = mode,
+                onSelect = { mode = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        if (mode == 0) {
+            item(key = "filters") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        MentorKpi("${loaded.mentors.size}", "总计收录", iris.ink, Modifier.weight(1f))
-                        MentorKpi("$phdCount", "博导", iris.iris, Modifier.weight(1f))
-                        MentorKpi("$masterCount", "硕导", iris.hueTeal, Modifier.weight(1f))
-                        MentorKpi("${favMentors.size}", "已收藏", iris.hueRose, Modifier.weight(1f))
+                        listOf(
+                            "all" to "全部",
+                            "博导" to "博导",
+                            "硕导" to "硕导",
+                            "fav" to "已收藏",
+                        ).forEach { (key, label) ->
+                            WinterFilterPill(
+                                label = label,
+                                selected = degreeFilter == key,
+                                onClick = {
+                                    degreeFilter = key
+                                    visibleLimit = 60
+                                },
+                                badge = if (key == "fav" && favMentors.isNotEmpty()) favMentors.size.toString() else null,
+                            )
+                        }
                     }
-                }
-            }
-
-            item(key = "controls") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LiquidSegmentedControl(
-                        items = listOf("导师名录", "按学院浏览"),
-                        selectedIndex = mode,
-                        onSelect = { mode = it },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    MentorSearchBar(
-                        query = query,
-                        onQueryChange = {
-                            query = it
-                            visibleLimit = 60
-                        },
-                        placeholder = if (mode == 0) "搜姓名、研究方向、学院或邮箱…" else "搜索学院名称或学科类别…",
-                    )
-                }
-            }
-
-            if (mode == 0) {
-                item(key = "filters") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf(
-                                "all" to "全部",
-                                "博导" to "博导",
-                                "硕导" to "硕导",
-                                "fav" to "已收藏",
-                            ).forEach { (key, label) ->
-                                LiquidChip(
-                                    text = label,
-                                    selected = degreeFilter == key,
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WinterFilterPill(
+                            label = "全部学院",
+                            selected = collegeFilter == "all",
+                            onClick = {
+                                collegeFilter = "all"
+                                visibleLimit = 60
+                            },
+                        )
+                        loaded.colleges.forEach { college ->
+                            val count = countByCollege[college.id] ?: 0
+                            if (count > 0) {
+                                WinterFilterPill(
+                                    label = college.shortName.ifBlank { college.name },
+                                    selected = collegeFilter == college.id,
                                     onClick = {
-                                        degreeFilter = key
+                                        collegeFilter = college.id
                                         visibleLimit = 60
                                     },
-                                    badge = if (key == "fav" && favMentors.isNotEmpty()) favMentors.size.toString() else null,
+                                    badge = count.toString(),
                                 )
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            LiquidChip(
-                                text = "全部学院",
-                                selected = collegeFilter == "all",
-                                onClick = {
-                                    collegeFilter = "all"
-                                    visibleLimit = 60
-                                },
-                            )
-                            loaded.colleges.forEach { college ->
-                                val count = countByCollege[college.id] ?: 0
-                                if (count > 0) {
-                                    LiquidChip(
-                                        text = college.shortName.ifBlank { college.name },
-                                        selected = collegeFilter == college.id,
-                                        onClick = {
-                                            collegeFilter = college.id
-                                            visibleLimit = 60
-                                        },
-                                        badge = count.toString(),
-                                    )
-                                }
-                            }
-                        }
-                        Text(
-                            text = "匹配 ${filteredMentors.size} 位导师 · 离线数据更新于 ${loaded.updatedAt.ifBlank { "最新" }}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = iris.grey,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
                     }
+                    Text(
+                        text = "匹配 ${filteredMentors.size} 位导师 · 离线数据更新于 ${loaded.updatedAt.ifBlank { "最新" }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = iris.grey,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
                 }
+            }
 
-                if (filteredMentors.isEmpty()) {
-                    item(key = "empty_mentors") {
-                        IrisCard(Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(Icons.Outlined.PersonSearch, null, tint = iris.grey, modifier = Modifier.size(30.dp))
-                                Text("没有找到符合条件的导师", style = MaterialTheme.typography.titleSmall, color = iris.ink)
-                                Text("试试清空关键词或切换学院 / 类别筛选", style = MaterialTheme.typography.bodySmall, color = iris.grey)
-                            }
-                        }
-                    }
-                } else {
-                    val shown = filteredMentors.take(visibleLimit)
-                    items(shown, key = { it.id }) { mentor ->
-                        MentorCard(
-                            mentor = mentor,
-                            favorited = mentor.id in favMentors,
-                            onToggleFav = { favMentors = MentorsRepository.toggleFavMentor(context, mentor.id) },
-                            onCopyEmail = { copyEmail(context, mentor.email) },
-                            onOpenHomepage = { openExternalUrl(context, mentor.homepageUrl) },
-                        )
-                    }
-                    if (filteredMentors.size > visibleLimit) {
-                        item(key = "load_more") {
-                            LiquidButton(
-                                text = "加载更多（已显示 ${shown.size} / ${filteredMentors.size}）",
-                                onClick = { visibleLimit += 60 },
-                                primary = false,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+            if (filteredMentors.isEmpty()) {
+                item(key = "empty_mentors") {
+                    WinterPanel(Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Outlined.PersonSearch, null, tint = iris.grey, modifier = Modifier.size(30.dp))
+                            Text("没有找到符合条件的导师", style = MaterialTheme.typography.titleSmall, color = iris.ink)
+                            Text("试试清空关键词或切换学院 / 类别筛选", style = MaterialTheme.typography.bodySmall, color = iris.grey)
                         }
                     }
                 }
             } else {
-                items(filteredColleges, key = { it.id }) { college ->
-                    val count = countByCollege[college.id] ?: 0
-                    val isFav = college.id in favColleges
-                    IrisCard(Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(role = Role.Button) {
-                                    if (count > 0) {
-                                        collegeFilter = college.id
-                                        degreeFilter = "all"
-                                        query = ""
-                                        visibleLimit = 60
-                                        mode = 0
-                                    } else {
-                                        openExternalUrl(context, college.listUrl)
-                                    }
+                val shown = filteredMentors.take(visibleLimit)
+                items(shown, key = { it.id }) { mentor ->
+                    MentorCard(
+                        mentor = mentor,
+                        favorited = mentor.id in favMentors,
+                        onToggleFav = { favMentors = MentorsRepository.toggleFavMentor(context, mentor.id) },
+                        onCopyEmail = { copyEmail(context, mentor.email) },
+                        onOpenHomepage = { openExternalUrl(context, mentor.homepageUrl) },
+                    )
+                }
+                if (filteredMentors.size > visibleLimit) {
+                    item(key = "load_more") {
+                        LiquidButton(
+                            text = "加载更多（已显示 ${shown.size} / ${filteredMentors.size}）",
+                            onClick = { visibleLimit += 60 },
+                            primary = false,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        } else {
+            items(filteredColleges, key = { it.id }) { college ->
+                val count = countByCollege[college.id] ?: 0
+                val isFav = college.id in favColleges
+                WinterPanel(Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button) {
+                                if (count > 0) {
+                                    collegeFilter = college.id
+                                    degreeFilter = "all"
+                                    query = ""
+                                    visibleLimit = 60
+                                    mode = 0
+                                } else {
+                                    openExternalUrl(context, college.listUrl)
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = college.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = iris.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (college.group.isNotBlank()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(iris.irisTint)
-                                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                                        ) {
-                                            Text(college.group, style = MaterialTheme.typography.labelSmall, color = iris.iris)
-                                        }
-                                    }
-                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Text(
-                                    text = if (count > 0) "已收录 $count 位导师 · 点击查看离线卡片" else "点击前往学院官网师资名录",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = iris.grey,
+                                    text = college.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = iris.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                            }
-                            if (college.listUrl.isNotBlank()) {
-                                LiquidCircleButton(
-                                    onClick = { openExternalUrl(context, college.listUrl) },
-                                    size = 34.dp,
-                                    contentDescription = "打开${college.shortName}官网",
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Outlined.OpenInNew,
-                                        null,
-                                        modifier = Modifier.align(Alignment.Center).size(16.dp),
-                                        tint = iris.ink,
-                                    )
+                                if (college.group.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(iris.irisTint)
+                                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(college.group, style = MaterialTheme.typography.labelSmall, color = iris.iris)
+                                    }
                                 }
                             }
+                            Text(
+                                text = if (count > 0) "已收录 $count 位导师 · 点击查看离线卡片" else "点击前往学院官网师资名录",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = iris.grey,
+                            )
+                        }
+                        if (college.listUrl.isNotBlank()) {
                             LiquidCircleButton(
-                                onClick = { favColleges = MentorsRepository.toggleFavCollege(context, college.id) },
+                                onClick = { openExternalUrl(context, college.listUrl) },
                                 size = 34.dp,
-                                contentDescription = if (isFav) "取消置顶学院" else "置顶学院",
+                                contentDescription = "打开${college.shortName}官网",
                             ) {
                                 Icon(
-                                    if (isFav) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                    Icons.AutoMirrored.Outlined.OpenInNew,
                                     null,
                                     modifier = Modifier.align(Alignment.Center).size(16.dp),
-                                    tint = if (isFav) iris.hueRose else iris.ink,
+                                    tint = iris.ink,
                                 )
                             }
-                            Icon(Icons.Rounded.ChevronRight, null, tint = iris.faint, modifier = Modifier.size(18.dp))
                         }
+                        LiquidCircleButton(
+                            onClick = { favColleges = MentorsRepository.toggleFavCollege(context, college.id) },
+                            size = 34.dp,
+                            contentDescription = if (isFav) "取消置顶学院" else "置顶学院",
+                        ) {
+                            Icon(
+                                if (isFav) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                null,
+                                modifier = Modifier.align(Alignment.Center).size(16.dp),
+                                tint = if (isFav) iris.hueRose else iris.ink,
+                            )
+                        }
+                        Icon(Icons.Rounded.ChevronRight, null, tint = iris.faint, modifier = Modifier.size(18.dp))
                     }
                 }
             }

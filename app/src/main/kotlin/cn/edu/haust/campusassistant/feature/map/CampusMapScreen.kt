@@ -416,6 +416,7 @@ fun Campus3DMapView(
 @Composable
 fun CampusMapScreen(
     repository: CampusMapRepository,
+    onSelectCampus: (MapCampusId) -> Unit = {},
     initialCampusHint: String? = null,
     initialBuildingHint: String? = null,
     onBack: () -> Unit,
@@ -522,6 +523,7 @@ fun CampusMapScreen(
                                     select(null)
                                     loaded = null
                                     campusId = item
+                                    onSelectCampus(item)
                                 }
                             },
                         )

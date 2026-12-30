@@ -56,6 +56,7 @@ class NoticeRepository @Inject internal constructor(
     private data class Page(val text: String, val url: HttpUrl)
     private class AuthRequired(val host: String) : IOException()
 
+    private val appContext = context.applicationContext
     private val pushPreferences = context.pushPreferences()
     val settings = preferences.settings
     internal val digestEnabled get() = digest.enabled
@@ -64,6 +65,20 @@ class NoticeRepository @Inject internal constructor(
     suspend fun setSubscribedCollegeIds(ids: Set<String>) = preferences.setSubscribedCollegeIds(
         ids.asSequence().filter { CollegeCatalog.findById(it) != null }.take(MAX_NOTICE_COLLEGES).toSet(),
     )
+
+    suspend fun setSubscribedKeywords(keywords: Set<String>) {
+        val clean = keywords.map(cn.edu.haust.campusassistant.feature.notices.NoticeKeywordMatcher::normalizeKeyword)
+            .filter(String::isNotBlank)
+            .distinct()
+            .take(cn.edu.haust.campusassistant.feature.notices.NoticeKeywordMatcher.MAX_KEYWORDS)
+            .toSet()
+        preferences.setSubscribedNoticeKeywords(clean)
+        cn.edu.haust.campusassistant.feature.notices.NoticeKeywordAlertStore.mirrorKeywords(appContext, clean)
+    }
+
+    fun checkKeywordAlerts(notices: List<NoticeListItem>, keywords: Set<String>) {
+        cn.edu.haust.campusassistant.feature.notices.NoticeKeywordAlertStore.onNoticesFetched(appContext, notices, keywords)
+    }
 
     suspend fun fetchNotices(subscribedColleges: List<CollegeSource>): ScrapeResult<List<NoticeListItem>> = coroutineScope {
         val client = sessionClient()

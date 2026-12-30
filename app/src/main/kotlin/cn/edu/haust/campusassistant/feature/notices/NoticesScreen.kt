@@ -20,6 +20,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.rememberCoroutineScope
 import cn.edu.haust.campusassistant.core.network.SchoolHttpClient
 import kotlinx.coroutines.launch
@@ -37,6 +38,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -100,6 +103,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -111,6 +115,7 @@ import kotlinx.coroutines.withContext
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.edu.haust.campusassistant.core.designsystem.AmbientGlassBackground
+import cn.edu.haust.campusassistant.core.designsystem.IosDivider
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
@@ -121,21 +126,681 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidGlassCard
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuItem
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
+import cn.edu.haust.campusassistant.core.designsystem.WinterFilterPill
+import cn.edu.haust.campusassistant.core.designsystem.WinterPanel
+import cn.edu.haust.campusassistant.core.designsystem.WinterSearchBar
 import cn.edu.haust.campusassistant.core.designsystem.hapticOverscroll
+import cn.edu.haust.campusassistant.core.designsystem.rememberWinterColors
+import cn.edu.haust.campusassistant.data.CampusDirectory
 import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.campusassistant.data.MAX_NOTICE_COLLEGES
+import cn.edu.haust.scraper.campusmap.MapCampusId
 import cn.edu.haust.scraper.model.ScrapeResult
 import cn.edu.haust.scraper.notices.CollegeCatalog
 import cn.edu.haust.scraper.notices.NoticeListItem
 import cn.edu.haust.scraper.notices.NoticeSourceKind
 import com.itos.coui.shape.CouiShape
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
 private val noticeShape = CouiShape(20.dp, 2.5f)
 private val sheetShape = CouiShape(28.dp, 2.5f)
 private val noticeChannels = listOf("全部", "教务处", "全校", "新闻", "学院")
 private const val studentOnlyKey = "haust-notices-student-only"
 private const val readNoticesKey = "haust-kxm-read-v1"
+
+enum class NoticeCampusScope(val label: String, val campus: MapCampusId?) {
+    ALL("全部校区", null),
+    XIYUAN("西苑相关", MapCampusId.XIYUAN),
+    KAIYUAN("开元相关", MapCampusId.KAIYUAN),
+}
+
+enum class NoticeTopicFilter(val label: String, private val pattern: Regex?) {
+    ALL("全部主题", null),
+    ACADEMIC("选课与考试", Regex("选课|补考|缓考|考试|重修|四六级|体测|绩点|转专业|毕业|学位|教务|成绩")),
+    CALENDAR("放假与校历", Regex("放假|校历|开学|寒假|暑假|调休|作息|校车|班车")),
+    AWARD("奖助与评优", Regex("奖学金|助学金|评优|评先|资助|勤工|推免|保研|三好|优秀")),
+    CONTEST("科研与竞赛", Regex("竞赛|大赛|立项|创新|创业|学术|讲座|报告|实验室|考研|招聘|宣讲")),
+    CAMPUS_LIFE("宿舍与后勤", Regex("宿舍|公寓|停水|停电|供暖|洗澡|浴池|食堂|餐厅|校园网|一卡通|图书馆|医保")),
+    ;
+
+    fun matches(title: String, sourceName: String): Boolean {
+        val regex = pattern ?: return true
+        return regex.containsMatchIn("$title $sourceName")
+    }
+}
+
+enum class NoticeTimeRange(val label: String, val maxDays: Long?) {
+    ALL("全部时间", null),
+    WEEK("近 7 天", 7L),
+    MONTH("近 30 天", 30L),
+}
+
+internal fun NoticeListItem.matchesCampusNoticeFilters(
+    campusScope: NoticeCampusScope,
+    topic: NoticeTopicFilter,
+    timeRange: NoticeTimeRange,
+    today: LocalDate,
+): Boolean {
+    val targetCampus = campusScope.campus
+    if (targetCampus != null) {
+        val inferred = CampusDirectory.inferNoticeCampus(title, sourceName)
+        if (inferred != null && inferred != targetCampus) return false
+    }
+    if (!topic.matches(title, sourceName)) return false
+    val maxDays = timeRange.maxDays
+    if (maxDays != null) {
+        val parsed = runCatching { LocalDate.parse(date.take(10)) }.getOrNull()
+        if (parsed != null) {
+            val diff = ChronoUnit.DAYS.between(parsed, today)
+            if (diff > maxDays) return false
+        }
+    }
+    return true
+}
+
+internal fun computeNoticeUnreadCount(context: Context, notices: List<NoticeListItem>): Int {
+    if (notices.isEmpty()) return 0
+    val prefs = context.applicationContext.getSharedPreferences("haust_notice_display", Context.MODE_PRIVATE)
+    val studentOnly = prefs.getBoolean(studentOnlyKey, true)
+    val readKeys = prefs.getStringSet(readNoticesKey, null).orEmpty()
+    val available = if (studentOnly) notices.filter(NoticeListItem::isStudentRelevant) else notices
+    return available.count { it.key !in readKeys }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun NoticesEmbeddedContent(
+    bottomPadding: Dp,
+    selectedCampus: MapCampusId = MapCampusId.XIYUAN,
+    openFilterRequestSeq: Int = 0,
+    onActiveFilterCountChange: (Int) -> Unit = {},
+    modifier: Modifier = Modifier,
+    onUnreadCountChange: (Int) -> Unit = {},
+    viewModel: NoticesViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val iris = IrisKeepsake.palette
+    val colors = rememberWinterColors()
+    val context = LocalContext.current
+    val preferences = remember(context) {
+        context.applicationContext.getSharedPreferences("haust_notice_display", Context.MODE_PRIVATE)
+    }
+    var studentOnly by remember(preferences) { mutableStateOf(preferences.getBoolean(studentOnlyKey, true)) }
+    var readKeys by remember(preferences) {
+        mutableStateOf(preferences.getStringSet(readNoticesKey, null).orEmpty().toSet())
+    }
+    var showColleges by rememberSaveable { mutableStateOf(false) }
+    var showKeywordsSheet by rememberSaveable { mutableStateOf(false) }
+    var showDigest by rememberSaveable { mutableStateOf(false) }
+    var showFilterSheet by rememberSaveable { mutableStateOf(false) }
+    var unreadOnly by rememberSaveable { mutableStateOf(false) }
+    var keywordHitsOnly by rememberSaveable { mutableStateOf(false) }
+    var campusScope by rememberSaveable { mutableStateOf(NoticeCampusScope.ALL) }
+    var topicFilter by rememberSaveable { mutableStateOf(NoticeTopicFilter.ALL) }
+    var timeRange by rememberSaveable { mutableStateOf(NoticeTimeRange.ALL) }
+    var collegeId by rememberSaveable { mutableStateOf<String?>(null) }
+    var handledFilterSeq by remember { mutableIntStateOf(openFilterRequestSeq) }
+    LaunchedEffect(openFilterRequestSeq) {
+        if (openFilterRequestSeq > handledFilterSeq) {
+            handledFilterSeq = openFilterRequestSeq
+            showFilterSheet = true
+        }
+    }
+    val preferredCampusScope = if (selectedCampus == MapCampusId.XIYUAN) NoticeCampusScope.XIYUAN else NoticeCampusScope.KAIYUAN
+    val colleges = remember(state.subscribedCollegeIds) {
+        state.subscribedCollegeIds.mapNotNull(CollegeCatalog::findById)
+    }
+    val selectedCollege = collegeId?.takeIf { it in state.subscribedCollegeIds }
+    val studentNotices = remember(state.notices) { state.notices.filter(NoticeListItem::isStudentRelevant) }
+    val available = if (studentOnly) studentNotices else state.notices
+    val hiddenCount = state.notices.size - studentNotices.size
+    val unreadCount = remember(available, readKeys) { available.count { it.key !in readKeys } }
+    LaunchedEffect(unreadCount) { onUnreadCountChange(unreadCount) }
+    val activeFilterCount = remember(campusScope, topicFilter, timeRange, unreadOnly, keywordHitsOnly, studentOnly) {
+        var count = 0
+        if (campusScope != NoticeCampusScope.ALL) count++
+        if (topicFilter != NoticeTopicFilter.ALL) count++
+        if (timeRange != NoticeTimeRange.ALL) count++
+        if (unreadOnly) count++
+        if (keywordHitsOnly) count++
+        if (!studentOnly) count++
+        count
+    }
+    LaunchedEffect(activeFilterCount) { onActiveFilterCountChange(activeFilterCount) }
+    val campusMentionCount = remember(available, selectedCampus) {
+        available.count { CampusDirectory.inferNoticeCampus(it.title, it.sourceName) == selectedCampus }
+    }
+    val keywordMatchMap = remember(available, state.subscribedKeywords) {
+        if (state.subscribedKeywords.isEmpty()) emptyMap()
+        else available.associate { n ->
+            n.key to NoticeKeywordMatcher.matchedKeywords(n.title, n.sourceName, state.subscribedKeywords)
+        }.filterValues { it.isNotEmpty() }
+    }
+    val today = LocalDate.now(CampusZone)
+    val visible = remember(
+        available, readKeys, unreadOnly, keywordHitsOnly, keywordMatchMap, campusScope, topicFilter, timeRange, today,
+        state.category, selectedCollege, state.query,
+    ) {
+        val query = state.query.trim()
+        val kind = state.category.kind
+        available.filter { notice ->
+            (kind == null || notice.sourceKind == kind) &&
+                (kind != NoticeSourceKind.COLLEGE || selectedCollege == null || notice.sourceId == selectedCollege) &&
+                (!unreadOnly || notice.key !in readKeys) &&
+                (!keywordHitsOnly || notice.key in keywordMatchMap) &&
+                notice.matchesCampusNoticeFilters(campusScope, topicFilter, timeRange, today) &&
+                (query.isEmpty() || notice.title.contains(query, ignoreCase = true) ||
+                    notice.sourceName.contains(query, ignoreCase = true) ||
+                    CollegeCatalog.findById(notice.sourceId)?.name?.contains(query, ignoreCase = true) == true)
+        }
+    }
+    val groups = remember(visible, today) { visible.groupBy { it.dateGroup(today) } }
+
+    fun markRead(keys: Collection<String>) {
+        readKeys = readKeys + keys
+        preferences.edit().putStringSet(readNoticesKey, readKeys).apply()
+    }
+
+    fun toggleStudentOnly() {
+        studentOnly = !studentOnly
+        preferences.edit().putBoolean(studentOnlyKey, studentOnly).apply()
+    }
+
+    fun resetFilters() {
+        unreadOnly = false
+        keywordHitsOnly = false
+        campusScope = NoticeCampusScope.ALL
+        topicFilter = NoticeTopicFilter.ALL
+        timeRange = NoticeTimeRange.ALL
+        if (!studentOnly) {
+            studentOnly = true
+            preferences.edit().putBoolean(studentOnlyKey, true).apply()
+        }
+        collegeId = null
+        viewModel.setCategory(NoticeCategory.ALL)
+        viewModel.setQuery("")
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize().hapticOverscroll(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(
+            start = 18.dp,
+            end = 18.dp,
+            top = 4.dp,
+            bottom = bottomPadding + 20.dp,
+        ),
+    ) {
+        item(key = "emb_search") {
+            WinterSearchBar(
+                query = state.query,
+                onQueryChange = viewModel::setQuery,
+                placeholder = "搜索教务处、全校公告、学院通知或关键词",
+            )
+        }
+
+        item(key = "emb_actions") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (activeFilterCount > 0) "筛选命中 ${visible.size} 条 · 未读 $unreadCount 条"
+                    else if (unreadCount > 0) "未读 $unreadCount 条 · 已订阅 ${state.subscribedCollegeIds.size} 学院"
+                    else "全部通知已读 · 已订阅 ${state.subscribedCollegeIds.size} 学院",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = iris.grey,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "全部已读",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (unreadCount > 0) iris.iris else iris.grey.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = unreadCount > 0) { markRead(available.map(NoticeListItem::key)) }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = if (state.subscribedKeywords.isEmpty()) "关键词" else "关键词(${state.subscribedKeywords.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = iris.iris,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { showKeywordsSheet = true }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "学院",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = iris.iris,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = state.settingsLoaded && !state.savingSubscriptions) { showColleges = true }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "午报",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = iris.iris,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = state.settingsLoaded) { showDigest = true }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+
+        // Layer 1: Pure Source Channels (全部 / 教务处 / 全校 / 新闻 / 学院)
+        item(key = "emb_channels") {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                NoticeCategory.entries.forEachIndexed { idx, cat ->
+                    WinterFilterPill(
+                        label = noticeChannels.getOrElse(idx) { cat.label },
+                        selected = state.category == cat,
+                        onClick = { viewModel.setCategory(cat) },
+                    )
+                }
+            }
+        }
+
+        // Layer 2: Dedicated Campus Info Filter Strip (筛选弹窗 + 校区 / 未读 / 主题 / 学生相关快捷筛选)
+        item(key = "emb_filters") {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WinterFilterPill(
+                    label = if (activeFilterCount > 0) "筛选信息" else "筛选",
+                    badge = if (activeFilterCount > 0) activeFilterCount.toString() else null,
+                    selected = activeFilterCount > 0,
+                    onClick = { showFilterSheet = true },
+                )
+                if (state.subscribedKeywords.isNotEmpty()) {
+                    WinterFilterPill(
+                        label = "命中订阅",
+                        badge = keywordMatchMap.size.toString(),
+                        selected = keywordHitsOnly,
+                        onClick = { keywordHitsOnly = !keywordHitsOnly },
+                    )
+                }
+                WinterFilterPill(
+                    label = "${selectedCampus.shortLabel}相关",
+                    badge = if (campusMentionCount > 0) campusMentionCount.toString() else null,
+                    selected = campusScope == preferredCampusScope,
+                    onClick = {
+                        campusScope = if (campusScope == preferredCampusScope) NoticeCampusScope.ALL else preferredCampusScope
+                    },
+                )
+                WinterFilterPill(
+                    label = "未读",
+                    badge = if (unreadCount > 0) unreadCount.toString() else null,
+                    selected = unreadOnly,
+                    onClick = { unreadOnly = !unreadOnly },
+                )
+                if (topicFilter != NoticeTopicFilter.ALL) {
+                    WinterFilterPill(
+                        label = topicFilter.label,
+                        selected = true,
+                        onClick = { showFilterSheet = true },
+                    )
+                }
+                if (timeRange != NoticeTimeRange.ALL) {
+                    WinterFilterPill(
+                        label = timeRange.label,
+                        selected = true,
+                        onClick = { showFilterSheet = true },
+                    )
+                }
+                WinterFilterPill(
+                    label = if (studentOnly) "仅学生" else "含教工",
+                    badge = if (studentOnly && hiddenCount > 0) "蔽$hiddenCount" else null,
+                    selected = !studentOnly,
+                    onClick = ::toggleStudentOnly,
+                )
+                if (activeFilterCount > 0) {
+                    Text(
+                        text = "重置",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = iris.iris,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = ::resetFilters)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+
+        if (state.category == NoticeCategory.COLLEGE && colleges.isNotEmpty()) {
+            item(key = "emb_colleges") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WinterFilterPill("全部学院", selected = selectedCollege == null, onClick = { collegeId = null })
+                    colleges.forEach { college ->
+                        WinterFilterPill(
+                            label = college.shortName,
+                            selected = selectedCollege == college.id,
+                            onClick = { collegeId = college.id },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.loading) {
+            item(key = "emb_loading") {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().clip(CircleShape),
+                    color = iris.iris,
+                    trackColor = iris.chip,
+                )
+            }
+        }
+        state.listError?.let { error ->
+            item(key = "emb_err") {
+                NoticeError(if (state.notices.isEmpty()) error else "$error 当前显示上次读取的通知。")
+            }
+        }
+
+        if (visible.isNotEmpty()) {
+            groups.entries.forEach { (groupLabel, notices) ->
+                item(key = "emb_group:$groupLabel") {
+                    Text(
+                        text = groupLabel,
+                        modifier = Modifier.fillMaxWidth().padding(start = 2.dp, top = 2.dp).semantics { heading() },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = iris.grey,
+                    )
+                }
+                item(key = "emb_panel:$groupLabel") {
+                    WinterPanel {
+                        notices.forEachIndexed { idx, notice ->
+                            val unread = notice.key !in readKeys
+                            if (idx > 0) IosDivider(startIndent = 16.dp, endIndent = 0.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(role = Role.Button) {
+                                        markRead(listOf(notice.key))
+                                        viewModel.openNotice(notice)
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        NoticeSourceBadge(notice)
+                                        keywordMatchMap[notice.key]?.take(2)?.forEach { kw ->
+                                            Text(
+                                                text = "#$kw",
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(colors.amber.copy(alpha = 0.18f))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.amber,
+                                            )
+                                        }
+                                        CampusDirectory.inferNoticeCampus(notice.title, notice.sourceName)?.let { nCampus ->
+                                            val tagColor = if (nCampus == selectedCampus) colors.mint else colors.amber
+                                            Text(
+                                                text = nCampus.shortLabel,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(tagColor.copy(alpha = 0.16f))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = tagColor,
+                                            )
+                                        }
+                                        if (unread) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(colors.unreadDot),
+                                            )
+                                        }
+                                        Box(Modifier.weight(1f))
+                                        Text(
+                                            text = notice.displayDate(today),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = iris.grey,
+                                        )
+                                    }
+                                    Text(
+                                        text = notice.title,
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                                        fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (unread) iris.ink else iris.body,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = colors.dim,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (!state.loading && state.listError == null) {
+            item(key = "emb_empty") {
+                WinterPanel {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = when {
+                                state.category == NoticeCategory.COLLEGE && colleges.isEmpty() -> "订阅学院后即可查看学院通知"
+                                unreadOnly -> "暂无未读校园消息"
+                                studentOnly && hiddenCount > 0 -> "当前无学生相关通知（已过滤 $hiddenCount 条教工公告）"
+                                else -> "暂无匹配的校园消息"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = iris.grey,
+                        )
+                        if (state.category == NoticeCategory.COLLEGE && colleges.isEmpty()) {
+                            LiquidButton("去订阅学院", { showColleges = true }, primary = false, height = 38.dp)
+                        } else if (activeFilterCount > 0 || state.query.isNotBlank() || state.category != NoticeCategory.ALL) {
+                            LiquidButton(
+                                "清除筛选",
+                                ::resetFilters,
+                                primary = false,
+                                height = 38.dp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFilterSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showFilterSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = iris.ground,
+            contentColor = iris.ink,
+            shape = sheetShape,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "筛选校园信息",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = iris.ink,
+                    )
+                    Text(
+                        text = "当前命中 ${visible.size} 条",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = iris.grey,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("校区范围", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = iris.ink)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NoticeCampusScope.entries.forEach { scope ->
+                            WinterFilterPill(
+                                label = scope.label,
+                                selected = campusScope == scope,
+                                onClick = { campusScope = scope },
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("信息主题", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = iris.ink)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NoticeTopicFilter.entries.forEach { topic ->
+                            WinterFilterPill(
+                                label = topic.label,
+                                selected = topicFilter == topic,
+                                onClick = { topicFilter = topic },
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("发布时间", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = iris.ink)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NoticeTimeRange.entries.forEach { range ->
+                            WinterFilterPill(
+                                label = range.label,
+                                selected = timeRange == range,
+                                onClick = { timeRange = range },
+                            )
+                        }
+                    }
+                }
+
+                WinterPanel {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Switch) { unreadOnly = !unreadOnly }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("仅看未读消息（$unreadCount 条）", style = MaterialTheme.typography.bodyMedium, color = iris.ink)
+                        Switch(checked = unreadOnly, onCheckedChange = { unreadOnly = it })
+                    }
+                    IosDivider(startIndent = 14.dp, endIndent = 0.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Switch) { toggleStudentOnly() }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("仅看学生相关公告", style = MaterialTheme.typography.bodyMedium, color = iris.ink)
+                            if (hiddenCount > 0) {
+                                Text("开启可自动屏蔽 $hiddenCount 条纯教工/招标类公告", style = MaterialTheme.typography.labelSmall, color = iris.grey)
+                            }
+                        }
+                        Switch(checked = studentOnly, onCheckedChange = { toggleStudentOnly() })
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LiquidButton(
+                        text = "重置筛选",
+                        onClick = { resetFilters() },
+                        primary = false,
+                        modifier = Modifier.weight(1f),
+                    )
+                    LiquidButton(
+                        text = "查看 ${visible.size} 条结果",
+                        onClick = { showFilterSheet = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showColleges) {
+        CollegePickerSheet(
+            subscribedIds = state.subscribedCollegeIds,
+            onDismiss = { showColleges = false },
+            onConfirm = { selectedIds ->
+                collegeId = collegeId?.takeIf { it in selectedIds }
+                viewModel.setSubscribedCollegeIds(selectedIds)
+                showColleges = false
+            },
+        )
+    }
+    if (showKeywordsSheet) {
+        NoticeKeywordSubscriptionSheet(
+            subscribedKeywords = state.subscribedKeywords,
+            matchCount = keywordMatchMap.size,
+            onToggleKeyword = viewModel::toggleSubscribedKeyword,
+            onClearAll = {
+                keywordHitsOnly = false
+                viewModel.setSubscribedKeywords(emptySet())
+            },
+            onDismiss = { showKeywordsSheet = false },
+        )
+    }
+    if (showDigest) {
+        DigestSettingsSheet(state, viewModel::setDigestEnabled, viewModel::previewDigest) { showDigest = false }
+    }
+    state.detail?.let { detail ->
+        NoticeReaderSheet(detail, onDismiss = viewModel::closeNotice, onRetry = { viewModel.openNotice(detail.item) })
+    }
+}
 
 @Composable
 fun NoticesScreen(
@@ -1206,5 +1871,135 @@ private suspend fun downloadNoticeAttachment(
             }
         }
         error(lastError)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun NoticeKeywordSubscriptionSheet(
+    subscribedKeywords: Set<String>,
+    matchCount: Int,
+    onToggleKeyword: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val iris = IrisKeepsake.palette
+    var input by rememberSaveable { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = iris.ground,
+        contentColor = iris.ink,
+        shape = sheetShape,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "公告关键词订阅",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = iris.ink,
+                    )
+                    Text(
+                        text = "已订阅 ${subscribedKeywords.size}/${NoticeKeywordMatcher.MAX_KEYWORDS} 项 · 当前命中 $matchCount 条",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = iris.grey,
+                    )
+                }
+                if (subscribedKeywords.isNotEmpty()) {
+                    Text(
+                        text = "清空",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = iris.hueRose,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onClearAll)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = "命中的校园通知会在列表高亮标签并支持一键筛选；刷新发现新命中通知或每日午报时优先本地提醒。",
+                style = MaterialTheme.typography.bodySmall,
+                color = iris.grey,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    WinterSearchBar(
+                        query = input,
+                        onQueryChange = { input = it.take(16) },
+                        placeholder = "输入自定义关键词，如「选课」「资助」",
+                    )
+                }
+                LiquidButton(
+                    text = "添加",
+                    onClick = {
+                        val normalized = NoticeKeywordMatcher.normalizeKeyword(input)
+                        if (normalized.isNotBlank() && normalized !in subscribedKeywords &&
+                            subscribedKeywords.size < NoticeKeywordMatcher.MAX_KEYWORDS
+                        ) {
+                            onToggleKeyword(normalized)
+                            input = ""
+                        }
+                    },
+                    enabled = input.trim().isNotBlank() && subscribedKeywords.size < NoticeKeywordMatcher.MAX_KEYWORDS,
+                    height = 42.dp,
+                )
+            }
+
+            if (subscribedKeywords.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("已订阅关键词（点击移除）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = iris.ink)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        subscribedKeywords.sorted().forEach { kw ->
+                            WinterFilterPill(
+                                label = "#$kw ×",
+                                selected = true,
+                                onClick = { onToggleKeyword(kw) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("高频推荐标签", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = iris.ink)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoticeKeywordMatcher.RECOMMENDED_KEYWORDS.forEach { kw ->
+                        val active = kw in subscribedKeywords
+                        WinterFilterPill(
+                            label = if (active) "✓ $kw" else "+ $kw",
+                            selected = active,
+                            onClick = { onToggleKeyword(kw) },
+                        )
+                    }
+                }
+            }
+
+            LiquidButton(
+                text = "完成",
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }

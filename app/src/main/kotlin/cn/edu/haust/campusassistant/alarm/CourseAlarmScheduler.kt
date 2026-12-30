@@ -31,8 +31,10 @@ import org.json.JSONObject
  */
 object CourseAlarmScheduler {
     const val PREFS_NAME = "kxm_course_alarm_prefs"
+    const val KEY_TONE_MODE = "tone_mode"
     private const val KEY_SCHEDULED = "scheduled_alarms_json"
     private const val BASE_REQUEST_CODE = 42000
+    private const val TEST_DELAY_REQUEST_CODE = 42099
     private val CLOCK_FMT = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT).withZone(CampusZone)
 
     private data class Candidate(
@@ -189,7 +191,32 @@ object CourseAlarmScheduler {
             title = "课表闹钟 · 响铃试听",
             body = "独立闹钟通道渐强响铃测试（点击下方按钮关闭）",
             snoozeMinutes = 5,
+            launchUiDirectly = true,
         )
+    }
+
+    fun scheduleDelayedTestRing(context: Context, delaySeconds: Int = 5): Boolean {
+        val app = context.applicationContext
+        val am = app.getSystemService(AlarmManager::class.java) ?: return false
+        val triggerAt = System.currentTimeMillis() + delaySeconds.coerceIn(3, 30) * 1000L
+        val intent = Intent(app, CourseAlarmReceiver::class.java).apply {
+            action = PushContract.ACTION_COURSE_ALARM_FIRE
+            putExtra(PushContract.EXTRA_ID, TEST_DELAY_REQUEST_CODE)
+            putExtra(PushContract.EXTRA_TITLE, "课表闹钟 · 锁屏真响铃测试")
+            putExtra(PushContract.EXTRA_BODY, "已通过独立闹钟通道自动叫醒（点击下方按钮关闭）")
+            putExtra(PushContract.EXTRA_SNOOZE_MINUTES, 5)
+        }
+        val pi = PendingIntent.getBroadcast(app, TEST_DELAY_REQUEST_CODE, intent, PushAlarms.UPDATE_FLAGS)
+        val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+        return runCatching {
+            if (canExact) {
+                val show = PushNotifications.launchPendingIntent(app, PushContract.ALARM_CLOCK_SHOW_REQ, "schedule")
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, show), pi)
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun pickCandidates(candidates: List<Candidate>, mode: Int): List<Candidate> = when (mode) {

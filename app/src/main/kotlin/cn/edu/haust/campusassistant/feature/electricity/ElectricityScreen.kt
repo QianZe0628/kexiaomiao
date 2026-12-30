@@ -3,20 +3,25 @@ package cn.edu.haust.campusassistant.feature.electricity
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -26,6 +31,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -36,7 +42,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -44,6 +58,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -57,11 +72,18 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.campusassistant.core.designsystem.LocalIrisPalette
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.core.designsystem.rememberWinterColors
+import cn.edu.haust.campusassistant.data.CampusDirectory
+import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.campusassistant.data.ElectricityRepository.RoomStep
+import cn.edu.haust.scraper.campusmap.MapCampusId
 import cn.edu.haust.scraper.electricity.DormOption
 import cn.edu.haust.scraper.model.ScrapeResult
 import com.itos.coui.shape.CouiShape
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private const val LOW_KWH = 30
 private const val CAMPUS_APP_PACKAGE = "com.lantu.MobileCampus.haust"
@@ -70,11 +92,13 @@ private val meterOrder = listOf(ElectricityKind.AIRCON, ElectricityKind.LIGHTING
 @Composable
 fun ElectricityScreen(
     modifier: Modifier = Modifier,
+    selectedCampus: MapCampusId = MapCampusId.XIYUAN,
     viewModel: ElectricityViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val iris = IrisKeepsake.palette
     val context = LocalContext.current
+    val campusProfile = remember(selectedCampus) { CampusDirectory.profile(selectedCampus) }
     var chosenMeter by rememberSaveable { mutableStateOf<ElectricityKind?>(null) }
     val kind = chosenMeter ?: if (state.cards[ElectricityKind.AIRCON]?.roomLabel == null &&
         state.cards[ElectricityKind.LIGHTING]?.roomLabel != null
@@ -114,8 +138,14 @@ fun ElectricityScreen(
                 LinearProgressIndicator(Modifier.fillMaxWidth(), color = iris.iris, trackColor = iris.chip)
             }
         }
-        if (low) {
-            item(key = "low_balance") { LowBalanceBanner() }
+        if (low || card.trend?.urgency == ElectricityTrendUrgency.CRITICAL) {
+            item(key = "low_balance") {
+                LowBalanceBanner(
+                    daysRemaining = card.trend?.daysRemaining,
+                    runOutDate = card.trend?.predictedRunOutDateLabel,
+                    lowKwh = low,
+                )
+            }
         }
         item(key = "actions") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -138,13 +168,26 @@ fun ElectricityScreen(
                 )
             }
         }
+        card.trend?.let { trend ->
+            item(key = "power_trend") {
+                ElectricityTrendCard(kind = kind, trend = trend)
+            }
+        }
         item(key = "room_binding") {
-            RoomBindingCard(kind, card.roomLabel, state.ready, onBind = { viewModel.openPicker(kind) })
+            RoomBindingCard(
+                kind = kind,
+                room = card.roomLabel,
+                ready = state.ready,
+                campusName = campusProfile.displayName,
+                campusTip = campusProfile.electricityTip,
+                onBind = { viewModel.openPicker(kind) },
+            )
         }
     }
     state.picker?.let { picker ->
         RoomPicker(
             picker = picker,
+            selectedCampus = selectedCampus,
             onSelect = viewModel::selectOption,
             onPrevious = viewModel::previousStep,
             onRetry = viewModel::retryOptions,
@@ -237,7 +280,11 @@ private fun MeterHero(kind: ElectricityKind, card: ElectricityCardState, ready: 
 }
 
 @Composable
-private fun LowBalanceBanner() {
+private fun LowBalanceBanner(
+    daysRemaining: Double? = null,
+    runOutDate: String? = null,
+    lowKwh: Boolean = true,
+) {
     val iris = IrisKeepsake.palette
     val errorInk = MaterialTheme.colorScheme.error
     val shape = CouiShape(16.dp, 2.5f)
@@ -252,24 +299,251 @@ private fun LowBalanceBanner() {
     ) {
         Icon(Icons.Outlined.WarningAmber, null, modifier = Modifier.size(20.dp), tint = errorInk)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("电量偏低", style = MaterialTheme.typography.titleSmall, color = errorInk)
-            Text("剩余电量已到 $LOW_KWH 度预警线，请及时充值。", style = MaterialTheme.typography.bodySmall, color = iris.body)
+            Text(
+                text = if (daysRemaining != null && daysRemaining <= 2.0) "预计 2 天内断电" else "电量偏低",
+                style = MaterialTheme.typography.titleSmall,
+                color = errorInk,
+            )
+            Text(
+                text = when {
+                    daysRemaining != null && daysRemaining <= 2.0 ->
+                        "按近期耗电速率推算仅剩约 ${String.format(Locale.CHINA, "%.1f", daysRemaining)} 天${runOutDate?.let { "（预计 $it）" }.orEmpty()}，请尽快充值防止半夜断电。"
+                    lowKwh -> "剩余电量已到 $LOW_KWH 度预警线，请及时充值。"
+                    else -> "当前电费偏低，建议提前充值。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = iris.body,
+            )
         }
     }
 }
 
 @Composable
-private fun RoomBindingCard(kind: ElectricityKind, room: String?, ready: Boolean, onBind: () -> Unit) {
+internal fun ElectricityTrendCard(
+    kind: ElectricityKind,
+    trend: ElectricityTrendSummary,
+) {
+    val iris = IrisKeepsake.palette
+    val colors = rememberWinterColors()
+    val dark = LocalIsDarkTheme.current
+    val accentColor = when (trend.urgency) {
+        ElectricityTrendUrgency.CRITICAL -> colors.coral
+        ElectricityTrendUrgency.SOON -> colors.amber
+        ElectricityTrendUrgency.NORMAL -> colors.mint
+        ElectricityTrendUrgency.UNKNOWN -> colors.blue
+    }
+    val statusBadge = when {
+        trend.daysRemaining == null -> "采样积累中"
+        trend.daysRemaining < 1.0 -> "不足 1 天"
+        else -> "预计可用 ${String.format(Locale.CHINA, "%.1f", trend.daysRemaining)} 天"
+    }
+    val dailyLabel = trend.dailyUsage?.let {
+        "${String.format(Locale.CHINA, "%.2f", it)} ${trend.unitLabel}/天"
+    } ?: "待二次采样"
+    val runOutLabel = trend.predictedRunOutDateLabel ?: "持续观察中"
+    val dateFmt = remember { DateTimeFormatter.ofPattern("M/d", Locale.CHINA).withZone(CampusZone) }
+
+    IrisCard(Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(15.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "耗电曲线与断电预测",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = iris.ink,
+                    )
+                    Text(
+                        text = "${kind.shortLabel} · 纯本机记录，自动过滤充值跳升",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = iris.grey,
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = accentColor.copy(alpha = 0.16f),
+                ) {
+                    Text(
+                        text = statusBadge,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = accentColor,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TrendMetricPill("日均耗电", dailyLabel, Modifier.weight(1f))
+                TrendMetricPill("预计断电日", runOutLabel, Modifier.weight(1f))
+                TrendMetricPill("本地抄表", "${trend.sampleCount} 次", Modifier.weight(1f))
+            }
+
+            if (trend.points.size >= 2) {
+                val lineColor = colors.blue
+                val fillTop = lineColor.copy(alpha = if (dark) 0.28f else 0.18f)
+                val gridColor = iris.hairline.copy(alpha = 0.55f)
+                val rechargeColor = colors.mint
+                val values = trend.points.map { it.value }
+                val rawMin = values.minOrNull() ?: 0.0
+                val rawMax = values.maxOrNull() ?: 1.0
+                val span = (rawMax - rawMin).coerceAtLeast(1.0)
+                val minVal = (rawMin - span * 0.12).coerceAtLeast(0.0)
+                val maxVal = rawMax + span * 0.12
+                val range = (maxVal - minVal).coerceAtLeast(1.0)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(126.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (dark) Color(0xFF141E33) else iris.ground)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = size.width
+                        val h = size.height
+                        val padY = 8.dp.toPx()
+                        val usableH = (h - padY * 2).coerceAtLeast(1f)
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                        for (i in 0..2) {
+                            val y = padY + usableH * (i / 2f)
+                            drawLine(gridColor, Offset(0f, y), Offset(w, y), strokeWidth = 1f, pathEffect = dash)
+                        }
+
+                        val coords = trend.points.mapIndexed { idx, pt ->
+                            val x = if (trend.points.size == 1) w / 2f else w * idx.toFloat() / (trend.points.size - 1)
+                            val ratio = ((pt.value - minVal) / range).toFloat().coerceIn(0f, 1f)
+                            val y = padY + usableH * (1f - ratio)
+                            Offset(x, y)
+                        }
+
+                        val linePath = Path().apply {
+                            moveTo(coords.first().x, coords.first().y)
+                            for (i in 1 until coords.size) {
+                                val prev = coords[i - 1]
+                                val cur = coords[i]
+                                val midX = (prev.x + cur.x) / 2f
+                                cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+                            }
+                        }
+                        val fillPath = Path().apply {
+                            addPath(linePath)
+                            lineTo(coords.last().x, h)
+                            lineTo(coords.first().x, h)
+                            close()
+                        }
+                        drawPath(
+                            path = fillPath,
+                            brush = Brush.verticalGradient(listOf(fillTop, Color.Transparent), 0f, h),
+                        )
+                        drawPath(
+                            path = linePath,
+                            color = lineColor,
+                            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                        coords.forEachIndexed { idx, offset ->
+                            val pt = trend.points[idx]
+                            val isLast = idx == coords.lastIndex
+                            val dotColor = if (pt.isRechargeJump) rechargeColor else lineColor
+                            if (isLast || pt.isRechargeJump) {
+                                drawCircle(dotColor.copy(alpha = 0.22f), radius = 6.5.dp.toPx(), center = offset)
+                                drawCircle(dotColor, radius = 3.2.dp.toPx(), center = offset)
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = dateFmt.format(Instant.ofEpochMilli(trend.points.first().timestampMs)),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = iris.grey,
+                    )
+                    Text(
+                        text = if (trend.rechargeCount > 0) "绿点为自动识别的充值节点（共 ${trend.rechargeCount} 次）"
+                        else "区间 ${String.format(Locale.CHINA, "%.1f", rawMin)}–${String.format(Locale.CHINA, "%.1f", rawMax)} ${trend.unitLabel}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = iris.grey,
+                    )
+                    Text(
+                        text = dateFmt.format(Instant.ofEpochMilli(trend.points.last().timestampMs)),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = iris.grey,
+                    )
+                }
+            } else {
+                Text(
+                    text = "已记录当前余额（${String.format(Locale.CHINA, "%.1f", trend.currentValue)} ${trend.unitLabel}）。隔日或半天后再次查询，即可自动生成耗电曲线与预计断电天数。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = iris.grey,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrendMetricPill(label: String, value: String, modifier: Modifier = Modifier) {
+    val iris = IrisKeepsake.palette
+    val dark = LocalIsDarkTheme.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (dark) Color(0xFF1A253E) else iris.ground)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = iris.grey, maxLines = 1)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Bold,
+            color = iris.ink,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun RoomBindingCard(
+    kind: ElectricityKind,
+    room: String?,
+    ready: Boolean,
+    campusName: String,
+    campusTip: String,
+    onBind: () -> Unit,
+) {
     val iris = IrisKeepsake.palette
     IrisCard(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("宿舍绑定", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("宿舍绑定", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(campusName, style = MaterialTheme.typography.labelMedium, color = iris.iris, fontWeight = FontWeight.SemiBold)
+            }
             Text(
                 text = room ?: if (ready) "尚未绑定宿舍" else "正在读取宿舍绑定",
                 style = MaterialTheme.typography.bodyMedium,
                 color = iris.ink,
             )
             Text(kind.bindingHint, style = MaterialTheme.typography.bodySmall, color = iris.slate)
+            Text(campusTip, style = MaterialTheme.typography.bodySmall, color = iris.grey)
             LiquidButton(
                 text = if (room == null) "绑定宿舍" else "更换宿舍",
                 onClick = onBind,
@@ -285,6 +559,7 @@ private fun RoomBindingCard(kind: ElectricityKind, room: String?, ready: Boolean
 @Composable
 private fun RoomPicker(
     picker: ElectricityPickerState,
+    selectedCampus: MapCampusId,
     onSelect: (DormOption) -> Unit,
     onPrevious: () -> Unit,
     onRetry: () -> Unit,
@@ -340,21 +615,40 @@ private fun RoomPicker(
                 if (step != null) {
                     when (val options = picker.options) {
                         null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = iris.iris, trackColor = iris.chip)
-                        is ScrapeResult.TrustedData -> LazyColumn(
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
-                            contentPadding = PaddingValues(vertical = 3.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            items(options.data, key = { it.id }) { option ->
-                                LiquidButton(
-                                    onClick = { onSelect(option) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    primary = false,
-                                    shape = CouiShape(13.dp, 2.5f),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                ) {
-                                    Text(option.name, modifier = Modifier.weight(1f))
-                                    Icon(Icons.Rounded.ChevronRight, null, modifier = Modifier.size(17.dp))
+                        is ScrapeResult.TrustedData -> {
+                            val orderedOptions = remember(options.data, step, selectedCampus) {
+                                if (step == RoomStep.CAMPUS || step == RoomStep.BUILDING) {
+                                    CampusDirectory.prioritizeDormOptionsForCampus(options.data, selectedCampus)
+                                } else {
+                                    options.data
+                                }
+                            }
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
+                                contentPadding = PaddingValues(vertical = 3.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                items(orderedOptions, key = { it.id }) { option ->
+                                    val isCurrentCampus = (step == RoomStep.CAMPUS || step == RoomStep.BUILDING) &&
+                                        CampusDirectory.matchesDormOptionForCampus(option.name, selectedCampus)
+                                    LiquidButton(
+                                        onClick = { onSelect(option) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        primary = false,
+                                        shape = CouiShape(13.dp, 2.5f),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(option.name, modifier = Modifier.weight(1f))
+                                        if (isCurrentCampus) {
+                                            Text(
+                                                text = "当前校区",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = iris.iris,
+                                                modifier = Modifier.padding(end = 4.dp),
+                                            )
+                                        }
+                                        Icon(Icons.Rounded.ChevronRight, null, modifier = Modifier.size(17.dp))
+                                    }
                                 }
                             }
                         }

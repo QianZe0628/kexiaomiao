@@ -109,12 +109,20 @@ internal class PushNotifications @Inject constructor(@ApplicationContext private
                 NotificationManager.IMPORTANCE_DEFAULT,
                 silent = true,
             )
+            create(
+                PushContract.CHANNEL_FOCUS,
+                "自习专注计时",
+                "番茄钟与自由专注的实时进度通知",
+                NotificationManager.IMPORTANCE_LOW,
+                silent = true,
+            )
         }
 
         fun sanitizeChannel(channel: String?): String = when (channel) {
             PushContract.CHANNEL_COURSE, PushContract.CHANNEL_EXAM,
             PushContract.CHANNEL_POWER, PushContract.CHANNEL_DIGEST, PushContract.CHANNEL_CHARGERS,
-            PushContract.CHANNEL_WAKEUP_ALARM, PushContract.CHANNEL_DDL, PushContract.CHANNEL_CHARGE_LIVE -> channel
+            PushContract.CHANNEL_WAKEUP_ALARM, PushContract.CHANNEL_DDL, PushContract.CHANNEL_CHARGE_LIVE,
+            PushContract.CHANNEL_FOCUS -> channel
             else -> PushContract.CHANNEL_COURSE
         }
 

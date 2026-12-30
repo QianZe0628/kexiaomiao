@@ -56,9 +56,7 @@ class ClassroomRepository @Inject constructor(
                 return@withContext ScrapeResult.TrustedEmpty(now, "no_campuses")
             }
 
-            val campus = requestedCampus?.takeIf { it in campuses }
-                ?: campuses.firstOrNull { it.contains("开元") }
-                ?: campuses.first()
+            val campus = CampusDirectory.matchClassroomCampus(campuses, requestedCampus)
             val encCampus = URLEncoder.encode(campus, "UTF-8").replace("+", "%20")
 
             val (buildingsRes, weeksRes) = coroutineScope {

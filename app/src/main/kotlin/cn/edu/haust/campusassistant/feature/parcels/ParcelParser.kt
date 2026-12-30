@@ -1,5 +1,6 @@
 package cn.edu.haust.campusassistant.feature.parcels
 
+import cn.edu.haust.scraper.campusmap.MapCampusId
 import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
@@ -58,11 +59,11 @@ internal object ParcelParser {
     }
 
     private fun station(text: String): String = when {
-        "西苑" in text -> when {
+        "西苑" in text || "49号" in text || "南院南门" in text || "南院东北角" in text || "西苑天桥" in text -> when {
             "南门" in text || "体育馆" in text -> "西苑南门"
             "东北角" in text || "网球场" in text -> "西苑东北角"
             "西侧" in text || "10号" in text -> "西苑西侧"
-            "49号" in text || "北院" in text -> "西苑北院"
+            "49号" in text || "北院" in text || "天桥" in text -> "西苑北院"
             else -> "西苑"
         }
         "嘉园" in text -> "嘉园"
@@ -71,6 +72,23 @@ internal object ParcelParser {
         "乾园" in text || "乾元" in text -> if ("小木屋" in text) "乾园小木屋" else "乾园"
         "开元" in text -> "开元"
         else -> ""
+    }
+
+    fun stationCampus(station: String): MapCampusId? {
+        val norm = normalized(station)
+        return when {
+            "西苑" in norm || "南院" in norm || "北院" in norm || "49号" in norm -> MapCampusId.XIYUAN
+            "开元" in norm || "嘉园" in norm || "菁园" in norm || "乾园" in norm || "乾元" in norm -> MapCampusId.KAIYUAN
+            else -> null
+        }
+    }
+
+    fun sampleSmsForCampus(campus: MapCampusId): String = when (campus) {
+        MapCampusId.XIYUAN -> listOf(
+            "【菜鸟驿站】您的包裹已到河科大西苑49号菜鸟驿站（天桥南侧），请凭取件码 8-3-2046 及时领取。",
+            "【顺丰速运】您的快件已存放至西苑南门体育馆旁驿站，取件码 SF5192，请下课后顺路取件。",
+        ).joinToString("\n")
+        MapCampusId.KAIYUAN -> sampleParcelSms
     }
 
     private fun brand(text: String): String = when {

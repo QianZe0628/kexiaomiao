@@ -1,9 +1,11 @@
 package cn.edu.haust.campusassistant.feature.electricity
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import cn.edu.haust.campusassistant.core.database.AppPreferencesDataStore
 import cn.edu.haust.campusassistant.core.database.ElectricityBalanceCache
+import cn.edu.haust.campusassistant.core.push.PushPrefsBridge
 import cn.edu.haust.campusassistant.data.ElectricityRepository
 import cn.edu.haust.campusassistant.data.ElectricityRepository.RoomStep
 import cn.edu.haust.scraper.electricity.AirconSelection
@@ -11,6 +13,7 @@ import cn.edu.haust.scraper.electricity.DormOption
 import cn.edu.haust.scraper.electricity.DormRoomSelection
 import cn.edu.haust.scraper.model.ScrapeResult
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.Job
@@ -35,6 +38,7 @@ data class ElectricityCardState(
     val roomLabel: String? = null,
     val balance: ScrapeResult<ElectricityReading>? = null,
     val loading: Boolean = false,
+    val trend: ElectricityTrendSummary? = null,
 )
 
 data class ElectricityPickerState(
@@ -56,9 +60,11 @@ data class ElectricityUiState(
 
 @HiltViewModel
 class ElectricityViewModel @Inject constructor(
+    @ApplicationContext context: Context,
     private val repository: ElectricityRepository,
     private val preferences: AppPreferencesDataStore,
 ) : ViewModel() {
+    private val appContext = context.applicationContext
     private val _state = MutableStateFlow(ElectricityUiState())
     val state = _state.asStateFlow()
 
@@ -83,8 +89,12 @@ class ElectricityViewModel @Inject constructor(
     fun refresh(kind: ElectricityKind) {
         val room = bindings[kind] ?: return
         val identity = settings ?: return
+        val roomJson = if (kind == ElectricityKind.AIRCON) identity.airconJson else identity.dormJson
+        val existingTrend = ElectricityTrendCalculator.analyze(
+            ElectricityTrendStore.readSamples(appContext, identity.username, kind, roomJson),
+        )
         balanceJobs[kind]?.cancel()
-        setCard(kind, ElectricityCardState(room.label, loading = true))
+        setCard(kind, ElectricityCardState(room.label, loading = true, trend = existingTrend))
         balanceJobs[kind] = viewModelScope.launch {
             val balance = when (kind) {
                 ElectricityKind.LIGHTING -> repository.fetchDormBalance(room.toDorm()).toReading {
@@ -94,14 +104,35 @@ class ElectricityViewModel @Inject constructor(
                     ElectricityReading(it.roomLabel, it.remainKwh, it.remainYuan)
                 }
             }
-            setCard(kind, ElectricityCardState(room.label, balance))
+            val reading = (balance as? ScrapeResult.TrustedData)?.data
+            val updatedTrend = if (reading != null && identity.username.isNotBlank()) {
+                val samples = ElectricityTrendStore.recordSample(
+                    context = appContext,
+                    username = identity.username,
+                    kind = kind,
+                    roomJson = roomJson,
+                    kwh = reading.kwh,
+                    yuan = reading.yuan,
+                )
+                ElectricityTrendCalculator.analyze(samples)
+            } else existingTrend
+
+            setCard(kind, ElectricityCardState(room.label, balance, trend = updatedTrend))
+            if (reading != null) {
+                PushPrefsBridge.maybeNotifyLowElectricity(
+                    context = appContext,
+                    meterKey = if (kind == ElectricityKind.AIRCON) "aircon" else "dorm",
+                    meterLabel = kind.title,
+                    roomLabel = reading.roomLabel.ifBlank { room.label },
+                    remainKwh = reading.kwh,
+                )
+            }
             if (balance is ScrapeResult.TrustedData || balance is ScrapeResult.TrustedEmpty) {
-                val reading = (balance as? ScrapeResult.TrustedData)?.data
                 val isAircon = kind == ElectricityKind.AIRCON
                 try {
                     preferences.cacheElectricityBalance(
                         username = identity.username,
-                        roomJson = if (isAircon) identity.airconJson else identity.dormJson,
+                        roomJson = roomJson,
                         isAircon = isAircon,
                         balance = reading?.let {
                             ElectricityBalanceCache(it.yuan?.takeIf(Double::isFinite), it.kwh?.takeIf(Double::isFinite))

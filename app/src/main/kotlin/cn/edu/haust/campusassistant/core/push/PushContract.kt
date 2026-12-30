@@ -13,6 +13,7 @@ object PushContract {
     const val CHANNEL_WAKEUP_ALARM = "haust_wakeup_alarm"
     const val CHANNEL_DDL = "haust_ddl_alert"
     const val CHANNEL_CHARGE_LIVE = "haust_charge_live"
+    const val CHANNEL_FOCUS = "haust_focus"
 
     private const val PREFIX = "cn.edu.haust.campusassistant."
     const val ACTION_FIRE_PUSH = PREFIX + "ACTION_FIRE_PUSH"
@@ -48,5 +49,8 @@ object PushContract {
     const val CHARGE_LIVE_NOTIFICATION_ID = 20260950
     const val CHARGE_NOTIFY_BASE_ID = 20260960
     const val TEST_NOTIFICATION_ID = 20260988
+    const val GRADE_RADAR_NOTIFICATION_ID = 20260991
+    const val NOTICE_KEYWORD_NOTIFICATION_ID = 20260992
+    const val FOCUS_NOTIFICATION_ID = 20260993
     const val ALARM_CLOCK_SHOW_REQ = 20260999
 }

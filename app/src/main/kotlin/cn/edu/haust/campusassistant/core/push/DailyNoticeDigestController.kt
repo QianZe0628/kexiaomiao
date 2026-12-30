@@ -130,13 +130,30 @@ internal class DailyNoticeDigestController @Inject constructor(
             return record(NoticeDigestResult(outcome), manual)
         }
 
-        val shown = target.take(5)
-        val body = buildString {
-            append(shown.joinToString("\n") { "· [${it.sourceName}] ${it.title}" })
-            if (target.size > shown.size) append("\n… 等共 ${target.size} 条通知，点击查看全部")
+        val keywords = cn.edu.haust.campusassistant.feature.notices.NoticeKeywordAlertStore.readMirroredKeywords(context)
+        val sortedTarget = if (keywords.isEmpty()) target else target.sortedByDescending { item ->
+            cn.edu.haust.campusassistant.feature.notices.NoticeKeywordMatcher
+                .matchedKeywords(item.title, item.sourceName, keywords).isNotEmpty()
         }
-        val title = if (manual && fresh.isEmpty()) "校园通知午报（预览最近 ${shown.size} 条）"
-        else "校园通知午报 · 新增 ${target.size} 条"
+        val shown = sortedTarget.take(5)
+        val keywordHitCount = if (keywords.isEmpty()) 0 else sortedTarget.count { item ->
+            cn.edu.haust.campusassistant.feature.notices.NoticeKeywordMatcher
+                .matchedKeywords(item.title, item.sourceName, keywords).isNotEmpty()
+        }
+        val body = buildString {
+            append(shown.joinToString("\n") { item ->
+                val hits = cn.edu.haust.campusassistant.feature.notices.NoticeKeywordMatcher
+                    .matchedKeywords(item.title, item.sourceName, keywords)
+                val prefix = if (hits.isNotEmpty()) "★[${hits.first()}] " else ""
+                "· $prefix[${item.sourceName}] ${item.title}"
+            })
+            if (sortedTarget.size > shown.size) append("\n… 等共 ${sortedTarget.size} 条通知，点击查看全部")
+        }
+        val title = when {
+            keywordHitCount > 0 -> "校园通知午报 · 命中订阅 $keywordHitCount 条（共 ${sortedTarget.size} 条）"
+            manual && fresh.isEmpty() -> "校园通知午报（预览最近 ${shown.size} 条）"
+            else -> "校园通知午报 · 新增 ${sortedTarget.size} 条"
+        }
         if (!post(title, body)) return record(NoticeDigestResult(NoticeDigestOutcome.NOTIFICATIONS_BLOCKED), manual)
         if (!manual) {
             val keys = (pushed + fresh.map { it.key }).toList().takeLast(200)

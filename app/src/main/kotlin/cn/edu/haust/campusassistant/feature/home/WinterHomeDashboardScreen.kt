@@ -4,9 +4,11 @@ import android.content.Context
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,8 +52,11 @@ import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.WorkspacePremium
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.NorthEast
@@ -65,6 +71,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,12 +92,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.edu.haust.campusassistant.core.database.AppSettings
+import cn.edu.haust.campusassistant.core.designsystem.HapticKind
 import cn.edu.haust.campusassistant.core.designsystem.IosDivider
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
@@ -100,6 +111,7 @@ import cn.edu.haust.campusassistant.core.designsystem.WinterIconTile
 import cn.edu.haust.campusassistant.core.designsystem.WinterPanel
 import cn.edu.haust.campusassistant.core.designsystem.WinterPanelShape
 import cn.edu.haust.campusassistant.core.designsystem.WinterSectionHeader
+import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.core.designsystem.rememberWinterCampusBitmap
 import cn.edu.haust.campusassistant.core.designsystem.rememberWinterColors
 import cn.edu.haust.campusassistant.core.designsystem.winterPressScale
@@ -125,11 +137,53 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlinx.coroutines.delay
 
-private const val EXAM_SPRINT_KEY = "haust.ui.examSprint.v1"
 private val homeDateFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA)
 
+internal const val MIN_HOME_PINNED_TOOLS = 4
+internal const val MAX_HOME_PINNED_TOOLS = 12
+
+internal val DEFAULT_HOME_TOOL_IDS = listOf(
+    "schedule",
+    "classrooms",
+    "grades",
+    "fitness",
+    "food",
+    "assistant",
+    "parcels",
+    "mentors",
+)
+
+private val ALL_HOME_TOOL_IDS = DEFAULT_HOME_TOOL_IDS + listOf(
+    "focus_mode",
+    "map_3d",
+    "exams",
+    "course_alarm",
+    "ddl_alert",
+    "guide",
+    "eams_sync",
+    "chargers",
+    "notices",
+    "electricity",
+)
+
+internal const val EXAM_SPRINT_KEY = "haust.ui.examSprint.v1"
+
+internal fun resolveHomePinnedToolIds(savedIds: List<String>): List<String> {
+    if (savedIds.isEmpty()) return DEFAULT_HOME_TOOL_IDS
+    val valid = savedIds.filter { it in ALL_HOME_TOOL_IDS }.distinct().take(MAX_HOME_PINNED_TOOLS)
+    if (valid.size >= MIN_HOME_PINNED_TOOLS) return valid
+    val filled = valid.toMutableList()
+    for (fallback in DEFAULT_HOME_TOOL_IDS) {
+        if (filled.size >= MIN_HOME_PINNED_TOOLS) break
+        if (fallback !in filled) filled += fallback
+    }
+    return filled
+}
+
 private data class HomeToolItem(
+    val id: String,
     val label: String,
+    val subtitle: String,
     val icon: ImageVector,
     val tint: Color,
     val onClick: () -> Unit,
@@ -288,7 +342,7 @@ internal fun resolveHomeNextAgenda(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun WinterHomeDashboardScreen(
     data: CampusSnapshot,
@@ -309,7 +363,6 @@ fun WinterHomeDashboardScreen(
     onOpenNoticesTab: () -> Unit,
     onOpenChaoxingTab: () -> Unit,
     onOpenGradesTab: () -> Unit,
-    onOpenResources: () -> Unit = {},
     onOpenChargersTab: () -> Unit,
     onOpenSchedule: () -> Unit,
     onOpenClassrooms: () -> Unit,
@@ -317,6 +370,7 @@ fun WinterHomeDashboardScreen(
     onOpenFitness: () -> Unit,
     onOpenFood: () -> Unit,
     onOpenAssistant: () -> Unit,
+    onOpenTermReport: (() -> Unit)? = null,
     onOpenParcels: () -> Unit,
     onOpenMentors: () -> Unit,
     onOpenUjing: () -> Unit,
@@ -324,10 +378,13 @@ fun WinterHomeDashboardScreen(
     onOpenElectricity: () -> Unit,
     onOpenElectives: () -> Unit,
     onOpenEvaluation: () -> Unit = {},
+    onOpenFocus: () -> Unit = {},
     onOpenGuide: () -> Unit,
+    onUpdatePinnedTools: ((List<String>) -> Unit)? = null,
     onLocateCampusBuilding: (campus: MapCampusId, building: String) -> Unit = { _, _ -> onOpenMap() },
 ) {
     val context = LocalContext.current
+    val haptics = rememberNativeHaptics()
     val iris = IrisKeepsake.palette
     val colors = rememberWinterColors()
     val dark = LocalIsDarkTheme.current
@@ -351,6 +408,19 @@ fun WinterHomeDashboardScreen(
     var showTermReport by rememberSaveable { mutableStateOf(false) }
     var showCourseAlarm by rememberSaveable { mutableStateOf(false) }
     var showDdlSheet by rememberSaveable { mutableStateOf(false) }
+    var toolEditToast by remember { mutableStateOf<String?>(null) }
+
+    var localPinnedToolIds by remember { mutableStateOf(resolveHomePinnedToolIds(settings.homePinnedToolIds)) }
+    LaunchedEffect(settings.homePinnedToolIds) {
+        localPinnedToolIds = resolveHomePinnedToolIds(settings.homePinnedToolIds)
+    }
+
+    fun commitPinnedTools(nextIds: List<String>, feedback: String? = null) {
+        val normalized = resolveHomePinnedToolIds(nextIds)
+        localPinnedToolIds = normalized
+        onUpdatePinnedTools?.invoke(if (normalized == DEFAULT_HOME_TOOL_IDS) emptyList() else normalized)
+        if (feedback != null) toolEditToast = feedback
+    }
 
     val signedIn = data.username.isNotBlank() && !data.authExpired
     val todayClasses = remember(data.courses.items, today, week) {
@@ -422,18 +492,45 @@ fun WinterHomeDashboardScreen(
         )
     }
 
-    val coreTools = remember(colors) {
+    val allHomeTools = remember(colors, signedIn) {
         listOf(
-            HomeToolItem("课表", Icons.Outlined.CalendarToday, colors.blue, onOpenSchedule),
-            HomeToolItem("空教室", Icons.Outlined.MeetingRoom, colors.mint, onOpenClassrooms),
-            HomeToolItem("成绩绩点", Icons.Outlined.WorkspacePremium, colors.lilac, onOpenGradesTab),
-            HomeToolItem("体测", Icons.Outlined.FitnessCenter, colors.coral, onOpenFitness),
-            HomeToolItem("今天吃啥", Icons.Outlined.Restaurant, colors.amber, onOpenFood),
-            HomeToolItem("AI 对话", Icons.Outlined.AutoAwesome, colors.violet, onOpenAssistant),
-            HomeToolItem("取件码", Icons.Outlined.QrCode2, colors.sky, onOpenParcels),
-            HomeToolItem("导师查询", Icons.Outlined.PersonSearch, colors.pink, onOpenMentors),
+            HomeToolItem("schedule", "课表", "周课表与教室一键定位", Icons.Outlined.CalendarToday, colors.blue, onOpenSchedule),
+            HomeToolItem("classrooms", "空教室", "实时筛选空闲教学楼教室", Icons.Outlined.MeetingRoom, colors.mint, onOpenClassrooms),
+            HomeToolItem("grades", "成绩绩点", "加权绩点试算与公选进度", Icons.Outlined.WorkspacePremium, colors.lilac, onOpenGradesTab),
+            HomeToolItem("fitness", "体测", "体测评分标准与成绩记录", Icons.Outlined.FitnessCenter, colors.coral, onOpenFitness),
+            HomeToolItem("food", "今天吃啥", "两校区食堂与美食转盘", Icons.Outlined.Restaurant, colors.amber, onOpenFood),
+            HomeToolItem("assistant", "AI 对话", "科小喵离线与流式问答", Icons.Outlined.AutoAwesome, colors.violet, onOpenAssistant),
+            HomeToolItem("parcels", "取件码", "本地加密粘贴识别取件码", Icons.Outlined.QrCode2, colors.sky, onOpenParcels),
+            HomeToolItem("mentors", "导师查询", "21 学院 1,181 位导师信息", Icons.Outlined.PersonSearch, colors.pink, onOpenMentors),
+            HomeToolItem("focus_mode", "自习专注", "番茄钟、勿扰联动与合成白噪音", Icons.Outlined.Timer, colors.lilac, onOpenFocus),
+            HomeToolItem("map_3d", "3D 校园导览", "西苑 / 开元双校区实景地图", Icons.Outlined.Map, colors.blue, onOpenMap),
+            HomeToolItem("exams", "考试安排", "学习通与教务统一考试中心", Icons.AutoMirrored.Outlined.EventNote, colors.coral, onOpenExams),
+            HomeToolItem("course_alarm", "课表闹钟", "早八防迟到真响铃闹钟", Icons.Outlined.AccessAlarm, colors.blue) { showCourseAlarm = true },
+            HomeToolItem("ddl_alert", "3h DDL 强提醒", "学习通截止前 3 小时强提醒", Icons.Outlined.WarningAmber, colors.coral) { showDdlSheet = true },
+            HomeToolItem("guide", "生存指北", "河科大生活攻略与常见问题", Icons.Outlined.MenuBook, colors.mint, onOpenGuide),
+            HomeToolItem(
+                "eams_sync",
+                if (signedIn) "同步教务" else "登录教务",
+                if (signedIn) "一键刷新课表、成绩与考试" else "登录河科大统一身份认证",
+                Icons.Outlined.Refresh,
+                colors.sky,
+            ) {
+                if (signedIn) onRefresh() else onLogin()
+            },
+            HomeToolItem("chargers", "校园充电", "电瓶车充电桩实时空闲端口", Icons.Outlined.EvStation, colors.mint, onOpenChargersTab),
+            HomeToolItem("notices", "校园消息", "教务处与各学院公告筛选", Icons.Outlined.Notifications, colors.amber, onOpenNoticesTab),
+            HomeToolItem("electricity", "宿舍电费", "宿舍照明与空调余额查询", Icons.Outlined.Bolt, colors.amber, onOpenElectricity),
         )
     }
+    val toolById = remember(allHomeTools) { allHomeTools.associateBy(HomeToolItem::id) }
+    val pinnedTools = remember(localPinnedToolIds, toolById) {
+        localPinnedToolIds.mapNotNull(toolById::get)
+    }
+    val availableMoreTools = remember(allHomeTools, localPinnedToolIds) {
+        val pinnedSet = localPinnedToolIds.toSet()
+        allHomeTools.filter { it.id !in pinnedSet }
+    }
+    val isToolsCustomized = localPinnedToolIds != DEFAULT_HOME_TOOL_IDS
 
     val campusProfile = remember(selectedCampus) { CampusDirectory.profile(selectedCampus) }
     val powerSummary = remember(settings.dormBalance, settings.airconBalance, campusProfile) {
@@ -491,7 +588,7 @@ fun WinterHomeDashboardScreen(
             }
         }
 
-        // 3. 常用工具 (4x2 Clean Icon Grid)
+        // 3. 常用工具 (可自定义增删排序的 4 列快捷网格)
         item(key = "tools_section") {
             Column(
                 modifier = Modifier
@@ -500,56 +597,185 @@ fun WinterHomeDashboardScreen(
                     .padding(top = 0.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                WinterSectionHeader(
-                    title = "常用工具",
-                    actionLabel = "全部",
-                    onAction = { showAllToolsSheet = true },
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 1.dp)
+                        .heightIn(min = 32.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "常用工具",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 17.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
+                        ),
+                        color = iris.ink,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.blue.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    toolEditToast = null
+                                    showAllToolsSheet = true
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = colors.blue,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = "自定义",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.blue,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    toolEditToast = null
+                                    showAllToolsSheet = true
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "全部",
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.blue,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.blue,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+                val showTrailingAddTile = pinnedTools.size < MAX_HOME_PINNED_TOOLS && pinnedTools.size % 4 != 0
+                val gridCells: List<HomeToolItem?> = if (showTrailingAddTile) pinnedTools + listOf(null) else pinnedTools
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    coreTools.chunked(4).forEach { rowTools ->
+                    gridCells.chunked(4).forEach { rowTools ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             rowTools.forEach { tool ->
-                                val interaction = remember { MutableInteractionSource() }
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .winterPressScale(interaction)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable(
-                                            interactionSource = interaction,
-                                            indication = null,
-                                            role = Role.Button,
-                                            onClick = tool.onClick,
-                                        )
-                                        .padding(vertical = 2.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                                ) {
-                                    WinterIconTile(
-                                        tint = tool.tint,
-                                        size = 48.dp,
-                                        cornerRadius = 16.dp,
+                                if (tool != null) {
+                                    val interaction = remember { MutableInteractionSource() }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .winterPressScale(interaction)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .combinedClickable(
+                                                interactionSource = interaction,
+                                                indication = null,
+                                                role = Role.Button,
+                                                onClick = tool.onClick,
+                                                onLongClick = {
+                                                    haptics.perform(HapticKind.TICK)
+                                                    toolEditToast = "长按可自定义首页工具顺序或增删功能"
+                                                    showAllToolsSheet = true
+                                                },
+                                            )
+                                            .padding(vertical = 2.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
-                                        Icon(
-                                            imageVector = tool.icon,
-                                            contentDescription = null,
+                                        WinterIconTile(
                                             tint = tool.tint,
-                                            modifier = Modifier.size(23.dp),
+                                            size = 48.dp,
+                                            cornerRadius = 16.dp,
+                                        ) {
+                                            Icon(
+                                                imageVector = tool.icon,
+                                                contentDescription = null,
+                                                tint = tool.tint,
+                                                modifier = Modifier.size(23.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = tool.label,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                            fontWeight = FontWeight.Medium,
+                                            color = iris.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    Text(
-                                        text = tool.label,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                                        fontWeight = FontWeight.Medium,
-                                        color = iris.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                } else {
+                                    val interaction = remember { MutableInteractionSource() }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .winterPressScale(interaction)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable(
+                                                interactionSource = interaction,
+                                                indication = null,
+                                                role = Role.Button,
+                                                onClick = {
+                                                    toolEditToast = null
+                                                    showAllToolsSheet = true
+                                                },
+                                            )
+                                            .padding(vertical = 2.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                                    ) {
+                                        Surface(
+                                            modifier = Modifier.size(48.dp),
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = if (dark) Color(0xFF1A253E) else iris.card,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                colors.blue.copy(alpha = 0.28f),
+                                            ),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Add,
+                                                    contentDescription = "添加首页工具",
+                                                    tint = colors.blue,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "添加工具",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.blue,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
+                            repeat(4 - rowTools.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
@@ -974,7 +1200,9 @@ fun WinterHomeDashboardScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(role = Role.Button) { showTermReport = true }
+                            .clickable(role = Role.Button) {
+                                onOpenTermReport?.invoke() ?: run { showTermReport = true }
+                            }
                             .padding(horizontal = 16.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1013,60 +1241,6 @@ fun WinterHomeDashboardScreen(
     }
 
     if (showAllToolsSheet) {
-        val extraTools = listOf(
-            HomeToolItem("河科汇资料专区", Icons.Outlined.MenuBook, colors.lilac) {
-                showAllToolsSheet = false
-                onOpenResources()
-            },
-            HomeToolItem("3D 校园导览", Icons.Outlined.Map, colors.blue) {
-                showAllToolsSheet = false
-                onOpenMap()
-            },
-            HomeToolItem("考试安排", Icons.AutoMirrored.Outlined.EventNote, colors.coral) {
-                showAllToolsSheet = false
-                onOpenExams()
-            },
-            HomeToolItem("选课中心", Icons.Outlined.Checklist, colors.violet) {
-                showAllToolsSheet = false
-                onOpenElectives()
-            },
-            HomeToolItem("期末评教", Icons.Outlined.RateReview, colors.sky) {
-                showAllToolsSheet = false
-                onOpenEvaluation()
-            },
-            HomeToolItem("宿舍电费", Icons.Outlined.Bolt, colors.amber) {
-                showAllToolsSheet = false
-                onOpenElectricity()
-            },
-            HomeToolItem("校园消息", Icons.Outlined.Notifications, colors.sky) {
-                showAllToolsSheet = false
-                onOpenNoticesTab()
-            },
-            HomeToolItem("充电桩空位", Icons.Outlined.EvStation, colors.mint) {
-                showAllToolsSheet = false
-                onOpenChargersTab()
-            },
-            HomeToolItem("课表闹钟", Icons.Outlined.AccessAlarm, colors.blue) {
-                showAllToolsSheet = false
-                showCourseAlarm = true
-            },
-            HomeToolItem("3h DDL 强提醒", Icons.Outlined.WarningAmber, colors.coral) {
-                showAllToolsSheet = false
-                showDdlSheet = true
-            },
-            HomeToolItem("生存指北", Icons.Outlined.MenuBook, colors.mint) {
-                showAllToolsSheet = false
-                onOpenGuide()
-            },
-            HomeToolItem("学期小报告", Icons.Outlined.BarChart, colors.lilac) {
-                showAllToolsSheet = false
-                showTermReport = true
-            },
-            HomeToolItem(if (signedIn) "同步教务" else "登录教务", Icons.Outlined.Refresh, colors.sky) {
-                showAllToolsSheet = false
-                if (signedIn) onRefresh() else onLogin()
-            },
-        )
         ModalBottomSheet(
             onDismissRequest = { showAllToolsSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1078,65 +1252,309 @@ fun WinterHomeDashboardScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "全部校园工具",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = iris.ink,
-                    )
-                    WinterCircleIconButton(
-                        icon = Icons.Rounded.Close,
-                        contentDescription = "关闭",
-                        onClick = { showAllToolsSheet = false },
-                        size = 34.dp,
-                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "更多校园工具",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = iris.ink,
+                        )
+                        Text(
+                            text = "首页已展示 ${pinnedTools.size} / $MAX_HOME_PINNED_TOOLS 项 · 点击工具直接打开",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = iris.grey,
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isToolsCustomized) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.blue.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        haptics.perform(HapticKind.CLICK)
+                                        commitPinnedTools(DEFAULT_HOME_TOOL_IDS, "已恢复首页默认 8 项工具")
+                                    },
+                            ) {
+                                Text(
+                                    text = "恢复默认",
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.blue,
+                                )
+                            }
+                        }
+                        WinterCircleIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "关闭",
+                            onClick = { showAllToolsSheet = false },
+                            size = 34.dp,
+                        )
+                    }
                 }
-                Text(
-                    text = "常用 8 项已固定在首页，这里收录了河科大 3D 校园导览、选课中心、电费、课表闹钟与生存指北等全部官方能力。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = iris.grey,
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    (coreTools + extraTools).chunked(4).forEach { row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            row.forEach { item ->
-                                Column(
+
+                toolEditToast?.let { note ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.blue.copy(alpha = 0.13f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = note,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.blue,
+                        )
+                    }
+                }
+
+                // Section 1: 未在首页的工具（可一键添加到首页）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "可添加到首页",
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = iris.ink,
+                        )
+                        Text(
+                            text = if (pinnedTools.size >= MAX_HOME_PINNED_TOOLS) {
+                                "首页已满 $MAX_HOME_PINNED_TOOLS 项，可先移出再添"
+                            } else {
+                                "点右侧「+ 添加」常驻首页"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = iris.grey,
+                        )
+                    }
+
+                    if (availableMoreTools.isEmpty()) {
+                        WinterPanel(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "所有工具均已添加到首页展示。",
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = iris.grey,
+                            )
+                        }
+                    } else {
+                        WinterPanel(modifier = Modifier.fillMaxWidth()) {
+                            availableMoreTools.forEachIndexed { idx, item ->
+                                if (idx > 0) IosDivider(startIndent = 64.dp, endIndent = 0.dp)
+                                val canAdd = pinnedTools.size < MAX_HOME_PINNED_TOOLS
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(11.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable(role = Role.Button) {
+                                                showAllToolsSheet = false
+                                                item.onClick()
+                                            }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(11.dp),
+                                    ) {
+                                        WinterIconTile(tint = item.tint, size = 38.dp, cornerRadius = 12.dp) {
+                                            Icon(item.icon, null, tint = item.tint, modifier = Modifier.size(19.dp))
+                                        }
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                            Text(
+                                                text = item.label,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = iris.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = item.subtitle,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                                color = iris.grey,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (canAdd) colors.blue.copy(alpha = 0.14f) else colors.soft,
+                                        modifier = Modifier
+                                            .semantics { contentDescription = "添加${item.label}到首页" }
+                                            .clip(CircleShape)
+                                            .clickable(enabled = canAdd, role = Role.Button) {
+                                                haptics.perform(HapticKind.CONFIRM)
+                                                commitPinnedTools(
+                                                    localPinnedToolIds + item.id,
+                                                    "已将「${item.label}」添加到首页",
+                                                )
+                                            },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = null,
+                                                tint = if (canAdd) colors.blue else iris.grey,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = if (canAdd) "添加到首页" else "已满",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (canAdd) colors.blue else iris.grey,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Section 2: 已在首页展示（支持上移排序与移出）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "已在首页展示（${pinnedTools.size}/$MAX_HOME_PINNED_TOOLS）",
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = iris.ink,
+                        )
+                        Text(
+                            text = "至少保留 $MIN_HOME_PINNED_TOOLS 项",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = iris.grey,
+                        )
+                    }
+
+                    WinterPanel(modifier = Modifier.fillMaxWidth()) {
+                        pinnedTools.forEachIndexed { idx, item ->
+                            if (idx > 0) IosDivider(startIndent = 62.dp, endIndent = 0.dp)
+                            val canRemove = pinnedTools.size > MIN_HOME_PINNED_TOOLS
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable(role = Role.Button) {
                                             showAllToolsSheet = false
                                             item.onClick()
                                         }
-                                        .padding(vertical = 4.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    WinterIconTile(tint = item.tint, size = 46.dp, cornerRadius = 15.dp) {
-                                        Icon(item.icon, null, tint = item.tint, modifier = Modifier.size(22.dp))
+                                    WinterIconTile(tint = item.tint, size = 36.dp, cornerRadius = 11.dp) {
+                                        Icon(item.icon, null, tint = item.tint, modifier = Modifier.size(18.dp))
                                     }
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(
+                                            text = item.label,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = iris.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "首页第 ${idx + 1} 位 · ${item.subtitle}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = iris.grey,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (idx > 0) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.soft,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .semantics { contentDescription = "上移${item.label}" }
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button) {
+                                                haptics.perform(HapticKind.TICK)
+                                                val mutable = localPinnedToolIds.toMutableList()
+                                                val prev = mutable[idx - 1]
+                                                mutable[idx - 1] = mutable[idx]
+                                                mutable[idx] = prev
+                                                commitPinnedTools(mutable, "已将「${item.label}」前移到第 $idx 位")
+                                            },
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowUpward,
+                                                contentDescription = null,
+                                                tint = iris.ink,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (canRemove) colors.coral.copy(alpha = 0.13f) else colors.soft,
+                                    modifier = Modifier
+                                        .semantics { contentDescription = "将${item.label}移出首页" }
+                                        .clip(CircleShape)
+                                        .clickable(enabled = canRemove, role = Role.Button) {
+                                            haptics.perform(HapticKind.CLICK)
+                                            commitPinnedTools(
+                                                localPinnedToolIds.filterNot { it == item.id },
+                                                "已将「${item.label}」移出首页",
+                                            )
+                                        },
+                                ) {
                                     Text(
-                                        text = item.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = iris.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        text = if (canRemove) "移出" else "保留",
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (canRemove) colors.coral else iris.grey,
                                     )
                                 }
                             }
-                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }

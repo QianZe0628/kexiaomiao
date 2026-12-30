@@ -86,7 +86,7 @@ private fun fmtForecastCredit(value: Double): String =
     else String.format(Locale.ROOT, "%.1f", value)
 
 internal fun gradeTrialKey(grade: GradeItem): String =
-    "${grade.semester}|${grade.courseName}|${grade.credits}|${grade.scoreText}"
+    "${grade.semester}|${grade.courseCode}|${grade.courseName}|${grade.credits}|${grade.scoreText}"
 
 internal data class GpaTotals(val credits: Double, val termPoints: Double, val rawPoints: Double) {
     val gpa: Double? get() = if (credits > 0) roundGpa(termPoints / credits) else null
@@ -351,7 +351,7 @@ internal fun ForecastSummary(
                             color = iris.slate,
                         )
                         Surface(
-                            modifier = Modifier.width(68.dp).height(30.dp),
+                            modifier = Modifier.width(76.dp).height(54.dp),
                             shape = RoundedCornerShape(10.dp),
                             color = iris.ground,
                             border = BorderStroke(
@@ -372,8 +372,11 @@ internal fun ForecastSummary(
                                         fontFeatureSettings = "tnum",
                                     ),
                                     cursorBrush = SolidColor(iris.iris),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                                    modifier = Modifier.fillMaxSize().semantics { contentDescription = "输入目标 GPA" }.padding(horizontal = 6.dp),
+                                    decorationBox = { inner ->
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { inner() }
+                                    },
                                 )
                             }
                         }
@@ -583,6 +586,7 @@ internal fun ForecastCourseCard(
                 ) {
                     Text("学分", style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp), color = iris.slate)
                     CompactNumInput(
+                        label = "${row.name}学分",
                         value = row.creditText,
                         onValueChange = { onChange(row.copy(creditText = decimalEntry(it, 2, 20))) },
                         placeholder = "0",
@@ -596,6 +600,7 @@ internal fun ForecastCourseCard(
                 ) {
                     Text("预计分", style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp), color = iris.slate)
                     CompactNumInput(
+                        label = "${row.name}预计分",
                         value = row.scoreText,
                         onValueChange = { onChange(row.copy(scoreText = decimalEntry(it, 3, 100))) },
                         placeholder = "85",
@@ -626,6 +631,7 @@ internal fun ForecastCourseCard(
 
 @Composable
 private fun CompactNumInput(
+    label: String,
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -655,8 +661,8 @@ private fun CompactNumInput(
                     fontFeatureSettings = "tnum",
                 ),
                 cursorBrush = SolidColor(iris.iris),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
                 decorationBox = { inner ->
                     Box {
                         if (value.isEmpty()) {
