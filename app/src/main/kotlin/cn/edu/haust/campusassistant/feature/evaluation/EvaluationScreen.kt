@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -292,6 +293,7 @@ fun generateDefaultEvaluationComments(rows: List<EvaluationRowUi>): Map<String, 
 fun EvaluationRouteScreen(
     loggedIn: Boolean,
     bottomPadding: Dp = 24.dp,
+    authSessionVersion: Int = 0,
     onBack: () -> Unit,
     onLogin: () -> Unit,
     onOpenElectives: (() -> Unit)? = null,
@@ -333,6 +335,14 @@ fun EvaluationRouteScreen(
 
     LaunchedEffect(loggedIn) {
         loadForm()
+    }
+
+    var handledAuthVersion by remember { mutableIntStateOf(authSessionVersion) }
+    LaunchedEffect(authSessionVersion) {
+        if (authSessionVersion != handledAuthVersion) {
+            handledAuthVersion = authSessionVersion
+            if (loggedIn) loadForm()
+        }
     }
 
     EvaluationScreen(

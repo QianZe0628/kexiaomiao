@@ -168,7 +168,7 @@ class SchoolHttpClient(
 
         private val authRouter = WebVpnRouter()
         private val vpnLoginPath = Regex("/(?:auth\\.htm|login(?:\\.html?)?|portal(?:[/.-].*)?)?")
-        private val eamsLoginPath = Regex("/eams/(?:login(?:ext)?|caslogin)(?:\\.[a-z0-9]+)?")
+        private val eamsLoginPath = Regex("/eams/(?:login(?:ext)?|caslogin|sso/login)(?:\\.[a-z0-9]+)?")
         private val passwordInput = Regex("""<input\s+[^>]*\btype\s*=\s*["']?password\b""", RegexOption.IGNORE_CASE)
         private val casForm = Regex("""\b(?:name\s*=\s*["']?execution\b|id\s*=\s*["']?casLoginForm\b)""", RegexOption.IGNORE_CASE)
         private val vpnForm = Regex("""<form\s+[^>]*\baction\s*=\s*["'][^"']*/?auth\.htm(?:[?"'])""", RegexOption.IGNORE_CASE)
@@ -179,11 +179,11 @@ class SchoolHttpClient(
             if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null ||
                 !authRouter.isAllowedAuthHost(host)
             ) return false
-            val path = uri.path.orEmpty().lowercase(Locale.ROOT).trimEnd('/').ifEmpty { "/" }
+            val path = uri.path.orEmpty().substringBefore(';').lowercase(Locale.ROOT).trimEnd('/').ifEmpty { "/" }
 
             when (host) {
                 CampusService.CAS.directHost, CampusService.CAS.webVpnHost ->
-                    if (path == "/cas/login" || path == "/login") return true
+                    if (path == "/cas/login" || path == "/authserver/login" || path == "/login") return true
                 "vpn.haust.edu.cn", "webvpn.haust.edu.cn" -> if (vpnLoginPath.matches(path)) return true
                 CampusService.EAMS.directHost, CampusService.EAMS.webVpnHost -> if (eamsLoginPath.matches(path)) return true
                 "passport2.chaoxing.com" -> if (path == "/login" || path == "/fanyalogin" || path == "/mlogin") return true

@@ -22,6 +22,8 @@ import cn.edu.haust.campusassistant.data.ChaoxingRepository
 import cn.edu.haust.campusassistant.data.ChargerRepository
 import cn.edu.haust.campusassistant.data.ClassroomRepository
 import cn.edu.haust.campusassistant.data.UpdateCheckResult
+import cn.edu.haust.campusassistant.feature.electives.EamsElectivesClient
+import cn.edu.haust.campusassistant.feature.evaluation.EamsEvaluationClient
 import cn.edu.haust.campusassistant.feature.map.CampusMapRepository
 import cn.edu.haust.campusassistant.feature.profile.ProfileDiagnosticLog
 import cn.edu.haust.campusassistant.feature.profile.ProfileUpdateState
@@ -60,6 +62,8 @@ data class CampusLoginState(
     val submitting: Boolean = false,
     val statusText: String? = null,
     val error: String? = null,
+    val hasSavedPassword: Boolean = false,
+    val savedUsername: String = "",
 )
 
 class AutomatedWebAuth(
@@ -112,7 +116,15 @@ class MainShellViewModel @Inject constructor(
     val webAuth = webAuthState.asStateFlow()
     private val updateState = MutableStateFlow(ProfileUpdateState())
     internal val update = updateState.asStateFlow()
+    private val authSessionVersionState = MutableStateFlow(0)
+    val authSessionVersion = authSessionVersionState.asStateFlow()
     internal val profileDiagnosticLog = ProfileDiagnosticLog()
+
+    private fun notifyAuthSessionRefreshed() {
+        EamsElectivesClient.onAuthSessionRefreshed()
+        EamsEvaluationClient.onAuthSessionRefreshed()
+        authSessionVersionState.update { it + 1 }
+    }
 
     private var work: Job? = null
     private var interactive: InteractiveLogin? = null
@@ -178,6 +190,7 @@ class MainShellViewModel @Inject constructor(
         when (outcome) {
             is SchoolLoginOutcome.Success -> {
                 profileDiagnosticLog.recordNote("auth", "silent relogin ok (okHttp)")
+                notifyAuthSessionRefreshed()
                 refreshData(showResult = showResultOnComplete)
             }
             is SchoolLoginOutcome.NeedsInteractiveAuth -> {
@@ -255,6 +268,17 @@ class MainShellViewModel @Inject constructor(
         if (activity.value.changingAccount) return
         cancelSilentWebAuthIfActive()
         loginState.value = CampusLoginState(visible = true, username = data.value.username)
+        viewModelScope.launch {
+            val savedUser = repository.readSavedSchoolUsername() ?: return@launch
+            loginState.update { cur ->
+                if (!cur.visible) cur
+                else cur.copy(
+                    username = cur.username.ifBlank { savedUser },
+                    hasSavedPassword = true,
+                    savedUsername = savedUser,
+                )
+            }
+        }
     }
 
     fun closeLogin() {
@@ -274,22 +298,41 @@ class MainShellViewModel @Inject constructor(
         cancelSilentWebAuthIfActive()
         if (!login.value.visible || login.value.submitting || webAuth.value != null) return
         val trimmed = username.trim()
-        if (trimmed.isBlank() || password.isEmpty()) {
+        val useSavedPassword = password.isEmpty() && login.value.hasSavedPassword && trimmed == login.value.savedUsername
+        if (trimmed.isBlank() || (password.isEmpty() && !useSavedPassword)) {
             loginState.update { it.copy(error = "请输入学号和密码") }
             return
         }
-        loginState.update { it.copy(username = trimmed, submitting = true, statusText = "正在连接统一身份认证…", error = null) }
+        loginState.update {
+            it.copy(
+                username = trimmed,
+                submitting = true,
+                statusText = if (useSavedPassword) "正在使用已记住密码认证…" else "正在连接统一身份认证…",
+                error = null,
+            )
+        }
         replaceWork {
             var keepSubmitting = false
             try {
-                val result = repository.login(trimmed, password, remember)
+                val effectivePassword = if (useSavedPassword) {
+                    repository.readSavedSchoolCredentials(trimmed)?.password.orEmpty()
+                } else {
+                    password
+                }
+                if (effectivePassword.isEmpty()) {
+                    loginState.update {
+                        it.copy(error = "未读取到已记住的密码，请重新输入", hasSavedPassword = false)
+                    }
+                    return@replaceWork
+                }
+                val result = repository.login(trimmed, effectivePassword, remember)
                 if (result is SchoolLoginOutcome.NeedsInteractiveAuth) {
                     keepSubmitting = true
-                    interactive = InteractiveLogin(trimmed, if (remember) password else "", remember, silent = false)
+                    interactive = InteractiveLogin(trimmed, if (remember) effectivePassword else "", remember, silent = false)
                     loginState.update { it.copy(statusText = result.reason.ifBlank { "正在自动通过校园网关认证…" }) }
                     webAuthState.value = AutomatedWebAuth(
                         startUrl = result.startUrl,
-                        credentials = SavedCredentials(trimmed, password),
+                        credentials = SavedCredentials(trimmed, effectivePassword),
                         idToken = result.idToken,
                         silentOnly = false,
                     )
@@ -378,6 +421,7 @@ class MainShellViewModel @Inject constructor(
                         if (pending.silent) {
                             if (outcome is SchoolLoginOutcome.Success) {
                                 profileDiagnosticLog.recordNote("auth", "silent webview relogin ok")
+                                notifyAuthSessionRefreshed()
                                 if (pending.onSilentComplete != null) {
                                     pending.onSilentComplete.invoke(true)
                                 } else {
@@ -457,6 +501,7 @@ class MainShellViewModel @Inject constructor(
         when (result) {
             is SchoolLoginOutcome.Success -> {
                 loginState.value = CampusLoginState()
+                notifyAuthSessionRefreshed()
                 refreshData()
             }
             is SchoolLoginOutcome.InvalidCredentials -> loginState.update { it.copy(error = result.message) }
@@ -587,11 +632,21 @@ class MainShellViewModel @Inject constructor(
     fun consumeRoute() = push.consumePendingRoute()
     fun clearMessage() = activityState.update { it.copy(message = null) }
 
+    fun setUiStyle(style: cn.edu.haust.campusassistant.core.designsystem.UiStyle) =
+        updateSettings(requiresStableAccount = false) { preferences.setUiStyle(style) }
+
     fun setVisualEffectMode(mode: cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode) =
         updateSettings(requiresStableAccount = false) { preferences.setVisualEffectMode(mode.key) }
 
     fun setOnboardingCompleted(completed: Boolean) =
         updateSettings(requiresStableAccount = false) { preferences.setOnboardingCompleted(completed) }
+
+    fun syncPublicElectiveSelectionsInBackground(force: Boolean = false) {
+        if (data.value.username.isBlank() || data.value.authExpired) return
+        viewModelScope.launch {
+            runCatching { EamsElectivesClient.syncPublicElectiveSelectionsInMemory(force = force) }
+        }
+    }
 
     private suspend fun refreshData(showResult: Boolean = false) {
         activityState.update { it.copy(refreshing = true, message = null) }
@@ -601,6 +656,9 @@ class MainShellViewModel @Inject constructor(
                 profileDiagnosticLog.recordNote("auth", "refresh silent relogin switching to webview")
                 handleSilentAttempt(repository.trySilentAutoLogin(), showResultOnComplete = showResult)
                 return
+            }
+            if (!data.value.authExpired && data.value.username.isNotBlank()) {
+                syncPublicElectiveSelectionsInBackground(force = false)
             }
             if (showResult) {
                 val snapshot = data.value

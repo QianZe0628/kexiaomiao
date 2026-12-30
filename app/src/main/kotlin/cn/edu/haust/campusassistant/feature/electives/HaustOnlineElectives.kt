@@ -44,6 +44,10 @@ data class ElectiveCourse(
     val fromOtherRound: Boolean = false,
     val teachClass: String = "",
     val weeks: String = "",
+    val courseId: String = "",
+    val limitGrade: String = "",
+    val limitMajors: String = "",
+    val limitAdminclasses: String = "",
 )
 
 /**

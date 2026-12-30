@@ -8,6 +8,8 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.JsonObject
+import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -195,6 +197,15 @@ class ElectiveParityTest {
             service.reset()
             assertTrue(runCatching { pending.await() }.exceptionOrNull() is CancellationException)
             assertTrue(ElectiveSessionStore.roundElectedCourses.value.isEmpty())
+            val ref = cn.edu.haust.campusassistant.feature.academics.RoundElectedCourseRef(
+                code = "0611030", name = "职业发展", category = "就业指导类", credits = 2.0,
+                term = "2026-2027-2", lessonId = "99", profileId = "7",
+            )
+            ElectiveSessionStore.replaceRound("7", listOf(ref))
+            service.reset(clearSessionStore = false)
+            assertEquals(1, ElectiveSessionStore.roundElectedCourses.value.size)
+            service.reset(clearSessionStore = true)
+            assertTrue(ElectiveSessionStore.roundElectedCourses.value.isEmpty())
         } finally {
             service.reset()
         }
@@ -283,5 +294,272 @@ class ElectiveParityTest {
             timetableTerm = inferred,
         )
         assertFalse(annotated.single().hasConflict)
+    }
+
+    @Test
+    fun parsesLimitMapsHisCoursesSubstitutionsAndConflictConfig() = runBlocking {
+        val richPage = """
+            <h1>2026-2027学年2学期 全校课表选课</h1>
+            <script>
+              window.qrScriptSrc = "/eams/stdElectCourse!queryStdCount.action?profileId=99&projectId=1&semesterId=240";
+              var hisCourses = {};
+              hisCourses["c8619"] = "false";
+              hisCourses["c38889"] = "false";
+              hisCourses["c10104"] = "TAKING";
+              hisCourses["c9999"] = "true";
+              var courseSubstitutions = [{origins:{c8619:true},substitutes:{c9001:true}}];
+              var limitGradeMap = {};
+              limitGradeMap["353549"] = "2026,2026";
+              limitGradeMap["355105"] = "2026";
+              var limitMajorsMap = {};
+              limitMajorsMap["353549"] = "土木工程,土木工程";
+              limitMajorsMap["355105"] = "土木工程";
+              var limitAdminclassMap = {};
+              limitAdminclassMap["353549"] = "土木261,土木262,土木261";
+              limitAdminclassMap["355105"] = "土木261,土木262";
+              function init() {
+                return [
+                  "/eams",
+                  "99",
+                  electableIds,
+                  electedIds,
+                  preElectIds,
+                  hasOrderTextbookLessonIds,
+                  unWithdrawableLessonIds,
+                  { 1: "星期一", 7: "星期日" },
+                  {conflictTimeCount:0,checkType:true,isContinuous:true},
+                  false,
+                  hisCourses,
+                  courseSubstitutions
+                ];
+              }
+            </script>
+        """.trimIndent()
+        val parsed = EamsElectivesClient.parseDefaultPage(richPage, "99")
+        assertEquals("false", parsed.hisCourseStates["8619"])
+        assertEquals("TAKING", parsed.hisCourseStates["10104"])
+        assertEquals("true", parsed.hisCourseStates["9999"])
+        assertEquals(setOf("9001"), parsed.courseSubstitutions["8619"])
+        assertEquals(true, parsed.checkTimeConflict)
+        assertFalse(parsed.noRetake)
+        assertEquals("2026", parsed.limitGradeByLesson["353549"])
+        assertEquals("土木工程", parsed.limitMajorsByLesson["353549"])
+        assertEquals("土木261,土木262", parsed.limitAdminclassesByLesson["353549"])
+
+        val noConflictPage = richPage
+            .replace("{conflictTimeCount:0,checkType:true,isContinuous:true}", "false")
+            .replace(Regex("""false,(\s+)hisCourses"""), "true,$1hisCourses")
+        val parsedNoConflict = EamsElectivesClient.parseDefaultPage(noConflictPage, "99")
+        assertEquals(false, parsedNoConflict.checkTimeConflict)
+        assertTrue(parsedNoConflict.noRetake)
+
+        val catalogJs = """
+            var lessonJSONs = [
+              {id:353549,courseId:38889,no:'0912081.001',name:'理论力学C',code:'0912081',credits:3,courseTypeName:'基础教育课程平台',scheduled:true,arrangeInfo:[{weekDay:3,startUnit:5,endUnit:6,weeks:'1-12',rooms:'公教1-101'}]},
+              {id:355105,courseId:8619,no:'2812011.003',name:'大学物理B',code:'2812011',credits:4.5,courseTypeName:'基础教育课程平台',scheduled:true,arrangeInfo:[{weekDay:1,startUnit:3,endUnit:4,weeks:'1-16',rooms:'公教2-201'}]}
+            ];
+        """.trimIndent()
+        var now = 1L
+        val service = ElectiveService(EamsTransport { url, _, _, _ ->
+            when {
+                "!defaultPage." in url -> EamsHttpResponse(200, richPage)
+                "!data." in url -> EamsHttpResponse(200, catalogJs)
+                else -> EamsHttpResponse(200, "window.lessonId2Counts={};")
+            }
+        }, clock = { now })
+        try {
+            val first = service.fetchProfileCourses("99", force = true, reuseCatalog = false)
+            assertTrue(first.ok)
+            assertEquals("土木工程", first.courses.first { it.lessonId == "353549" }.limitMajors)
+            assertEquals("土木261,土木262", first.courses.first { it.lessonId == "353549" }.limitAdminclasses)
+            now += 50_000
+            val reused = service.fetchProfileCourses("99", force = false, reuseCatalog = true)
+            assertTrue(reused.ok)
+            assertEquals("土木工程", reused.courses.first { it.lessonId == "355105" }.limitMajors)
+            assertEquals("2026", reused.courses.first { it.lessonId == "355105" }.limitGrade)
+        } finally {
+            service.reset()
+        }
+    }
+
+    @Test
+    fun buildsRetakePlanExcludesPublicAndPassedAndRanksMajorFirst() {
+        val grades = listOf(
+            GradeItem("0912081", "理论力学C", "2025-2026-2", 3.0, "48", 48.0, 0.0, "基础教育课程平台", passed = false),
+            GradeItem("2812011", "大学物理B", "2025-2026-2", 4.5, "55", 55.0, 0.0, "基础教育课程平台", passed = false),
+            GradeItem("0411099", "网络空间安全概论", "2025-2026-2", 2.0, "0", 0.0, 0.0, "自然科学类", passed = false),
+            GradeItem("1012011", "高等数学A(1)", "2025-2026-1", 5.0, "50", 50.0, 0.0, "基础教育课程平台", passed = false),
+            GradeItem("1012011", "高等数学A(1)", "2025-2026-2", 5.0, "76", 76.0, 2.6, "基础教育课程平台", passed = true),
+        )
+        val courses = listOf(
+            ElectiveCourse(
+                lessonId = "e-major", no = "0912083.001", code = "0912083", name = "结构力学(1)",
+                credits = 4.0, teachers = "赵老师", category = "基础教育课程平台", publicBucket = null,
+                isPublicElective = false, campus = "开元校区", remark = "", scheduleText = "周一 1-2节",
+                slots = listOf(ElectiveSlot(1, listOf(1, 2), (1..16).toSet(), "公教1-101")),
+                isOnline = false, onlineLabel = "", limitCount = 60, stdCount = 40, elected = true,
+                courseId = "900", limitGrade = "2025", limitMajors = "土木工程", limitAdminclasses = "建工251,建工252",
+            ),
+            ElectiveCourse(
+                lessonId = "tm-other-a", no = "0912039.001", code = "0912039", name = "理论力学A",
+                credits = 5.0, teachers = "张老师", category = "基础教育课程平台", publicBucket = null,
+                isPublicElective = false, campus = "开元校区", remark = "", scheduleText = "周二 5-6节",
+                slots = listOf(ElectiveSlot(2, listOf(5, 6), (1..16).toSet(), "公教1-102")),
+                isOnline = false, onlineLabel = "", limitCount = 60, stdCount = 20, elected = false,
+                courseId = "12750", limitGrade = "2026", limitMajors = "工程力学", limitAdminclasses = "工力261",
+            ),
+            ElectiveCourse(
+                lessonId = "tm-civil", no = "0912081.001", code = "0912081", name = "理论力学C",
+                credits = 3.0, teachers = "王老师", category = "基础教育课程平台", publicBucket = null,
+                isPublicElective = false, campus = "开元校区", remark = "", scheduleText = "周三 5-6节",
+                slots = listOf(ElectiveSlot(3, listOf(5, 6), (1..12).toSet(), "公教2-101")),
+                isOnline = false, onlineLabel = "", limitCount = 100, stdCount = 60, elected = false,
+                courseId = "38889", limitGrade = "2026", limitMajors = "土木工程", limitAdminclasses = "土木261,土木262",
+            ),
+            ElectiveCourse(
+                lessonId = "phy-other-free", no = "2812011.018", code = "2812011", name = "大学物理B",
+                credits = 4.5, teachers = "刘老师", category = "基础教育课程平台", publicBucket = null,
+                isPublicElective = false, campus = "开元校区", remark = "", scheduleText = "周四 3-4节",
+                slots = listOf(ElectiveSlot(4, listOf(3, 4), (1..16).toSet(), "公教3-101")),
+                isOnline = false, onlineLabel = "", limitCount = 100, stdCount = 30, elected = false,
+                courseId = "8619", limitGrade = "2026", limitMajors = "计算机科学与技术", limitAdminclasses = "计算机261",
+            ),
+            ElectiveCourse(
+                lessonId = "phy-civil-conflict", no = "2812011.003", code = "2812011", name = "大学物理B",
+                credits = 4.5, teachers = "孙老师", category = "基础教育课程平台", publicBucket = null,
+                isPublicElective = false, campus = "开元校区", remark = "", scheduleText = "周一 1-2节",
+                slots = listOf(ElectiveSlot(1, listOf(1, 2), (1..16).toSet(), "公教2-202")),
+                isOnline = false, onlineLabel = "", limitCount = 100, stdCount = 50, elected = false,
+                courseId = "8619", limitGrade = "2026", limitMajors = "土木工程", limitAdminclasses = "土木261,土木262",
+            ),
+        )
+        val annotated = ElectivesEngine.annotateElectiveCourses(
+            courses = courses,
+            audit = PublicElectiveEngine.compute(grades),
+            grades = grades,
+            timetableCourses = emptyList(),
+            targetTerm = "2026-2027-2",
+            timetableTerm = "2026-2027-2",
+        )
+        val plan = ElectivesEngine.buildRetakePlan(
+            annotatedCourses = annotated,
+            grades = grades,
+            targetTerm = "2026-2027-2",
+            timetableTerm = "2026-2027-2",
+            checkTimeConflict = true,
+        )
+        assertEquals("土木工程", plan.inferredMajor)
+        assertEquals(listOf("大学物理B", "理论力学C"), plan.items.map { it.courseName })
+        assertTrue(plan.strictConflictCheck)
+
+        val physics = plan.items.first { it.courseName == "大学物理B" }
+        assertEquals("phy-civil-conflict", physics.recommended?.annotated?.course?.lessonId)
+        assertTrue(physics.recommended!!.matchesMajor)
+        assertTrue(physics.recommended!!.annotated.hasConflict)
+        assertEquals("phy-other-free", physics.candidates[1].annotated.course.lessonId)
+        assertFalse(physics.candidates[1].annotated.hasConflict)
+
+        val mechanics = plan.items.first { it.courseName == "理论力学C" }
+        assertEquals(listOf("tm-civil"), mechanics.candidates.map { it.annotated.course.lessonId })
+
+        val manual = ElectivesEngine.buildRetakePlan(
+            annotatedCourses = annotated,
+            grades = grades,
+            manualMajorFilter = "计算机",
+        )
+        assertEquals("phy-other-free", manual.items.first { it.courseName == "大学物理B" }.recommended?.annotated?.course?.lessonId)
+
+        val searchMajor = ElectivesEngine.filterAndSortElectiveCourses(
+            annotated,
+            ElectiveFilterState(tab = ElectiveTab.MAJOR, query = "土木261"),
+        )
+        assertEquals(setOf("tm-civil", "phy-civil-conflict"), searchMajor.map { it.course.lessonId }.toSet())
+    }
+
+    @Test
+    fun retakePlanTracksElectedStatusAndSuggestsWholeSchoolRound() {
+        val grades = listOf(
+            GradeItem("0912081", "理论力学C", "2025-2026-2", 3.0, "45", 45.0, 0.0, "基础教育课程平台", passed = false),
+            GradeItem("2812011", "大学物理B", "2025-2026-2", 4.5, "50", 50.0, 0.0, "基础教育课程平台", passed = false),
+            GradeItem("0912099", "材料力学", "2025-2026-2", 4.0, "52", 52.0, 0.0, "基础教育课程平台", passed = false),
+        )
+        val courses = listOf(
+            ElectiveCourse(
+                lessonId = "tm-1", no = "0912081.001", code = "0912081", name = "理论力学C",
+                credits = 3.0, teachers = "王老师", category = "基础教育课程平台", publicBucket = null,
+                isPublicElective = false, campus = "开元校区", remark = "", scheduleText = "",
+                slots = emptyList(), isOnline = false, onlineLabel = "", limitCount = 80, stdCount = 40,
+                elected = true, courseId = "38889", limitMajors = "土木工程",
+            ),
+            ElectiveCourse(
+                lessonId = "phy-1", no = "2812011.003", code = "2812011", name = "大学物理B",
+                credits = 4.5, teachers = "孙老师", category = "基础教育课程平台", publicBucket = null,
+                isPublicElective = false, campus = "开元校区", remark = "", scheduleText = "",
+                slots = emptyList(), isOnline = false, onlineLabel = "", limitCount = 80, stdCount = 40,
+                elected = false, courseId = "8619", limitMajors = "土木工程",
+            ),
+            ElectiveCourse(
+                lessonId = "mat-1", no = "0912099.001", code = "0912099", name = "材料力学",
+                credits = 4.0, teachers = "李老师", category = "基础教育课程平台", publicBucket = null,
+                isPublicElective = false, campus = "开元校区", remark = "", scheduleText = "",
+                slots = emptyList(), isOnline = false, onlineLabel = "", limitCount = 80, stdCount = 40,
+                elected = false, courseId = "7777", limitMajors = "土木工程",
+            ),
+        )
+        val annotated = ElectivesEngine.annotateElectiveCourses(
+            courses = courses,
+            audit = PublicElectiveEngine.compute(grades),
+            grades = grades,
+            timetableCourses = emptyList(),
+        )
+        val plan = ElectivesEngine.buildRetakePlan(
+            annotatedCourses = annotated,
+            grades = grades,
+            hisCourseStates = mapOf("7777" to "TAKING"),
+        )
+        assertEquals(RetakeStatus.ELECTED_THIS_ROUND, plan.items.first { it.courseName == "理论力学C" }.status)
+        assertEquals(RetakeStatus.IN_PROGRESS, plan.items.first { it.courseName == "材料力学" }.status)
+        assertEquals(RetakeStatus.PENDING, plan.items.first { it.courseName == "大学物理B" }.status)
+        assertEquals(1, plan.pendingCount)
+        assertEquals(1, plan.electedCount)
+        assertEquals(listOf("大学物理B"), plan.batchTargets.map { it.first.courseName })
+
+        val publicOnly = ElectiveProfile("1", "2026-2027学年2学期 公选课选课", "2026-2027-2", "", "", true, "")
+        val majorClass = ElectiveProfile("2", "2026-2027学年2学期 班级课表选课", "2026-2027-2", "", "", true, "")
+        val wholeSchool = ElectiveProfile("3", "2026-2027学年2学期 全校课表选课", "2026-2027-2", "", "", true, "")
+        val retakeRound = ElectiveProfile("4", "2026-2027学年2学期 重修选课", "2026-2027-2", "", "", true, "")
+        assertEquals("4", ElectivesEngine.findPreferredRetakeProfile(listOf(publicOnly, majorClass, wholeSchool, retakeRound), "1")?.id)
+        assertEquals("3", ElectivesEngine.findPreferredRetakeProfile(listOf(publicOnly, majorClass, wholeSchool), "1")?.id)
+        assertEquals("2", ElectivesEngine.findPreferredRetakeProfile(listOf(publicOnly, majorClass), "1")?.id)
+        assertNull(ElectivesEngine.findPreferredRetakeProfile(listOf(publicOnly), "1"))
+        assertNull(ElectivesEngine.findPreferredRetakeProfile(listOf(publicOnly, majorClass, wholeSchool), "3"))
+        assertEquals("4", ElectivesEngine.findPreferredRetakeProfile(listOf(publicOnly, majorClass, wholeSchool, retakeRound), "3")?.id)
+    }
+
+    @Test
+    fun mergeEamsCookieHeaderPreservesValidDuplicateJsessionIdOrder() {
+        val harOrder = "semester.id=622; JSESSIONID=VALID.node1; sdp_user_token=tok; GSESSIONID=VALID.node1; SERVERNAME=c1; JSESSIONID=STALE.node1"
+        val merged = mergeEamsCookieHeader(harOrder, emptyList())
+        assertEquals(harOrder, merged)
+
+        val staleFirst = "semester.id=622; JSESSIONID=STALE.node1; sdp_user_token=tok; GSESSIONID=VALID.node1; SERVERNAME=c1; JSESSIONID=VALID.node1"
+        val promoted = mergeEamsCookieHeader(staleFirst, emptyList())
+        assertEquals(
+            "semester.id=622; JSESSIONID=VALID.node1; sdp_user_token=tok; GSESSIONID=VALID.node1; SERVERNAME=c1; JSESSIONID=STALE.node1",
+            promoted,
+        )
+
+        val url = "https://jwgl-haust-edu-cn-s.haust.edu.cn/eams/stdElectCourse.action".toHttpUrl()
+        val moduleRoot = Cookie.parse(url, "JSESSIONID=ROOTMOD.node1; Path=/; Secure")!!
+        val moduleEams = Cookie.parse(url, "JSESSIONID=EAMSMOD.node1; Path=/eams; Secure")!!
+        val extraMod = Cookie.parse(url, "semester.id=623; Path=/eams; Secure")!!
+        val overridden = mergeEamsCookieHeader(
+            "JSESSIONID=VALID.node1; GSESSIONID=VALID.node1; JSESSIONID=STALE.node1",
+            listOf(moduleRoot, moduleEams, extraMod),
+        )
+        assertEquals(
+            "JSESSIONID=EAMSMOD.node1; GSESSIONID=VALID.node1; JSESSIONID=STALE.node1; semester.id=623",
+            overridden,
+        )
     }
 }

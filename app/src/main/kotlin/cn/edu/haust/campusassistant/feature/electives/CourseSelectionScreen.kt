@@ -99,6 +99,9 @@ import cn.edu.haust.campusassistant.feature.academics.PublicElectiveSource
 import cn.edu.haust.campusassistant.feature.academics.RoundElectedCourseRef
 import com.itos.coui.shape.CouiShape
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 // 严格仅保存在内存；禁止写入 SharedPreferences / DataStore / Room / 文件
@@ -142,6 +145,13 @@ private fun fmtElectiveCredit(value: Double): String =
 private fun cleanProfileLabel(raw: String): String {
     val trimmed = raw.trim().replace(Regex(""">+$"""), "").trim()
     return if (trimmed.isEmpty() || JUNK_PROFILE_NAME.matches(raw.trim())) "" else trimmed
+}
+
+private val TERM_PREFIX_REGEX = Regex("""^\s*20\d{2}\s*[-–/]\s*20\d{2}\s*(?:学年)?\s*第?\s*[12一二]\s*学期?\s*""")
+
+private fun shortProfileLabel(name: String): String {
+    val cleaned = cleanProfileLabel(name)
+    return cleaned.replace(TERM_PREFIX_REGEX, "").trim().ifBlank { cleaned }
 }
 
 private fun displayProfileLabels(profiles: List<ElectiveProfile>): List<Pair<ElectiveProfile, String>> {
@@ -198,6 +208,7 @@ fun CourseSelectionScreen(
     data: CampusSnapshot,
     bottomPadding: Dp,
     initialBucket: PublicElectiveBucketId? = null,
+    authSessionVersion: Int = 0,
     onLogin: () -> Unit,
     onOpenEvaluation: (() -> Unit)? = null,
     onRefreshGrades: (() -> Unit)? = null,
@@ -211,14 +222,25 @@ fun CourseSelectionScreen(
     val roundElected by ElectiveSessionStore.roundElectedCourses.collectAsStateWithLifecycle()
 
     var loadingProfiles by remember { mutableStateOf(false) }
+    var profilesJob by remember { mutableStateOf<Job?>(null) }
+    var profilesSeq by remember { mutableIntStateOf(0) }
     var profiles by remember { mutableStateOf<List<ElectiveProfile>>(emptyList()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var profilesStatus by remember { mutableStateOf("idle") }
 
     var activeProfile by remember { mutableStateOf<ElectiveProfile?>(null) }
     var loadingCourses by remember { mutableStateOf(false) }
+    var loadJob by remember { mutableStateOf<Job?>(null) }
+    var loadSeq by remember { mutableIntStateOf(0) }
     var courses by remember { mutableStateOf<List<ElectiveCourse>>(emptyList()) }
     var otherElectedCourses by remember { mutableStateOf<List<ElectiveCourse>>(emptyList()) }
+    var hisCourseStates by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var courseSubstitutions by remember { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
+    var checkTimeConflict by remember { mutableStateOf<Boolean?>(null) }
+    var noRetake by remember { mutableStateOf(false) }
+    var manualMajorFilter by remember { mutableStateOf("") }
+    var batchProgress by remember { mutableStateOf<String?>(null) }
+    var pendingBatchTargets by remember { mutableStateOf<List<Pair<RetakeCoursePlan, RetakeCandidate>>?>(null) }
     var termCreditLimit by remember { mutableStateOf<Double?>(null) }
     var termCreditsElected by remember { mutableStateOf<Double?>(null) }
     var baselineElectedCredits by remember { mutableDoubleStateOf(0.0) }
@@ -262,15 +284,24 @@ fun CourseSelectionScreen(
         ElectiveSessionStore.replaceRound(profile.id, electedRefs)
     }
 
-    fun applyCourseResponse(profile: ElectiveProfile, res: ElectiveDataResponse) {
+    fun applyCourseResponse(
+        profile: ElectiveProfile,
+        res: ElectiveDataResponse,
+        onRetry: (() -> Unit)? = null,
+    ) {
         coursesStatus = res.status
         courseNote = res.message.takeIf(String::isNotBlank)
         if (res.ok) {
             courses = res.courses
             otherElectedCourses = res.otherElectedCourses
+            hisCourseStates = res.hisCourseStates
+            courseSubstitutions = res.courseSubstitutions
+            checkTimeConflict = res.checkTimeConflict
+            noRetake = res.noRetake
             termCreditLimit = res.termCreditLimit
             termCreditsElected = res.termCreditsElected
             baselineElectedCredits = res.courses.filter { it.elected || it.preElected }.sumOf { it.credits }
+            if (profilesStatus == "auth_required") profilesStatus = "ok"
             syncSessionStore(profile, res.courses, res.otherElectedCourses)
             if (res.message.isNotBlank()) {
                 banner = ElectiveBannerUi(
@@ -282,56 +313,150 @@ fun CourseSelectionScreen(
             }
         } else if (res.authRequired) {
             profilesStatus = "auth_required"
+        } else if (res.status != "eval_required" && res.status != "not_open") {
+            banner = ElectiveBannerUi(
+                isError = true,
+                text = res.message.ifBlank { "加载该轮次课程失败，请稍后重试" },
+                actionLabel = if (onRetry != null) "重试" else null,
+                onAction = onRetry,
+            )
         }
     }
 
     fun loadProfileCourses(profile: ElectiveProfile, force: Boolean = false, reuseCatalog: Boolean = false) {
+        val switchingProfile = activeProfile?.id != profile.id
+        val seq = ++loadSeq
+        loadJob?.cancel()
         activeProfile = profile
         if (!reuseCatalog) {
             loadingCourses = true
             courseNote = null
             banner = null
+            if (switchingProfile) {
+                courses = emptyList()
+                otherElectedCourses = emptyList()
+                hisCourseStates = emptyMap()
+                courseSubstitutions = emptyMap()
+                checkTimeConflict = null
+                noRetake = false
+                coursesStatus = "loading"
+            } else if (coursesStatus == "auth_required") {
+                coursesStatus = "loading"
+            }
         }
-        scope.launch {
-            val res = EamsElectivesClient.fetchProfileCourses(profile.id, force = force, reuseCatalog = reuseCatalog)
-            applyCourseResponse(profile, res)
-            if (!reuseCatalog) loadingCourses = false
+        loadJob = scope.launch {
+            try {
+                val res = try {
+                    EamsElectivesClient.fetchProfileCourses(profile.id, force = force, reuseCatalog = reuseCatalog)
+                } catch (ce: CancellationException) {
+                    if (!coroutineContext.isActive || seq != loadSeq) throw ce
+                    EamsElectivesClient.fetchProfileCourses(profile.id, force = true, reuseCatalog = false)
+                }
+                if (seq == loadSeq && activeProfile?.id == profile.id) {
+                    applyCourseResponse(profile, res, onRetry = { loadProfileCourses(profile, force = true) })
+                }
+            } catch (ce: CancellationException) {
+                if (coroutineContext.isActive && seq == loadSeq && activeProfile?.id == profile.id) {
+                    coursesStatus = "error"
+                    banner = ElectiveBannerUi(
+                        isError = true,
+                        text = "教务会话已刷新，本轮课程加载中断，请点击重试",
+                        actionLabel = "重试",
+                        onAction = { loadProfileCourses(profile, force = true) },
+                    )
+                } else {
+                    throw ce
+                }
+            } finally {
+                if (seq == loadSeq && !reuseCatalog) {
+                    loadingCourses = false
+                }
+            }
         }
     }
 
     fun loadProfiles(force: Boolean = false) {
-        if (!signedIn || loadingProfiles) return
+        if (!signedIn) return
+        val seq = ++profilesSeq
+        profilesJob?.cancel()
         loadingProfiles = true
         statusMessage = null
         profilesStatus = "loading"
+        if (coursesStatus == "auth_required") coursesStatus = "idle"
         banner = null
-        scope.launch {
-            val res = EamsElectivesClient.fetchProfiles(force = force)
-            profiles = res.profiles
-            profilesStatus = res.status
-            statusMessage = res.message.takeIf(String::isNotBlank)
-            loadingProfiles = false
-            if (res.ok && res.profiles.isNotEmpty()) {
-                val keep = activeProfile?.let { cur -> res.profiles.firstOrNull { it.id == cur.id } }
-                val target = keep
-                    ?: res.profiles.firstOrNull { it.open && Regex("公选|通识").containsMatchIn(it.name) }
-                    ?: res.profiles.firstOrNull { it.open }
-                    ?: res.profiles.first()
-                loadProfileCourses(target, force = force)
+        profilesJob = scope.launch {
+            try {
+                val res = try {
+                    EamsElectivesClient.fetchProfiles(force = force)
+                } catch (ce: CancellationException) {
+                    if (!coroutineContext.isActive || seq != profilesSeq) throw ce
+                    EamsElectivesClient.fetchProfiles(force = true)
+                }
+                if (seq != profilesSeq) return@launch
+                profiles = res.profiles
+                profilesStatus = res.status
+                statusMessage = res.message.takeIf(String::isNotBlank)
+                if (res.ok && res.profiles.isNotEmpty()) {
+                    val keep = activeProfile?.let { cur -> res.profiles.firstOrNull { it.id == cur.id } }
+                    val target = keep
+                        ?: res.profiles.firstOrNull { it.open && Regex("公选|通识").containsMatchIn(it.name) }
+                        ?: res.profiles.firstOrNull { it.open }
+                        ?: res.profiles.first()
+                    loadProfileCourses(target, force = force)
+                }
+            } catch (ce: CancellationException) {
+                if (coroutineContext.isActive && seq == profilesSeq) {
+                    profilesStatus = "error"
+                    statusMessage = "教务会话已刷新，请点击右上角刷新重试"
+                } else {
+                    throw ce
+                }
+            } finally {
+                if (seq == profilesSeq) loadingProfiles = false
             }
         }
     }
 
     LaunchedEffect(data.username) {
+        profilesJob?.cancel()
+        profilesSeq++
+        loadingProfiles = false
+        profilesStatus = "idle"
+        loadJob?.cancel()
+        loadSeq++
+        loadingCourses = false
+        coursesStatus = "idle"
         activeProfile = null
         courses = emptyList()
         otherElectedCourses = emptyList()
+        hisCourseStates = emptyMap()
+        courseSubstitutions = emptyMap()
+        checkTimeConflict = null
+        noRetake = false
+        manualMajorFilter = ""
+        batchProgress = null
+        pendingBatchTargets = null
         profiles = emptyList()
         termCreditLimit = null
         termCreditsElected = null
         baselineElectedCredits = 0.0
         banner = null
         if (signedIn) loadProfiles(force = false)
+    }
+
+    var handledAuthVersion by remember { mutableIntStateOf(authSessionVersion) }
+    LaunchedEffect(authSessionVersion) {
+        if (authSessionVersion != handledAuthVersion) {
+            handledAuthVersion = authSessionVersion
+            if (signedIn) {
+                loadJob?.cancel()
+                loadSeq++
+                loadingCourses = false
+                coursesStatus = "idle"
+                banner = null
+                loadProfiles(force = true)
+            }
+        }
     }
 
     val liveAudit = remember(data.grades.items, data.courses.items, timetableTerm, roundElected) {
@@ -362,6 +487,39 @@ fun CourseSelectionScreen(
             timetableTerm = timetableTerm,
             otherElectedCourses = otherElectedCourses,
         )
+    }
+
+    val retakePlan = remember(
+        annotated,
+        data.grades.items,
+        data.courses.items,
+        otherElectedCourses,
+        hisCourseStates,
+        courseSubstitutions,
+        activeRoundTerm,
+        timetableTerm,
+        checkTimeConflict,
+        activeProfile?.notice,
+        noRetake,
+        manualMajorFilter,
+    ) {
+        ElectivesEngine.buildRetakePlan(
+            annotatedCourses = annotated,
+            grades = data.grades.items,
+            timetableCourses = data.courses.items,
+            otherElectedCourses = otherElectedCourses,
+            hisCourseStates = hisCourseStates,
+            courseSubstitutions = courseSubstitutions,
+            targetTerm = activeRoundTerm,
+            timetableTerm = timetableTerm,
+            checkTimeConflict = checkTimeConflict,
+            profileNotice = activeProfile?.notice.orEmpty(),
+            noRetake = noRetake,
+            manualMajorFilter = manualMajorFilter,
+        )
+    }
+    val suggestedRetakeProfile = remember(profiles, activeProfile?.id) {
+        ElectivesEngine.findPreferredRetakeProfile(profiles, activeProfile?.id)
     }
 
     val currentRoundCredits = remember(annotated) {
@@ -441,6 +599,95 @@ fun CourseSelectionScreen(
         }
     }
 
+    fun executeBatchRetake(targets: List<Pair<RetakeCoursePlan, RetakeCandidate>>) {
+        val prof = activeProfile ?: return
+        if (operatingId != null || batchProgress != null || targets.isEmpty()) return
+        banner = null
+        scope.launch {
+            var successCount = 0
+            val failures = mutableListOf<String>()
+            var abortedByGate = false
+            try {
+                for ((idx, pair) in targets.withIndex()) {
+                    val (plan, candidate) = pair
+                    val lessonId = candidate.annotated.course.lessonId
+                    operatingId = lessonId
+                    batchProgress = "正在提交 (${idx + 1}/${targets.size})：${plan.courseName}…"
+                    val res = EamsElectivesClient.operateCourse(prof.id, lessonId, true)
+                    when {
+                        res.ok -> {
+                            successCount++
+                            courses = courses.map {
+                                if (it.lessonId == lessonId) it.copy(elected = true) else it
+                            }
+                            syncSessionStore(prof, courses, otherElectedCourses)
+                        }
+                        res.authRequired -> {
+                            abortedByGate = true
+                            profilesStatus = "auth_required"
+                            banner = ElectiveBannerUi(
+                                isError = true,
+                                text = res.message.ifBlank { "教务登录已过期，请重新登录" },
+                                actionLabel = "重新登录",
+                                onAction = onLogin,
+                            )
+                            break
+                        }
+                        res.captchaRequired -> {
+                            abortedByGate = true
+                            pendingDialog = PendingElectiveDialog.Captcha(res.message, prof.enterUrl)
+                            break
+                        }
+                        res.status == "eval_required" -> {
+                            abortedByGate = true
+                            coursesStatus = "eval_required"
+                            banner = ElectiveBannerUi(
+                                isError = false,
+                                text = res.message.ifBlank { "请先完成本学期终结性评教" },
+                                actionLabel = if (onOpenEvaluation != null) "去完成评教" else "打开官方原页",
+                                onAction = { onOpenEvaluation?.invoke() ?: run { officialWebUrl = prof.enterUrl } },
+                            )
+                            break
+                        }
+                        res.status == "rate_limited" -> {
+                            failures += "${plan.courseName}：${res.message.ifBlank { "操作过于频繁" }.take(28)}"
+                            break
+                        }
+                        else -> {
+                            failures += "${plan.courseName}：${res.message.ifBlank { "教务拒绝" }.take(28)}"
+                        }
+                    }
+                }
+            } finally {
+                operatingId = null
+                batchProgress = null
+            }
+            if (!abortedByGate) {
+                if (successCount > 0) onRefreshCourses?.invoke()
+                val refreshed = EamsElectivesClient.fetchProfileCourses(prof.id, force = true, reuseCatalog = true)
+                if (activeProfile?.id == prof.id && refreshed.ok) {
+                    applyCourseResponse(prof, refreshed)
+                }
+                val summary = buildString {
+                    append("批量重修完成：成功 $successCount 门")
+                    if (failures.isNotEmpty()) {
+                        append("，未成功 ${failures.size} 门（")
+                        append(failures.take(3).joinToString("；"))
+                        if (failures.size > 3) append("…")
+                        append("）")
+                    }
+                }
+                haptics.perform(if (failures.isEmpty() && successCount > 0) HapticKind.CONFIRM else HapticKind.REJECT)
+                banner = ElectiveBannerUi(
+                    isError = failures.isNotEmpty() && successCount == 0,
+                    text = summary,
+                    actionLabel = if (failures.isNotEmpty()) "刷新已选课程" else null,
+                    onAction = if (failures.isNotEmpty()) ({ loadProfileCourses(prof, force = true, reuseCatalog = true) }) else null,
+                )
+            }
+        }
+    }
+
     fun handleCourseAction(item: AnnotatedElectiveCourse) {
         if (operatingId != null) return
         if (item.isSelected) {
@@ -485,6 +732,12 @@ fun CourseSelectionScreen(
         isNotOpen = isNotOpen,
         activeTab = activeTab,
         onTabChange = { activeTab = it },
+        retakePlan = retakePlan,
+        suggestedRetakeProfile = suggestedRetakeProfile,
+        manualMajorFilter = manualMajorFilter,
+        onManualMajorFilterChange = { manualMajorFilter = it },
+        batchProgress = batchProgress,
+        onBatchRetakeClick = { targets -> pendingBatchTargets = targets },
         selectedBucket = selectedBucket,
         onSelectBucket = { selectedBucket = it },
         onlyMissing = onlyMissing,
@@ -500,10 +753,15 @@ fun CourseSelectionScreen(
         query = query,
         onQueryChange = { query = it },
         bottomPadding = bottomPadding,
-        onSelectProfile = { prof -> if (activeProfile?.id != prof.id) loadProfileCourses(prof, force = false) },
+        onSelectProfile = { prof ->
+            if (activeProfile?.id != prof.id || (!loadingCourses && coursesStatus != "ok")) {
+                loadProfileCourses(prof, force = activeProfile?.id == prof.id)
+            }
+        },
         onRefresh = {
             val cur = activeProfile
-            if (cur != null) loadProfileCourses(cur, force = true) else loadProfiles(force = true)
+            if (cur != null && !isAuthRequired) loadProfileCourses(cur, force = true)
+            else loadProfiles(force = true)
         },
         onOpenPortal = { officialWebUrl = activeProfile?.enterUrl ?: EamsElectivesClient.PORTAL_URL },
         onLogin = onLogin,
@@ -536,6 +794,13 @@ fun CourseSelectionScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = iris.grey,
                             )
+                            if (checkTimeConflict == true) {
+                                Text(
+                                    "提示：当前轮次已开启时间冲突检查（一/二轮通常会被教务拦截；冲突重修课一般需等到第三轮/重修轮次选报）。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = iris.hueRose,
+                                )
+                            }
                         }
                     },
                     dismissButton = { LiquidButton("取消", { pendingDialog = null }, primary = false, height = 38.dp) },
@@ -640,6 +905,77 @@ fun CourseSelectionScreen(
         }
     }
 
+    pendingBatchTargets?.let { targets ->
+        val iris = IrisKeepsake.palette
+        val conflictCount = targets.count { it.second.annotated.hasConflict }
+        AlertDialog(
+            onDismissRequest = { pendingBatchTargets = null },
+            containerColor = iris.card,
+            title = { Text("确认一键顺序选入重修班", fontWeight = FontWeight.Bold, color = iris.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(
+                        "将依次向教务提交以下 ${targets.size} 门挂科课程的推荐教学班（每次请求自动间隔 1.2s）：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = iris.body,
+                    )
+                    targets.forEach { (plan, cand) ->
+                        val c = cand.annotated.course
+                        val audience = buildAudienceSummary(c)
+                        val seat = seatShortLabel(c)
+                        val tag = buildList {
+                            if (cand.isPreferredMajor) add("本专业推荐")
+                            if (cand.annotated.hasConflict) add("有冲突") else add("无冲突")
+                            add(seat)
+                        }.joinToString(" · ")
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(iris.chip)
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                "${plan.courseName}（${c.no.ifBlank { c.code }}）",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = iris.ink,
+                            )
+                            Text(
+                                listOf(c.teachers.ifBlank { "教师待定" }, audience).filter(String::isNotBlank).joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = iris.slate,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(tag, style = MaterialTheme.typography.labelSmall, color = if (cand.annotated.hasConflict) iris.hueRose else iris.iris)
+                        }
+                    }
+                    if (checkTimeConflict == true && conflictCount > 0) {
+                        Text(
+                            "注意：当前轮次开启严格时间冲突检查，其中 $conflictCount 门存在冲突，第一/二轮通常会被教务拦截，建议在第三轮/重修轮次提交。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = iris.hueRose,
+                        )
+                    }
+                }
+            },
+            dismissButton = { LiquidButton("取消", { pendingBatchTargets = null }, primary = false, height = 38.dp) },
+            confirmButton = {
+                LiquidButton(
+                    text = if (checkTimeConflict == true && conflictCount > 0) "仍要顺序尝试" else "确认顺序提交",
+                    onClick = {
+                        val list = targets
+                        pendingBatchTargets = null
+                        executeBatchRetake(list)
+                    },
+                    height = 38.dp,
+                )
+            },
+        )
+    }
+
     officialWebUrl?.let { url ->
         ElectiveOfficialWebDialog(url = url, onDismiss = { officialWebUrl = null })
     }
@@ -668,6 +1004,12 @@ fun CourseSelectionContent(
     isNotOpen: Boolean = false,
     activeTab: CourseSelectionTab = CourseSelectionTab.PUBLIC,
     onTabChange: (CourseSelectionTab) -> Unit = {},
+    retakePlan: RetakePlanSummary? = null,
+    suggestedRetakeProfile: ElectiveProfile? = null,
+    manualMajorFilter: String = "",
+    onManualMajorFilterChange: (String) -> Unit = {},
+    batchProgress: String? = null,
+    onBatchRetakeClick: (List<Pair<RetakeCoursePlan, RetakeCandidate>>) -> Unit = {},
     selectedBucket: PublicElectiveBucketId? = null,
     onSelectBucket: (PublicElectiveBucketId?) -> Unit = {},
     onlyMissing: Boolean = false,
@@ -743,49 +1085,65 @@ fun CourseSelectionContent(
         if (shouldGroupPublic) ElectivesEngine.groupPublicElectiveCourses(filteredCourses)
         else emptyList()
     }
+    val pendingRetakeIds = remember(retakePlan) {
+        retakePlan?.items
+            ?.filter { it.status == RetakeStatus.PENDING }
+            ?.flatMap { p -> p.candidates.map { it.annotated.course.lessonId } }
+            ?.toSet()
+            .orEmpty()
+    }
 
-    val timetableGridUi = remember(annotated, otherElectedCourses, liveTermCredits, termCreditLimit) {
-        val raw = ElectivesEngine.buildElectiveTimetableGrid(annotated, otherElectedCourses)
-        val otherIds = otherElectedCourses.map { it.lessonId }.toSet()
-        val unitsUi = raw.units.map { u ->
-            ElectiveTimetableUnitUi(
-                unit = u.unit,
-                label = u.label,
-                isNoonBreak = u.unit == 13 || u.unit == 14,
+    val timetableGridUi = remember(activeTab, annotated, otherElectedCourses, liveTermCredits, termCreditLimit) {
+        if (activeTab != CourseSelectionTab.TIMETABLE) {
+            ElectiveTimetableGridUi(
+                units = emptyList(),
+                cells = emptyMap(),
+                termCredits = liveTermCredits,
+                termCreditLimit = termCreditLimit,
             )
-        }
-        val cellsUi = raw.cells.mapValues { (_, block) ->
-            when (block.kind) {
-                ElectiveTimetableKind.EMPTY -> ElectiveTimetableCellUi.Empty
-                ElectiveTimetableKind.SPANNED -> ElectiveTimetableCellUi.Spanned
-                else -> ElectiveTimetableCellUi.Block(
-                    weekday = block.weekday,
-                    startUnit = block.startUnit,
-                    endUnit = block.endUnit,
-                    rowSpan = block.rowSpan,
-                    scheduled = block.scheduled.map { c ->
-                        c.toTimetableCourseUi(fromOtherRound = c.lessonId in otherIds)
-                    },
-                    candidates = block.candidates.map { a ->
-                        a.course.toTimetableCourseUi(
-                            hasConflict = a.hasConflict,
-                            fillsMissingBucket = a.fillsMissingBucket,
-                            seatText = seatShortLabel(a.course),
-                        )
-                    },
+        } else {
+            val raw = ElectivesEngine.buildElectiveTimetableGrid(annotated, otherElectedCourses)
+            val otherIds = otherElectedCourses.map { it.lessonId }.toSet()
+            val unitsUi = raw.units.map { u ->
+                ElectiveTimetableUnitUi(
+                    unit = u.unit,
+                    label = u.label,
+                    isNoonBreak = u.unit == 13 || u.unit == 14,
                 )
             }
+            val cellsUi = raw.cells.mapValues { (_, block) ->
+                when (block.kind) {
+                    ElectiveTimetableKind.EMPTY -> ElectiveTimetableCellUi.Empty
+                    ElectiveTimetableKind.SPANNED -> ElectiveTimetableCellUi.Spanned
+                    else -> ElectiveTimetableCellUi.Block(
+                        weekday = block.weekday,
+                        startUnit = block.startUnit,
+                        endUnit = block.endUnit,
+                        rowSpan = block.rowSpan,
+                        scheduled = block.scheduled.map { c ->
+                            c.toTimetableCourseUi(fromOtherRound = c.lessonId in otherIds)
+                        },
+                        candidates = block.candidates.map { a ->
+                            a.course.toTimetableCourseUi(
+                                hasConflict = a.hasConflict,
+                                fillsMissingBucket = a.fillsMissingBucket,
+                                seatText = seatShortLabel(a.course),
+                            )
+                        },
+                    )
+                }
+            }
+            ElectiveTimetableGridUi(
+                units = unitsUi,
+                cells = cellsUi,
+                unscheduledScheduled = raw.unscheduledScheduled.map { c ->
+                    c.toTimetableCourseUi(fromOtherRound = c.lessonId in otherIds)
+                },
+                unscheduledCandidateCount = raw.unscheduledCandidateCount,
+                termCredits = liveTermCredits,
+                termCreditLimit = termCreditLimit,
+            )
         }
-        ElectiveTimetableGridUi(
-            units = unitsUi,
-            cells = cellsUi,
-            unscheduledScheduled = raw.unscheduledScheduled.map { c ->
-                c.toTimetableCourseUi(fromOtherRound = c.lessonId in otherIds)
-            },
-            unscheduledCandidateCount = raw.unscheduledCandidateCount,
-            termCredits = liveTermCredits,
-            termCreditLimit = termCreditLimit,
-        )
     }
 
     val isUnavailable = isAuthRequired || isEvalRequired || isNoProfiles || (isNotOpen && !loadingCourses)
@@ -998,9 +1356,15 @@ fun CourseSelectionContent(
                     } else {
                         "公选课"
                     }
+                    val pendingRetakeCount = retakePlan?.pendingCount ?: 0
+                    val majorLabel = if (pendingRetakeCount > 0) {
+                        "专业·重$pendingRetakeCount"
+                    } else {
+                        CourseSelectionTab.MAJOR.label
+                    }
                     val labels = listOf(
                         publicLabel,
-                        CourseSelectionTab.MAJOR.label,
+                        majorLabel,
                         CourseSelectionTab.TIMETABLE.label,
                         "已选 ($totalEnrolledCount)",
                     )
@@ -1021,6 +1385,25 @@ fun CourseSelectionContent(
                             activeBucket = selectedBucket,
                             onSelectBucket = onSelectBucket,
                             onSyncGrades = onRefreshGrades,
+                        )
+                    }
+                }
+
+                // RetakeQuickCard ONLY inside MAJOR tab when there are failed non-public courses
+                if (activeTab == CourseSelectionTab.MAJOR && retakePlan != null && retakePlan.items.isNotEmpty()) {
+                    item(key = "cs_retake_card") {
+                        RetakeQuickCard(
+                            plan = retakePlan,
+                            activeProfileName = activeProfile?.name.orEmpty(),
+                            loadingCourses = loadingCourses,
+                            suggestedProfile = suggestedRetakeProfile,
+                            manualMajorFilter = manualMajorFilter,
+                            onManualMajorFilterChange = onManualMajorFilterChange,
+                            operatingId = operatingId,
+                            batchProgress = batchProgress,
+                            onSelectProfile = onSelectProfile,
+                            onCourseAction = onCourseAction,
+                            onBatchRetakeClick = onBatchRetakeClick,
                         )
                     }
                 }
@@ -1127,7 +1510,11 @@ fun CourseSelectionContent(
                                             Box {
                                                 if (query.isEmpty()) {
                                                     Text(
-                                                        "搜索课程名、教师、类别或代码…",
+                                                        if (activeTab == CourseSelectionTab.MAJOR) {
+                                                            "搜索课程名、教师、专业、行政班或代码…"
+                                                        } else {
+                                                            "搜索课程名、教师、类别或代码…"
+                                                        },
                                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                                                         color = iris.grey,
                                                     )
@@ -1230,10 +1617,10 @@ fun CourseSelectionContent(
                         item(key = "cs_empty") {
                             IrisCard(Modifier.fillMaxWidth()) {
                                 Text(
-                                    text = if (activeTab == CourseSelectionTab.ENROLLED) {
-                                        "本轮暂未选入课程，切换到「公选课」或「专业课」即可浏览。"
-                                    } else {
-                                        "没有符合当前筛选条件的课程，可尝试取消筛选或更换关键词。"
+                                    text = when {
+                                        loadingCourses -> "正在加载当前轮次课程列表…"
+                                        activeTab == CourseSelectionTab.ENROLLED -> "本轮暂未选入课程，切换到「公选课」或「专业课」即可浏览。"
+                                        else -> "没有符合当前筛选条件的课程，可尝试取消筛选或更换关键词。"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = iris.grey,
@@ -1248,6 +1635,7 @@ fun CourseSelectionContent(
                                 item = item,
                                 busy = operatingId == item.course.lessonId,
                                 anyBusy = operatingId != null,
+                                isPendingRetake = item.course.lessonId in pendingRetakeIds,
                                 onAction = { onCourseAction(item) },
                             )
                         }
@@ -1316,12 +1704,545 @@ private fun seatShortLabel(course: ElectiveCourse): String = when {
     else -> "余量未知"
 }
 
+private fun buildAudienceSummary(course: ElectiveCourse): String {
+    val parts = mutableListOf<String>()
+    if (course.limitMajors.isNotBlank()) parts += course.limitMajors.replace(",", " / ")
+    if (course.limitAdminclasses.isNotBlank()) parts += course.limitAdminclasses.replace(",", "、")
+    if (course.limitGrade.isNotBlank()) parts += "${course.limitGrade.replace(",", "/")}级"
+    return parts.joinToString(" · ")
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RetakeQuickCard(
+    plan: RetakePlanSummary,
+    activeProfileName: String,
+    loadingCourses: Boolean,
+    suggestedProfile: ElectiveProfile?,
+    manualMajorFilter: String,
+    onManualMajorFilterChange: (String) -> Unit,
+    operatingId: String?,
+    batchProgress: String?,
+    onSelectProfile: (ElectiveProfile) -> Unit,
+    onCourseAction: (AnnotatedElectiveCourse) -> Unit,
+    onBatchRetakeClick: (List<Pair<RetakeCoursePlan, RetakeCandidate>>) -> Unit,
+) {
+    val iris = IrisKeepsake.palette
+    val isDark = LocalIsDarkTheme.current
+    val okGreen = if (isDark) Color(0xFF4ADE80) else Color(0xFF188C54)
+    val warnColor = if (isDark) Color(0xFFFBBF24) else Color(0xFFB46308)
+    val conflictColor = if (isDark) Color(0xFFFB923C) else Color(0xFFB84C14)
+    val errColor = if (isDark) Color(0xFFFB7185) else Color(0xFFC2354A)
+
+    var expanded by remember { mutableStateOf(true) }
+    var editingMajor by remember { mutableStateOf(false) }
+    var expandedMoreIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val missingInRoundCount = plan.items.count { it.status == RetakeStatus.PENDING && it.candidates.isEmpty() }
+    val hasRecommendedConflict = plan.items.any {
+        it.status == RetakeStatus.PENDING && it.recommended?.annotated?.hasConflict == true
+    }
+    val batchTargets = plan.batchTargets
+    val anyBusy = operatingId != null || batchProgress != null
+
+    IrisCard(Modifier.fillMaxWidth(), shape = CouiShape(18.dp, 2.5f)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    ElectiveBadge("重修", errColor)
+                    Text(
+                        text = "挂科重修快捷区",
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = iris.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val summaryText = if (plan.pendingCount > 0) "待重修 ${plan.pendingCount} 门" else "本轮已选齐 ✓"
+                    ElectiveBadge(summaryText, if (plan.pendingCount > 0) errColor else okGreen)
+                    Text(
+                        text = if (expanded) "收起" else "展开",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = iris.iris,
+                    )
+                }
+            }
+
+            if (expanded) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val majorText = if (plan.activeMajorFilter.isNotBlank()) {
+                        "本专业：${plan.activeMajorFilter}"
+                    } else {
+                        "未自动识别专业 · 点此设置"
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (plan.activeMajorFilter.isNotBlank()) iris.irisTint else iris.chip,
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (plan.activeMajorFilter.isNotBlank()) iris.iris.copy(alpha = 0.42f) else iris.hairline,
+                        ),
+                        modifier = Modifier.clip(CircleShape).clickable { editingMajor = !editingMajor },
+                    ) {
+                        Text(
+                            text = majorText,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (plan.activeMajorFilter.isNotBlank()) iris.iris else iris.slate,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (manualMajorFilter.isNotBlank()) {
+                        Text(
+                            text = "恢复自动",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = iris.slate,
+                            modifier = Modifier.clickable {
+                                onManualMajorFilterChange("")
+                                editingMajor = false
+                            },
+                        )
+                    }
+                }
+
+                if (editingMajor) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = iris.chip,
+                        modifier = Modifier.fillMaxWidth().height(36.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            BasicTextField(
+                                value = manualMajorFilter,
+                                onValueChange = onManualMajorFilterChange,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(color = iris.ink, fontSize = 12.5.sp),
+                                cursorBrush = SolidColor(iris.iris),
+                                modifier = Modifier.weight(1f),
+                                decorationBox = { inner ->
+                                    Box {
+                                        if (manualMajorFilter.isEmpty()) {
+                                            Text(
+                                                "输入专业或行政班关键词（仅内存生效）",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                color = iris.grey,
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                },
+                            )
+                            if (manualMajorFilter.isNotEmpty()) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = "清空专业筛选",
+                                    tint = iris.grey,
+                                    modifier = Modifier.size(15.dp).clickable { onManualMajorFilterChange("") },
+                                )
+                            }
+                            Text(
+                                text = "完成",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = iris.iris,
+                                modifier = Modifier.clickable { editingMajor = false },
+                            )
+                        }
+                    }
+                }
+
+                if (loadingCourses) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = iris.irisTint,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "正在加载「${shortProfileLabel(activeProfileName).ifBlank { "当前轮次" }}」课程列表，请稍候…",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = iris.iris,
+                        )
+                    }
+                } else if (missingInRoundCount > 0 && suggestedProfile != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = iris.irisTint,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "有 $missingInRoundCount 门挂科课不在当前轮次中",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                color = iris.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = iris.iris,
+                                modifier = Modifier.clip(CircleShape).clickable { onSelectProfile(suggestedProfile) },
+                            ) {
+                                Text(
+                                    text = "切到「${shortProfileLabel(suggestedProfile.name).take(10)}」",
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if ((plan.strictConflictCheck && hasRecommendedConflict) || plan.noRetakeRound) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = conflictColor.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = buildString {
+                                if (plan.noRetakeRound) append("当前轮次教务标记为暂不支持重修。")
+                                if (plan.strictConflictCheck && hasRecommendedConflict) {
+                                    if (isNotEmpty()) append(" ")
+                                    append("当前轮次开启冲突检查（一/二轮通常会被教务拦截，建议在第三轮/重修轮次选报；仍可点选尝试）。")
+                                }
+                            },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                            color = conflictColor,
+                        )
+                    }
+                }
+
+                plan.items.forEach { item ->
+                    val showMore = item.key in expandedMoreIds
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = iris.chip.copy(alpha = if (isDark) 0.65f else 0.7f),
+                        border = BorderStroke(0.6.dp, iris.hairline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "${item.courseName}  ${fmtElectiveCredit(item.credits)}学分",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = iris.ink,
+                                    )
+                                    Text(
+                                        text = listOf(
+                                            "挂科 ${item.failedScoreText}",
+                                            item.failedSemester,
+                                            item.courseCode.takeIf(String::isNotBlank)?.let { "代码 $it" },
+                                        ).filterNotNull().filter(String::isNotBlank).joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        color = iris.slate,
+                                    )
+                                }
+                                val (pillText, pillColor) = when (item.status) {
+                                    RetakeStatus.ELECTED_THIS_ROUND -> "已选重修" to okGreen
+                                    RetakeStatus.IN_PROGRESS -> "已在修" to warnColor
+                                    RetakeStatus.PENDING -> when {
+                                        loadingCourses -> "加载中" to iris.iris
+                                        item.candidates.isEmpty() -> "未开课" to iris.slate
+                                        else -> "待选" to errColor
+                                    }
+                                }
+                                ElectiveBadge(
+                                    pillText,
+                                    pillColor,
+                                    neutral = !loadingCourses && item.status == RetakeStatus.PENDING && item.candidates.isEmpty(),
+                                )
+                            }
+
+                            when (item.status) {
+                                RetakeStatus.ELECTED_THIS_ROUND -> {
+                                    val electedCand = item.recommended
+                                    if (electedCand != null) {
+                                        RetakeCandidateRow(
+                                            candidate = electedCand,
+                                            isTopRecommended = false,
+                                            busy = operatingId == electedCand.annotated.course.lessonId,
+                                            anyBusy = anyBusy,
+                                            onAction = { onCourseAction(electedCand.annotated) },
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "已在其他轮次选入重修",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = okGreen,
+                                        )
+                                    }
+                                }
+                                RetakeStatus.IN_PROGRESS -> {
+                                    Text(
+                                        text = "教务/课表显示本门课程正在修读中",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        color = warnColor,
+                                    )
+                                }
+                                RetakeStatus.PENDING -> {
+                                    val top = item.recommended
+                                    if (top == null) {
+                                        Text(
+                                            text = if (loadingCourses) {
+                                                "正在加载本轮课程列表，稍后自动匹配教学班…"
+                                            } else {
+                                                "本轮未开设该课程（可切换全校课表/重修轮次查看）"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            color = if (loadingCourses) iris.iris else iris.grey,
+                                        )
+                                    } else {
+                                        RetakeCandidateRow(
+                                            candidate = top,
+                                            isTopRecommended = true,
+                                            busy = operatingId == top.annotated.course.lessonId,
+                                            anyBusy = anyBusy,
+                                            onAction = { onCourseAction(top.annotated) },
+                                        )
+                                        val others = item.candidates.drop(1)
+                                        if (others.isNotEmpty()) {
+                                            val conflictFreeCount = others.count { !it.annotated.hasConflict }
+                                            Text(
+                                                text = if (showMore) {
+                                                    "收起其他教学班"
+                                                } else {
+                                                    "查看其他 ${others.size} 个同代码教学班" +
+                                                        if (conflictFreeCount > 0) "（含 $conflictFreeCount 个无冲突）" else ""
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = iris.iris,
+                                                modifier = Modifier
+                                                    .padding(top = 2.dp)
+                                                    .clickable {
+                                                        expandedMoreIds = if (showMore) expandedMoreIds - item.key else expandedMoreIds + item.key
+                                                    },
+                                            )
+                                            if (showMore) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    others.forEach { cand ->
+                                                        RetakeCandidateRow(
+                                                            candidate = cand,
+                                                            isTopRecommended = false,
+                                                            busy = operatingId == cand.annotated.course.lessonId,
+                                                            anyBusy = anyBusy,
+                                                            onAction = { onCourseAction(cand.annotated) },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (batchProgress != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                            color = iris.iris,
+                            trackColor = iris.chip,
+                        )
+                        Text(
+                            text = batchProgress,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = iris.iris,
+                        )
+                    }
+                } else if (batchTargets.isNotEmpty()) {
+                    val hasBatchConflict = plan.strictConflictCheck && batchTargets.any { it.second.annotated.hasConflict }
+                    val btnText = if (hasBatchConflict) {
+                        "尝试一键顺序选入（${batchTargets.size} 门 · 含冲突）"
+                    } else {
+                        "一键顺序选入全部推荐重修班（${batchTargets.size} 门）"
+                    }
+                    LiquidButton(
+                        text = btnText,
+                        onClick = { if (!anyBusy) onBatchRetakeClick(batchTargets) },
+                        primary = true,
+                        height = 38.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RetakeCandidateRow(
+    candidate: RetakeCandidate,
+    isTopRecommended: Boolean,
+    busy: Boolean,
+    anyBusy: Boolean,
+    onAction: () -> Unit,
+) {
+    val iris = IrisKeepsake.palette
+    val isDark = LocalIsDarkTheme.current
+    val okGreen = if (isDark) Color(0xFF4ADE80) else Color(0xFF188C54)
+    val conflictColor = if (isDark) Color(0xFFFB923C) else Color(0xFFB84C14)
+    val errColor = if (isDark) Color(0xFFFB7185) else Color(0xFFC2354A)
+    val a = candidate.annotated
+    val c = a.course
+    val isWarn = !a.isSelected && (a.isFull || a.hasConflict)
+    val actionLabel = when {
+        busy -> "处理中…"
+        a.isSelected -> "退选"
+        a.isFull || a.hasConflict -> "仍要选"
+        else -> "选课"
+    }
+    val actionBg = when {
+        a.isSelected -> errColor.copy(alpha = 0.14f)
+        isWarn -> conflictColor.copy(alpha = 0.15f)
+        else -> iris.iris
+    }
+    val actionFg = when {
+        a.isSelected -> errColor
+        isWarn -> conflictColor
+        else -> Color.White
+    }
+    val audience = buildAudienceSummary(c)
+
+    Surface(
+        shape = RoundedCornerShape(11.dp),
+        color = iris.card,
+        border = BorderStroke(
+            width = if (isTopRecommended && candidate.isPreferredMajor) 1.dp else 0.6.dp,
+            color = if (isTopRecommended && candidate.isPreferredMajor) iris.iris.copy(alpha = 0.45f) else iris.hairline,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (isTopRecommended && candidate.isPreferredMajor) {
+                        ElectiveBadge("本专业推荐", iris.iris)
+                    } else if (candidate.isPreferredMajor) {
+                        ElectiveBadge("本专业班", iris.iris)
+                    }
+                    if (candidate.matchKind == RetakeMatchKind.NAME_FALLBACK) {
+                        ElectiveBadge("同名不同代码", conflictColor)
+                    }
+                    if (!a.isSelected) {
+                        if (a.hasConflict) ElectiveBadge("时间冲突", conflictColor)
+                        else ElectiveBadge("无冲突", okGreen)
+                    }
+                }
+                Text(
+                    text = listOf(c.teachers.ifBlank { "教师待定" }, c.no.takeIf(String::isNotBlank)?.let { "课号 $it" }, seatShortLabel(c))
+                        .filterNotNull().filter(String::isNotBlank).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"),
+                    color = iris.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (audience.isNotBlank()) {
+                    Text(
+                        text = audience,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        color = iris.slate,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (c.scheduleText.isNotBlank()) {
+                    Text(
+                        text = c.scheduleText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        color = iris.grey,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Surface(
+                shape = CircleShape,
+                color = actionBg,
+                border = if (isWarn) BorderStroke(0.8.dp, conflictColor.copy(alpha = 0.30f)) else null,
+                modifier = Modifier
+                    .height(29.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !anyBusy) { onAction() },
+            ) {
+                Box(Modifier.padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = actionFg,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AnnotatedCourseCard(
     item: AnnotatedElectiveCourse,
     busy: Boolean,
     anyBusy: Boolean,
+    isPendingRetake: Boolean = false,
     onAction: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
@@ -1421,6 +2342,9 @@ private fun AnnotatedCourseCard(
                         } else if (c.category.isNotBlank()) {
                             ElectiveBadge(c.category, iris.slate, neutral = true)
                         }
+                        if (isPendingRetake && !item.isSelected) {
+                            ElectiveBadge("待重修", errColor)
+                        }
                         if (item.duplicateKind == ElectiveDuplicateKind.ALREADY_PASSED) {
                             ElectiveBadge("已修过", iris.iris)
                         } else if (item.duplicateKind == ElectiveDuplicateKind.CURRENTLY_ENROLLED && !item.isSelected) {
@@ -1460,6 +2384,18 @@ private fun AnnotatedCourseCard(
                 Text(meta, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = iris.slate)
                 if (c.scheduleText.isNotBlank()) {
                     Text(c.scheduleText, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = iris.slate)
+                }
+                if (!c.isPublicElective) {
+                    val audience = buildAudienceSummary(c)
+                    if (audience.isNotBlank()) {
+                        Text(
+                            text = "面向：$audience",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = iris.iris,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (c.remark.isNotBlank()) {
                     Text(c.remark, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = iris.grey)

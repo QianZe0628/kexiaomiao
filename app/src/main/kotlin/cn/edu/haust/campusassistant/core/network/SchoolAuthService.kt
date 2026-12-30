@@ -8,7 +8,6 @@ import cn.edu.haust.campusassistant.core.database.AppPreferencesDataStore
 import cn.edu.haust.campusassistant.core.database.KeXiaoMiaoDatabase
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
-import java.net.URLEncoder
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
 import java.security.spec.X509EncodedKeySpec
@@ -453,7 +452,7 @@ class SchoolAuthService @Inject constructor(
         repeat(20) {
             val isCasHost = url.isHttps &&
                 (url.host == CampusService.CAS.directHost || url.host == CampusService.CAS.webVpnHost)
-            val isCasLogin = isCasHost && url.port == 443 && url.encodedPath.trimEnd('/') == CAS_LOGIN_PATH
+            val isCasLogin = isCasHost && url.port == 443 && isCasLoginPath(url.encodedPath)
             val casKey = if (isCasLogin) "${url.host}|${url.queryParameter("service").orEmpty()}" else ""
             val shouldRedeem = isCasLogin && redeemedCasKeys.size < MAX_CAS_REDEMPTIONS && redeemedCasKeys.add(casKey)
             val response = if (shouldRedeem) {
@@ -501,8 +500,8 @@ class SchoolAuthService @Inject constructor(
         ) {
             return home
         }
-        // 2. EAMS /eams/loginExt.action (or login*.action) returns 200 HTML with an SSO button/link.
-        if (current.isEamsUrl(home) && eamsLandingPath.containsMatchIn(current.encodedPath)) {
+        // 2. EAMS /eams/loginExt.action (or login.action) returns 200 HTML with an SSO button/link.
+        if (current.isEamsUrl(home) && isEamsLandingPath(current.encodedPath)) {
             val casMatch = casLinkInHtml.find(body)?.groupValues?.getOrNull(1)
             val resolvedFromHtml = casMatch?.let { raw ->
                 val cleaned = raw.replace("&amp;", "&").trim()
@@ -511,13 +510,7 @@ class SchoolAuthService @Inject constructor(
             if (resolvedFromHtml != null && router.isAllowedAuthUrl(resolvedFromHtml.toString())) {
                 return resolvedFromHtml
             }
-            val casHost = if (home.host == CampusService.EAMS.webVpnHost) {
-                CampusService.CAS.webVpnHost
-            } else {
-                CampusService.CAS.directHost
-            }
-            val encodedService = URLEncoder.encode(home.toString(), "UTF-8")
-            return "https://$casHost$CAS_LOGIN_PATH?service=$encodedService".toHttpUrlOrNull()
+            return "https://${current.host}$EAMS_SSO_LOGIN_PATH".toHttpUrlOrNull()
         }
         return null
     }
@@ -541,8 +534,8 @@ class SchoolAuthService @Inject constructor(
     private companion object {
         const val PUBLIC_KEY_PATH = "/cas/jwt/publicKey"
         const val PASSWORD_LOGIN_PATH = "/token/password/passwordLogin"
-        const val CAS_LOGIN_PATH = "/cas/login"
         const val EAMS_HOME_PATH = "/eams/homeExt.action"
+        const val EAMS_SSO_LOGIN_PATH = "/eams/sso/login.action"
         const val KEY_LOCKOUT_UNTIL_MS = "lockout_until_ms"
         const val KEY_LAST_VERSION_CODE = "last_version_code"
         const val LOCKOUT_FUSE_MS = 5L * 60L * 1000L
@@ -550,8 +543,10 @@ class SchoolAuthService @Inject constructor(
         const val SILENT_SUCCESS_COOLDOWN_MS = 15_000L
         const val ID_TOKEN_CACHE_TTL_MS = 6L * 3600_000L
         const val MAX_CAS_REDEMPTIONS = 3
-        val eamsLandingPath = Regex("^/eams/(?:loginExt|login|casLogin|ssoLogin)(?:\\.action)?$", RegexOption.IGNORE_CASE)
-        val casLinkInHtml = Regex("""(?:href|location\.href)\s*=\s*["'](https://cas(?:-haust-edu-cn-s)?\.haust\.edu\.cn/cas/login[^"']*|/eams/(?:casLogin|ssoLogin)[^"']*)["']""", RegexOption.IGNORE_CASE)
+        val casLinkInHtml = Regex(
+            """(?:href|location\.href)\s*=\s*["'](https://cas(?:-haust-edu-cn-s)?\.haust\.edu\.cn/(?:cas|authserver)/login[^"']*|/eams/(?:sso/login|casLogin|ssoLogin)[^"']*)["']""",
+            RegexOption.IGNORE_CASE,
+        )
         val webVpnHosts = setOf("vpn.haust.edu.cn", "webvpn.haust.edu.cn", CampusService.CAS.webVpnHost)
     }
 }
@@ -624,6 +619,19 @@ internal fun classifyAuthError(
         else -> SchoolLoginOutcome.NetworkError("无法连接统一身份认证，请检查网络后重试")
     }
 }
+
+internal fun isCasLoginPath(encodedPath: String): Boolean {
+    val clean = encodedPath.substringBefore(';').trimEnd('/')
+    return clean.equals("/cas/login", ignoreCase = true) ||
+        clean.equals("/authserver/login", ignoreCase = true)
+}
+
+internal fun isEamsLandingPath(encodedPath: String): Boolean {
+    val clean = encodedPath.substringBefore(';').trimEnd('/')
+    return eamsLandingPathRegex.matches(clean)
+}
+
+private val eamsLandingPathRegex = Regex("^/eams/(?:loginExt|login)(?:\\.action)?$", RegexOption.IGNORE_CASE)
 
 internal val eamsAccountNav = Regex("退出|安全退出|注销|个人信息|课表查询|我的课表|考试安排|成绩查询|我的成绩|我的课程|选课|学籍|评教|教学周|学生主页|stdDetail|courseTable|homeExt")
 

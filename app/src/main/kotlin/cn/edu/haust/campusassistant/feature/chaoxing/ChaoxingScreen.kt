@@ -96,6 +96,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import cn.edu.haust.campusassistant.core.designsystem.LocalUiStyle
+import cn.edu.haust.campusassistant.core.designsystem.UiStyle
+import cn.edu.haust.campusassistant.core.designsystem.WinterCatHeroBanner
+import cn.edu.haust.campusassistant.core.designsystem.WinterCatScene
+import cn.edu.haust.campusassistant.core.designsystem.WinterUnderlineTabs
+import cn.edu.haust.campusassistant.core.designsystem.WinterTabItem
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisDimens
 import cn.edu.haust.campusassistant.core.designsystem.IrisEmptyState
@@ -374,7 +380,8 @@ fun ChaoxingContent(
     val downloads = remember(state.downloadHistory, foldOpen["allDownloads"]) {
         if (foldOpen["allDownloads"] == true) state.downloadHistory else state.downloadHistory.take(3)
     }
-
+    val winter = LocalUiStyle.current == UiStyle.WINTER
+    val hero = todos.firstOrNull()
 
     val inProgressCourses = remember(progress) {
         progress.filter { it.totalTasks > 0 && it.completedTasks < it.totalTasks }
@@ -487,7 +494,12 @@ fun ChaoxingContent(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 navigation?.invoke(this)
                 if (loggedIn) {
-                    LiquidSegmentedControl(
+                    if (winter) WinterUnderlineTabs(
+                        tabs = labels.map { WinterTabItem(it) },
+                        selectedIndex = section.ordinal,
+                        onSelect = { section = ChaoxingSection.entries[it] },
+                        evenlySpaced = true,
+                    ) else LiquidSegmentedControl(
                         items = labels,
                         selectedIndex = section.ordinal,
                         onSelect = { section = ChaoxingSection.entries[it] },
@@ -570,6 +582,17 @@ fun ChaoxingContent(
             }
 
             if (!loggedIn) {
+                if (winter) {
+                    item(key = "winter_study_connect_banner", contentType = "winter_study_connect_banner") {
+                        WinterCatHeroBanner(
+                            scene = WinterCatScene.STUDY,
+                            eyebrow = "超星学习通",
+                            headline = "连接超星学习通",
+                            subtitle = if (state.authExpired) "会话已过期 · 点击重新验证同步" else "自动汇总作业、考试、课件与进度",
+                            onClick = if (!settings.examSafeMode && !state.loggingOut) onLogin else null,
+                        )
+                    }
+                }
                 item(key = "connect_card", contentType = "connect_card") {
                     when {
                         state.loggingOut -> IrisLoadingState("正在退出学习通…")
@@ -589,6 +612,16 @@ fun ChaoxingContent(
                             onLaunchApp = onLaunchApp,
                         )
                     }
+                }
+            } else if (winter && section == ChaoxingSection.TODO && todoFilter == ChaoxingTodoFilter.ALL && criticalDdl == null && hero != null) {
+                item(key = "winter_study_hero", contentType = "winter_study_hero") {
+                    WinterCatHeroBanner(
+                        scene = WinterCatScene.STUDY,
+                        eyebrow = "学习通 · 最近待办",
+                        headline = hero.title,
+                        subtitle = hero.course,
+                        onClick = { onOpenUrl(hero.url, hero.title) },
+                    )
                 }
             }
 
