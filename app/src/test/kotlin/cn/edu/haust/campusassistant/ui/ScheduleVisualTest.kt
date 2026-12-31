@@ -9,9 +9,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -147,19 +149,19 @@ class ScheduleVisualTest {
         rule.onNodeWithText("5 天").assertIsDisplayed()
         rule.capturePage("schedule_five_dark")
         rule.onNodeWithText("流体力学").performClick()
-        rule.onNodeWithText("同时段还有 1 门课").assertIsDisplayed()
-        rule.onNode(isDialog()).captureRoboImage("src/test/snapshots/images/schedule_sheet_dark.png")
-        rule.onNodeWithText("化学实验").performClick()
+        rule.onNodeWithText("同一时段还有 1 门课").assertIsDisplayed()
+        rule.capturePage("schedule_sheet_dark")
+        rule.onAllNodesWithText("化学实验").onLast().performScrollTo().performClick()
         rule.onNodeWithText("开元工科1-409").assertIsDisplayed()
-        rule.onNodeWithText("定位楼栋").performClick()
+        rule.onNodeWithText("定位楼栋").performScrollTo().performClick()
         rule.runOnIdle { assertEquals("开元工科1-409", located) }
         rule.onNodeWithText("日").performClick()
         rule.onNodeWithText("3 门课程").assertIsDisplayed()
         rule.capturePage("schedule_day_dark")
         rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("实践周"))
         rule.onNodeWithText("实践周").performClick()
-        rule.onNodeWithText("上课时间待定").assertIsDisplayed()
+        rule.onNodeWithText("待定").assertIsDisplayed()
         rule.onNodeWithText("同步日历").assertDoesNotExist()
-        rule.onNodeWithText("设闹钟").assertDoesNotExist()
+        rule.onNodeWithText("设为系统闹钟").assertDoesNotExist()
     }
 }

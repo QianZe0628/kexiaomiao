@@ -5,10 +5,11 @@ import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,12 +19,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -491,10 +493,12 @@ fun EvaluationScreen(
             ) {
                 Text(
                     text = "官方原页",
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
                     fontWeight = FontWeight.Bold,
                     color = iris.iris,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
             LiquidCircleButton(
@@ -616,6 +620,7 @@ fun EvaluationScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EvaluationContent(
     state: EvaluationUiState,
@@ -870,9 +875,10 @@ fun EvaluationContent(
                 }
 
                 item(key = "ev_presets") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         EvaluationPresetUi.entries.forEach { preset ->
                             val selected = activePreset == preset
@@ -885,7 +891,7 @@ fun EvaluationContent(
                                     .clickable { onApplyPreset(preset) },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -902,6 +908,7 @@ fun EvaluationContent(
                                         style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (selected) Color.White else iris.ink,
+                                        maxLines = 1,
                                     )
                                 }
                             }
@@ -1082,43 +1089,50 @@ fun EvaluationContent(
         }
 
         if (showSubmitBar) {
-            Box(
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .background(iris.ground.copy(alpha = 0.96f))
-                    .padding(horizontal = IrisDimens.SidePadding, vertical = 10.dp),
+                    .navigationBarsPadding(),
             ) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = CouiShape(18.dp, 2.5f),
-                    color = iris.card,
-                    border = BorderStroke(0.75.dp, iris.hairline),
+                HorizontalDivider(thickness = 0.6.dp, color = iris.hairline)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = IrisDimens.SidePadding, vertical = 10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CouiShape(18.dp, 2.5f),
+                        color = iris.card,
+                        border = BorderStroke(0.75.dp, iris.hairline),
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = if (validation.valid) "全部规则已通过，可提交" else "尚有 ${validation.issues.size} 项待处理",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (validation.valid) okColor else iris.ink,
-                            )
-                            Text(
-                                text = "分数区间 ${validation.scoreRangeLabel} · ${formatEvalScore(state.rules.highThreshold)}+ 占 ${validation.highCount}/${validation.maxHighCount}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = iris.grey,
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (validation.valid) "全部规则已通过，可提交" else "尚有 ${validation.issues.size} 项待处理",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (validation.valid) okColor else iris.ink,
+                                )
+                                Text(
+                                    text = "分数区间 ${validation.scoreRangeLabel} · ${formatEvalScore(state.rules.highThreshold)}+ 占 ${validation.highCount}/${validation.maxHighCount}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = iris.grey,
+                                )
+                            }
+                            LiquidButton(
+                                text = if (state.submitting) "提交中…" else "确认提交评教",
+                                onClick = onRequestSubmit,
+                                enabled = validation.valid && !state.submitting,
+                                height = 40.dp,
                             )
                         }
-                        LiquidButton(
-                            text = if (state.submitting) "提交中…" else "确认提交评教",
-                            onClick = onRequestSubmit,
-                            enabled = validation.valid && !state.submitting,
-                            height = 40.dp,
-                        )
                     }
                 }
             }

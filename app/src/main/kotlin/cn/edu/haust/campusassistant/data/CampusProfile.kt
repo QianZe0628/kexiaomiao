@@ -69,9 +69,9 @@ object CampusDirectory {
         ),
         lifeShortcuts = listOf(
             CampusLifeShortcut("西苑澡堂", "南院 3/4 号楼间 · 扫码/一卡通", CampusLifeShortcutAction.MAP_BUILDING, "西苑澡堂"),
-            CampusLifeShortcut("北苑 / 南院食堂", "西苑食堂与青滇路小吃", CampusLifeShortcutAction.FOOD),
-            CampusLifeShortcut("西苑 4 处驿站", "49号 / 西侧 / 南门 / 东北角", CampusLifeShortcutAction.PARCELS),
             CampusLifeShortcut("西苑人行天桥", "横跨西苑路 · 南北院通道", CampusLifeShortcutAction.MAP_BUILDING, "西苑人行天桥"),
+            CampusLifeShortcut("西苑图书馆", "南院核心 · 3D 实景导览定位", CampusLifeShortcutAction.MAP_BUILDING, "西苑图书馆"),
+            CampusLifeShortcut("3号楼 · 国旗广场", "西苑南院主教学楼与广场", CampusLifeShortcutAction.MAP_BUILDING, "西苑3号楼"),
         ),
     )
 
@@ -94,9 +94,9 @@ object CampusDirectory {
         ),
         lifeShortcuts = listOf(
             CampusLifeShortcut("乾园 / 嘉园浴池", "圈存机不通用 · 菁园用大白U帮", CampusLifeShortcutAction.MAP_BUILDING, "乾园浴池"),
-            CampusLifeShortcut("三园食堂 & 校外", "嘉园 / 菁园 / 乾元 · 龙翔街", CampusLifeShortcutAction.FOOD),
-            CampusLifeShortcut("三园快递点", "嘉园 / 菁园 / 乾园商业街", CampusLifeShortcutAction.PARCELS),
             CampusLifeShortcut("校园网 / 一卡通大厅", "图书馆二楼网络信息中心", CampusLifeShortcutAction.MAP_BUILDING, "网络信息中心服务大厅"),
+            CampusLifeShortcut("开元图书馆", "琴湖北岸 · 3D 实景导览定位", CampusLifeShortcutAction.MAP_BUILDING, "图书馆"),
+            CampusLifeShortcut("公教 1–5 中心", "公共教学楼群 · 一键定位", CampusLifeShortcutAction.MAP_BUILDING, "公教1教学楼"),
         ),
     )
 

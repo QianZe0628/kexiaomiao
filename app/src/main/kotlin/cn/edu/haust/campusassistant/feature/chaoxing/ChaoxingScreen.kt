@@ -1,5 +1,16 @@
 package cn.edu.haust.campusassistant.feature.chaoxing
 
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Login
+import androidx.compose.material.icons.outlined.OpenInNew
+import cn.edu.haust.campusassistant.core.designsystem.WinterFilterPill
+import cn.edu.haust.campusassistant.data.CampusData
+import cn.edu.haust.campusassistant.feature.academics.ExamDismissStore
+import cn.edu.haust.campusassistant.feature.academics.ExamOccurrence
+import cn.edu.haust.campusassistant.feature.academics.examOccurrences
+import cn.edu.haust.campusassistant.feature.main.DataStatus
+import cn.edu.haust.scraper.eams.ExamItem
+import cn.edu.haust.scraper.model.DataTrustLevel
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -138,7 +149,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-enum class ChaoxingSection { TODO, MATERIALS, PROGRESS }
+enum class ChaoxingSection { TODO, EXAMS, MATERIALS, PROGRESS }
 enum class ChaoxingTodoFilter { ALL, WORK, EXAM, ACTIVITY }
 
 private val chaoxingCardShape = CouiShape(20.dp, 2.5f)
@@ -148,6 +159,15 @@ fun ChaoxingScreen(
     timetableCourseNames: List<String> = emptyList(),
     bottomPadding: Dp = 96.dp,
     modifier: Modifier = Modifier,
+    requestedSection: ChaoxingSection? = null,
+    onRequestedSectionConsumed: () -> Unit = {},
+    schoolExams: CampusData<ExamItem> = CampusData(),
+    schoolSignedIn: Boolean = false,
+    schoolBusy: Boolean = false,
+    onSchoolLogin: () -> Unit = {},
+    onSchoolRefresh: () -> Unit = {},
+    onLocateExamRoom: ((String) -> Unit)? = null,
+    onOpenExamResources: (() -> Unit)? = null,
     viewModel: ChaoxingViewModel = hiltViewModel(),
     navigation: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
@@ -196,9 +216,22 @@ fun ChaoxingScreen(
         bottomPadding = bottomPadding,
         nowMs = nowMs,
         modifier = modifier,
+        requestedSection = requestedSection,
+        onRequestedSectionConsumed = onRequestedSectionConsumed,
+        schoolExams = schoolExams,
+        schoolSignedIn = schoolSignedIn,
+        schoolBusy = schoolBusy,
+        onSchoolLogin = onSchoolLogin,
+        onSchoolRefresh = onSchoolRefresh,
+        onLocateExamRoom = onLocateExamRoom,
+        onOpenExamResources = onOpenExamResources,
         navigation = navigation,
         onRefresh = { section, todoFilter ->
             when {
+                section == ChaoxingSection.EXAMS -> {
+                    if (schoolSignedIn && !schoolBusy) onSchoolRefresh()
+                    if (state.dashboard != null && !state.settings.examSafeMode) viewModel.refresh(force = true)
+                }
                 state.dashboard == null || state.authExpired || state.error != null -> viewModel.refresh(force = true)
                 section == ChaoxingSection.PROGRESS -> viewModel.loadProgress(force = true)
                 section == ChaoxingSection.TODO && todoFilter == ChaoxingTodoFilter.ACTIVITY -> viewModel.loadActivities(force = true)
@@ -246,6 +279,15 @@ fun ChaoxingContent(
     state: ChaoxingUiState,
     timetableCourseNames: List<String> = emptyList(),
     bottomPadding: Dp = 96.dp,
+    requestedSection: ChaoxingSection? = null,
+    onRequestedSectionConsumed: () -> Unit = {},
+    schoolExams: CampusData<ExamItem> = CampusData(),
+    schoolSignedIn: Boolean = false,
+    schoolBusy: Boolean = false,
+    onSchoolLogin: () -> Unit = {},
+    onSchoolRefresh: () -> Unit = {},
+    onLocateExamRoom: ((String) -> Unit)? = null,
+    onOpenExamResources: (() -> Unit)? = null,
     initialSection: ChaoxingSection = ChaoxingSection.TODO,
     initialTodoFilter: ChaoxingTodoFilter = ChaoxingTodoFilter.ALL,
     initialSettingsOpen: Boolean = false,
@@ -271,6 +313,34 @@ fun ChaoxingContent(
     val iris = IrisKeepsake.palette
     val dark = LocalIsDarkTheme.current
     var section by rememberSaveable { mutableStateOf(initialSection) }
+    LaunchedEffect(requestedSection) {
+        if (requestedSection != null) {
+            section = requestedSection
+            onRequestedSectionConsumed()
+        }
+    }
+    val context = LocalContext.current
+    var dismissedExamKeys by remember(schoolExams.items) { mutableStateOf(ExamDismissStore.readKeys(context)) }
+    var showDismissedExams by rememberSaveable { mutableStateOf(false) }
+
+    val schoolOccurrences = remember(schoolExams.items) { examOccurrences(schoolExams.items) }
+    val visibleSchoolExams = remember(schoolOccurrences, dismissedExamKeys, nowMs) {
+        schoolOccurrences.filterNot {
+            ExamDismissStore.isExamFinished(it, nowMs) && ExamDismissStore.dismissKey(it.exam) in dismissedExamKeys
+        }
+    }
+    val upcomingSchoolExams = remember(visibleSchoolExams, nowMs) {
+        visibleSchoolExams.filter { it.isUpcoming(nowMs) }
+    }
+    val finishedVisibleSchoolExams = remember(visibleSchoolExams, nowMs) {
+        visibleSchoolExams.filter { ExamDismissStore.isExamFinished(it, nowMs) }
+    }
+    val dismissedFinishedSchoolExams = remember(schoolOccurrences, dismissedExamKeys, nowMs) {
+        schoolOccurrences.filter {
+            ExamDismissStore.isExamFinished(it, nowMs) && ExamDismissStore.dismissKey(it.exam) in dismissedExamKeys
+        }
+    }
+
     var todoFilter by rememberSaveable { mutableStateOf(initialTodoFilter) }
     var settingsOpen by rememberSaveable { mutableStateOf(initialSettingsOpen) }
     var materialQuery by remember(state.loggingOut, state.showLogin) { mutableStateOf("") }
@@ -436,8 +506,11 @@ fun ChaoxingContent(
     val listState = key(section, todoFilter.takeIf { section == ChaoxingSection.TODO }) {
         rememberLazyListState()
     }
+    val todoExamTodos = remember(todos) { todos.filter { it.kind == ChaoxingTodoKind.EXAM } }
+    val onlineExamGroups = remember(todoExamTodos) { courseGroups(todoExamTodos) }
     val labels = listOf(
         if (todos.isNotEmpty()) "待办 ${todos.size}" else "待办",
+        "考试",
         if (state.downloadHistory.isNotEmpty()) "资料 · ${state.downloadHistory.size}" else "资料",
         "进度",
     )
@@ -493,8 +566,7 @@ fun ChaoxingContent(
         headerExtra = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 navigation?.invoke(this)
-                if (loggedIn) {
-                    if (winter) WinterUnderlineTabs(
+                if (winter) WinterUnderlineTabs(
                         tabs = labels.map { WinterTabItem(it) },
                         selectedIndex = section.ordinal,
                         onSelect = { section = ChaoxingSection.entries[it] },
@@ -505,7 +577,6 @@ fun ChaoxingContent(
                         onSelect = { section = ChaoxingSection.entries[it] },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                }
             }
         },
     ) { insets ->
@@ -581,7 +652,204 @@ fun ChaoxingContent(
                 }
             }
 
-            if (!loggedIn) {
+            if (section == ChaoxingSection.EXAMS) {
+                item(key = "exams_quick_actions") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WinterFilterPill(
+                            label = if (settings.examSafeMode) "考试安全模式 · 已开启" else "考试安全模式",
+                            selected = settings.examSafeMode,
+                            onClick = { onToggleExamSafeMode(!settings.examSafeMode) },
+                        )
+                        if (onOpenExamResources != null) {
+                            WinterFilterPill(
+                                label = "考前复习资料",
+                                selected = false,
+                                onClick = onOpenExamResources,
+                            )
+                        }
+                    }
+                }
+
+                item(key = "school_exams_header") {
+                    GroupHeader(
+                        title = "教务官方考试安排",
+                        count = upcomingSchoolExams.size,
+                        urgent = upcomingSchoolExams.isNotEmpty(),
+                    )
+                }
+
+                item(key = "school_exams_status") {
+                    DataStatus(
+                        data = schoolExams,
+                        signedIn = schoolSignedIn,
+                        busy = schoolBusy,
+                        onLogin = onSchoolLogin,
+                        onRefresh = onSchoolRefresh,
+                    )
+                }
+
+                if (finishedVisibleSchoolExams.isNotEmpty()) {
+                    item(key = "school_exams_dismiss_all") {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "有 ${finishedVisibleSchoolExams.size} 场考试已结束",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = iris.grey,
+                            )
+                            LiquidChip(
+                                text = "一键移除已考完",
+                                selected = false,
+                                onClick = {
+                                    dismissedExamKeys = ExamDismissStore.dismissAllFinished(context, schoolOccurrences, nowMs)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                if (visibleSchoolExams.isEmpty() && schoolExams.hasSnapshot) {
+                    item(key = "school_exams_empty") {
+                        IrisCard(Modifier.fillMaxWidth()) {
+                            Text(
+                                text = if (dismissedFinishedSchoolExams.isNotEmpty()) "未考考试已清空，下方可恢复已移除考试"
+                                else if (schoolExams.trust == DataTrustLevel.TRUSTED_EMPTY) "教务系统暂无考试安排"
+                                else "缓存中暂无教务考试记录",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = iris.grey,
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            )
+                        }
+                    }
+                }
+
+                items(
+                    visibleSchoolExams,
+                    key = { "cx_school_ex:${ExamDismissStore.dismissKey(it.exam)}:${it.exam.id}" },
+                ) { occurrence ->
+                    val finished = ExamDismissStore.isExamFinished(occurrence, nowMs)
+                    UnifiedSchoolExamCard(
+                        occurrence = occurrence,
+                        countdown = occurrence.countdown(nowMs),
+                        canDismiss = finished,
+                        onDismiss = {
+                            dismissedExamKeys = ExamDismissStore.dismissOne(context, occurrence, nowMs)
+                        },
+                        onLocate = onLocateExamRoom?.takeIf { occurrence.exam.room.isNotBlank() }?.let { locate ->
+                            { locate(occurrence.exam.room) }
+                        },
+                    )
+                }
+
+                if (dismissedFinishedSchoolExams.isNotEmpty()) {
+                    item(key = "school_exams_dismissed_drawer") {
+                        IrisCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "已移除的已考完考试（${dismissedFinishedSchoolExams.size}）",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = iris.ink,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        LiquidChip(
+                                            text = if (showDismissedExams) "收起" else "展开",
+                                            selected = false,
+                                            onClick = { showDismissedExams = !showDismissedExams },
+                                        )
+                                        LiquidChip(
+                                            text = "全部恢复",
+                                            selected = false,
+                                            onClick = {
+                                                dismissedExamKeys = ExamDismissStore.restoreAll(context)
+                                                showDismissedExams = false
+                                            },
+                                        )
+                                    }
+                                }
+                                if (showDismissedExams) {
+                                    dismissedFinishedSchoolExams.forEach { occ ->
+                                        val key = ExamDismissStore.dismissKey(occ.exam)
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(occ.exam.courseName, style = MaterialTheme.typography.bodyMedium, color = iris.grey)
+                                                Text(occ.context, style = MaterialTheme.typography.labelSmall, color = iris.grey)
+                                            }
+                                            LiquidChip(
+                                                text = "恢复",
+                                                selected = false,
+                                                onClick = { dismissedExamKeys = ExamDismissStore.restoreOne(context, key) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "chaoxing_exams_header") {
+                    GroupHeader(
+                        title = "学习通在线考试",
+                        count = todoExamTodos.size,
+                        urgent = todoExamTodos.any { it.urgent },
+                    )
+                }
+
+                if (!loggedIn) {
+                    item(key = "chaoxing_exams_connect_hint") {
+                        IrisCard(Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("同步学习通在线考试", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = iris.ink)
+                                    Text("连接学习通账号后自动汇总在线考试与截止倒计时", style = MaterialTheme.typography.bodySmall, color = iris.grey)
+                                }
+                                LiquidChip(
+                                    text = "去连接",
+                                    selected = true,
+                                    onClick = onLogin,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    if (todoExamTodos.isEmpty()) {
+                        item(key = "chaoxing_exams_empty") {
+                            IrisCard(Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = if (isCurrent) "暂无待考的学习通在线考试" else "请同步学习通后确认考试安排",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = iris.grey,
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        items(onlineExamGroups, key = { "onlineExam:${it.id}" }) { group ->
+                            CourseGroupCard(group, finishing, clock, toggle, onOpenUrl, Modifier.animateItem())
+                        }
+                    }
+                }
+            } else if (!loggedIn) {
                 if (winter) {
                     item(key = "winter_study_connect_banner", contentType = "winter_study_connect_banner") {
                         WinterCatHeroBanner(
@@ -627,6 +895,7 @@ fun ChaoxingContent(
 
             if (loggedIn) {
                 when (section) {
+                    ChaoxingSection.EXAMS -> Unit // Also available without a Chaoxing login.
                     ChaoxingSection.TODO -> {
                         item(key = "todo_subpills", contentType = "todo_subpills") {
                             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -1531,4 +1800,70 @@ private fun Context.tryOpen(intent: Intent): Boolean = try {
     false
 } catch (_: SecurityException) {
     false
+}
+
+@Composable
+private fun UnifiedSchoolExamCard(
+    occurrence: ExamOccurrence,
+    countdown: String,
+    canDismiss: Boolean,
+    onDismiss: () -> Unit,
+    onLocate: (() -> Unit)? = null,
+) {
+    val iris = IrisKeepsake.palette
+    IrisCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    occurrence.exam.courseName,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (canDismiss) iris.grey else iris.ink,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (canDismiss) iris.chip else iris.irisTint)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        countdown,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = if (canDismiss) iris.grey else iris.iris,
+                    )
+                }
+            }
+            if (occurrence.context.isNotBlank()) {
+                Text(occurrence.context, style = MaterialTheme.typography.bodySmall, color = iris.grey)
+            }
+            if (occurrence.exam.status.isNotBlank() || canDismiss || onLocate != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(occurrence.exam.status, style = MaterialTheme.typography.labelSmall, color = iris.grey)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (onLocate != null) {
+                            LiquidChip(
+                                text = "定位考场",
+                                selected = false,
+                                leadingIcon = Icons.Outlined.LocationOn,
+                                onClick = onLocate,
+                            )
+                        }
+                        if (canDismiss) {
+                            LiquidChip(text = "移除已考完", selected = false, onClick = onDismiss)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

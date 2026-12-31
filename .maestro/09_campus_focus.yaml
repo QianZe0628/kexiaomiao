@@ -1,0 +1,24 @@
+# 使用已完成引导的安装，检查校区入口时保留已有的校区设置。
+appId: ${APP_ID}
+---
+- launchApp
+- tapOn: "我的"
+- scrollUntilVisible:
+    element: "默认校区"
+    direction: DOWN
+- tapOn: "默认校区"
+- assertVisible: "选择默认校区"
+- assertVisible: "西苑.*"
+- assertVisible: "开元.*"
+- tapOn: "关闭"
+- scrollUntilVisible:
+    element: "自习专注"
+    direction: DOWN
+- tapOn: "自习专注"
+- assertVisible: "番茄专注"
+- assertVisible: "开始专注"
+- tapOn: "开始专注"
+- tapOn: "暂停"
+- assertVisible: "继续"
+- tapOn: "结束并记录"
+- assertVisible: "开始专注"

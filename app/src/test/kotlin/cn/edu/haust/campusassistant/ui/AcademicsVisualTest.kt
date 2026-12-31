@@ -19,6 +19,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
@@ -93,33 +94,32 @@ class AcademicsVisualTest {
     @Test fun semesterFilterAndTrialAreReversible() {
         render()
         rule.onNodeWithText("4.08").assertIsDisplayed()
-        rule.onNodeWithText("待公布 1 门", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("河科大平均学分绩点", substring = true).assertIsDisplayed()
         rule.capturePage("grades_light")
-        rule.onNodeWithText("计算方法").performClick()
-        rule.onNodeWithText("必修/限选 ×1.2", substring = true).assertIsDisplayed()
-        rule.onNodeWithText("收起").performClick()
-        rule.onNodeWithText("全部学期").performClick()
-        rule.onNodeWithText("2025–2026 第二学期").performClick()
+        rule.onNodeWithText("勾选试算").performClick()
+        scrollTo("2025–2026 第二学期")
+        rule.onNodeWithText("2025–2026 第二学期").performScrollTo().performClick()
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         rule.onNodeWithText("3.00").assertIsDisplayed()
         rule.runOnIdle { dark = true }
         rule.capturePage("grades_dark")
-        scrollTo("系数 ×1.0")
-        rule.onNodeWithText("系数 ×1.0").performScrollTo().assertIsDisplayed().performClick()
-        rule.onNodeWithText("系数 ×1.2").assertIsDisplayed()
-        rule.onNodeWithText("计入 GPA").performScrollTo().assertIsDisplayed().performClick()
-        rule.onNodeWithText("已排除试算").assertIsDisplayed()
+        scrollTo("艺术鉴赏")
+        rule.onNodeWithText("×1.0").performScrollTo().performClick()
+        rule.onNodeWithText("×1.2").assertIsDisplayed()
+        rule.onNodeWithText("● 艺术鉴赏").performClick()
+        rule.onNodeWithText("○ 艺术鉴赏").assertIsDisplayed()
         rule.capturePage("grades_group_dark")
-        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
-        rule.onNodeWithText("重置试算").assertIsDisplayed()
+        scrollTo("重置试算")
         rule.capturePage("grades_trial_dark")
         rule.onNodeWithText("重置试算").performClick()
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         rule.onNodeWithText("3.00").assertIsDisplayed()
     }
 
     @Test fun forecastKeepsCaretInputAndSolves() {
         render()
         rule.onNodeWithText("推算").performClick()
-        val target = rule.onNodeWithText("目标 GPA")
+        val target = rule.onNodeWithContentDescription("输入目标 GPA")
         target.performTextReplacement("003.")
         target.assertTextContains("3.")
         target.performTextReplacement("００３．５０")
@@ -128,12 +128,11 @@ class AcademicsVisualTest {
         rule.onNodeWithText("71.1 分", substring = true).assertIsDisplayed()
         rule.capturePage("forecast_light")
         target.performTextReplacement("6")
-        rule.onNodeWithText("反推所需分数").performClick()
-        rule.onNodeWithText("累计 GPA 最高", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("最高可推算至", substring = true).assertIsDisplayed()
         rule.runOnIdle { dark = true }
         scrollTo("预计分")
-        rule.onNodeWithText("预计分").performTextReplacement("00090")
-        rule.onNodeWithText("预计分").assertTextContains("90")
+        rule.onNodeWithContentDescription("化学实验预计分").performTextReplacement("00090")
+        rule.onNodeWithContentDescription("化学实验预计分").assertTextContains("90")
         rule.capturePage("forecast_inputs_dark")
     }
 
@@ -148,7 +147,7 @@ class AcademicsVisualTest {
             }
         }
         rule.onNodeWithText("推算").performClick()
-        val target = rule.onNodeWithText("目标 GPA")
+        val target = rule.onNodeWithContentDescription("输入目标 GPA")
         target.performClick()
         val cover = with(rule.density) { 320.dp.roundToPx() }
         // A focused text field may have a second root for its cursor handle.

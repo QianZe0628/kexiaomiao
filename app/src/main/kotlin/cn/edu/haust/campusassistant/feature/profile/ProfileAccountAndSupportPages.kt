@@ -148,6 +148,8 @@ internal data class ProfileUpdateState(
     val beta: Boolean = false,
     val checking: Boolean = false,
     val installing: Boolean = false,
+    val downloadProgress: Int? = null,
+    val promptVisible: Boolean = false,
     val message: String? = null,
 )
 

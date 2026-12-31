@@ -111,6 +111,7 @@ import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
 import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
 import cn.edu.haust.campusassistant.core.designsystem.hapticOverscroll
+import cn.edu.haust.scraper.campusmap.MapCampusId
 import com.itos.coui.shape.CouiShape
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -118,32 +119,58 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
-private enum class FoodTab(val label: String) {
+internal enum class FoodTab(val label: String) {
     All("全部"), Canteen("食堂"), Nearby("校外"), Extra("外卖饮"), Favorites("我的收藏")
+}
+
+internal enum class FoodCampusScope(val label: String, val campus: MapCampusId?) {
+    XIYUAN("西苑校区", MapCampusId.XIYUAN),
+    KAIYUAN("开元校区", MapCampusId.KAIYUAN),
+    ALL("全校", null),
 }
 
 private const val MaxWheelSlices = 8
 private const val FullTurn = 360f
 private val WheelSpinEasing = CubicBezierEasing(1f / 3f, 1f, 2f / 3f, 1f)
 
-private val foodFilters = mapOf(
-    FoodTab.Canteen to listOf("全部食堂", "嘉园", "菁园", "乾园", "西苑"),
-    FoodTab.Nearby to listOf("全部校外", "龙翔街", "洛宜路", "学子街", "泉舜/正大", "宝藏待探"),
-    FoodTab.Extra to listOf("全部", "外卖", "奶茶", "冰品甜点", "宿舍料理", "减脂/猎奇"),
-)
+internal fun foodFiltersFor(tab: FoodTab, scope: FoodCampusScope): List<String> = when (tab) {
+    FoodTab.Canteen -> when (scope) {
+        FoodCampusScope.XIYUAN -> listOf("全部西苑食堂")
+        FoodCampusScope.KAIYUAN -> listOf("全部开元食堂", "嘉园", "菁园", "乾园")
+        FoodCampusScope.ALL -> listOf("全部食堂", "嘉园", "菁园", "乾园", "西苑")
+    }
+    FoodTab.Nearby -> when (scope) {
+        FoodCampusScope.XIYUAN -> listOf("西苑及洛阳周边", "涧西/万达", "老城/西工", "洛阳周边", "宝藏待探")
+        FoodCampusScope.KAIYUAN -> listOf("全部开元校外", "龙翔街", "洛宜路", "学子街", "泉舜/正大", "宝藏待探")
+        FoodCampusScope.ALL -> listOf("全部校外", "龙翔街", "洛宜路", "学子街", "泉舜/正大", "涧西/万达", "宝藏待探")
+    }
+    FoodTab.Extra -> listOf("全部", "外卖", "奶茶", "冰品甜点", "宿舍料理", "减脂/猎奇")
+    else -> emptyList()
+}
 
-private fun FoodSpot.matches(tab: FoodTab, filter: Int, favorites: Set<String>): Boolean {
+internal fun FoodSpot.matchesScope(scope: FoodCampusScope): Boolean {
+    val target = scope.campus ?: return true
+    val inferred = inferredCampus()
+    return inferred == null || inferred == target
+}
+
+internal fun FoodSpot.matchesFilter(tab: FoodTab, scope: FoodCampusScope, filter: Int, favorites: Set<String>): Boolean {
+    if (tab != FoodTab.Favorites && !matchesScope(scope)) return false
     val location = "$name $canteen $address"
+    val labels = foodFiltersFor(tab, scope)
+    val chosenLabel = labels.getOrNull(filter).orEmpty()
     return when (tab) {
         FoodTab.All -> true
         FoodTab.Favorites -> id in favorites
         FoodTab.Canteen -> category == "canteen" &&
-            (filter == 0 || foodFilters.getValue(tab)[filter] in location)
-        FoodTab.Nearby -> category in setOf("offcampus", "wishlist") && when (filter) {
-            0 -> true
-            4 -> "泉舜" in location || "正大" in location
-            5 -> category == "wishlist"
-            else -> foodFilters.getValue(tab)[filter] in location
+            (filter == 0 || chosenLabel.isBlank() || chosenLabel in location)
+        FoodTab.Nearby -> category in setOf("offcampus", "wishlist") && when {
+            filter == 0 -> true
+            chosenLabel == "泉舜/正大" -> "泉舜" in location || "正大" in location
+            chosenLabel == "涧西/万达" -> "涧西" in location || "万达" in location || "青滇路" in location
+            chosenLabel == "老城/西工" -> "老城" in location || "西工" in location || "十字街" in location
+            chosenLabel == "宝藏待探" -> category == "wishlist"
+            else -> chosenLabel in location
         }
         FoodTab.Extra -> when (filter) {
             1 -> category == "delivery"
@@ -161,6 +188,8 @@ private fun FoodSpot.matches(tab: FoodTab, filter: Int, favorites: Set<String>):
 fun FoodPickerScreen(
     onBack: () -> Unit,
     onLocateBuilding: (campus: String?, building: String) -> Unit,
+    selectedCampus: MapCampusId = MapCampusId.XIYUAN,
+    onSelectCampus: ((MapCampusId) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val iris = IrisKeepsake.palette
@@ -172,6 +201,9 @@ fun FoodPickerScreen(
     var custom by remember { mutableStateOf(emptyList<FoodSpot>()) }
     var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet()).orEmpty().toSet()) }
     var blocked by remember { mutableStateOf(prefs.getStringSet("blocked", emptySet()).orEmpty().toSet()) }
+    var campusScope by rememberSaveable(selectedCampus) {
+        mutableStateOf(if (selectedCampus == MapCampusId.XIYUAN) FoodCampusScope.XIYUAN else FoodCampusScope.KAIYUAN)
+    }
     var tab by rememberSaveable { mutableStateOf(FoodTab.All) }
     var favoritesMode by rememberSaveable { mutableStateOf(false) }
     var filter by rememberSaveable { mutableIntStateOf(0) }
@@ -207,10 +239,12 @@ fun FoodPickerScreen(
     }
     val activeTab = if (favoritesMode) FoodTab.Favorites else tab
     val showingList = listMode || favoritesMode
-    val pool = remember(allItems, blocked, favorites, activeTab, filter, mildOnly, query, showingList) {
+    val activeFilterLabels = remember(activeTab, campusScope) { foodFiltersFor(activeTab, campusScope) }
+    val safeFilter = filter.coerceIn(0, (activeFilterLabels.lastIndex).coerceAtLeast(0))
+    val pool = remember(allItems, blocked, favorites, activeTab, campusScope, safeFilter, mildOnly, query, showingList) {
         allItems.filter { dish ->
             dish.id !in blocked && (!mildOnly || dish.spicy != "spicy") &&
-                dish.matches(activeTab, filter, favorites) &&
+                dish.matchesFilter(activeTab, campusScope, safeFilter, favorites) &&
                 (!showingList || "${dish.name} ${dish.canteen} ${dish.address} ${dish.note} ${dish.menu.joinToString()}"
                     .contains(query.trim(), ignoreCase = true))
         }
@@ -278,7 +312,7 @@ fun FoodPickerScreen(
 
     LiquidDetailScaffold(
         title = "今天吃什么",
-        subtitle = "${activeTab.label} · ${pool.size} 家候选",
+        subtitle = "${campusScope.label} · ${activeTab.label} · ${pool.size} 家候选",
         onBack = onBack,
         modifier = modifier,
         actions = {
@@ -332,6 +366,25 @@ fun FoodPickerScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            FoodCampusScope.entries.forEach { option ->
+                                LiquidChip(
+                                    text = option.label,
+                                    selected = campusScope == option,
+                                    onClick = {
+                                        if (!rolling && campusScope != option) {
+                                            campusScope = option
+                                            filter = 0
+                                            current = null
+                                            option.campus?.let { onSelectCampus?.invoke(it) }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        if (!favoritesMode) FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             FoodTab.entries.filter { it != FoodTab.Favorites }.forEach { option ->
                                 LiquidChip(
                                     text = option.label,
@@ -351,9 +404,9 @@ fun FoodPickerScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            foodFilters[activeTab].orEmpty().forEachIndexed { index, label ->
-                                LiquidChip(text = label, selected = filter == index, onClick = {
-                                    if (!rolling && filter != index) {
+                            activeFilterLabels.forEachIndexed { index, label ->
+                                LiquidChip(text = label, selected = safeFilter == index, onClick = {
+                                    if (!rolling && safeFilter != index) {
                                         filter = index
                                         current = null
                                     }
@@ -473,6 +526,7 @@ fun FoodPickerScreen(
     }
 
     if (submitting) FoodSubmissionSheet(
+        defaultCampus = campusScope.campus ?: selectedCampus,
         onClose = { submitting = false },
         onStore = { dish ->
             run {

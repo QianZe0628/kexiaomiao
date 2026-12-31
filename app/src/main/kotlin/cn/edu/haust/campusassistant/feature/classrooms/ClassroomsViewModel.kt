@@ -13,6 +13,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,37 +46,56 @@ class ClassroomsViewModel @Inject constructor(
     val state: StateFlow<ClassroomsUiState> = _state.asStateFlow()
 
     private var pendingBuildingQuery: String? = null
+    private var pendingCampusHint: String? = null
+    private var metaJob: Job? = null
 
     init {
         loadMeta(requestedCampus = null, force = false)
     }
 
-    fun selectBuildingByHint(campusHint: String?, buildingHint: String?) {
-        if (buildingHint.isNullOrBlank()) return
-        pendingBuildingQuery = buildingHint
+    fun applyLocationHint(campusHint: String?, buildingHint: String? = null) {
+        val cleanCampus = campusHint?.trim()?.takeIf(String::isNotEmpty)
+        val cleanBuilding = buildingHint?.trim()?.takeIf(String::isNotEmpty)
+        if (cleanCampus == null && cleanBuilding == null) return
+        if (cleanBuilding != null) pendingBuildingQuery = cleanBuilding
+        if (cleanCampus != null) pendingCampusHint = cleanCampus
+
         val currentMeta = _state.value.meta
         if (currentMeta != null) {
-            val targetCampus = campusHint?.let { hint ->
-                currentMeta.campuses.firstOrNull { it.contains(hint) }
+            val targetCampus = cleanCampus?.let { hint ->
+                val shortHint = hint.removeSuffix("校区")
+                currentMeta.campuses.firstOrNull {
+                    it.equals(hint, ignoreCase = true) ||
+                        it.contains(shortHint, ignoreCase = true) ||
+                        shortHint.contains(it.removeSuffix("校区"), ignoreCase = true)
+                }
             }
             if (targetCampus != null && targetCampus != _state.value.selectedCampus) {
                 loadMeta(requestedCampus = targetCampus, force = false)
                 return
             }
-            val matched = matchBuildingName(buildingHint, currentMeta.buildings)
-            if (matched != null) {
-                pendingBuildingQuery = null
-                selectBuilding(matched)
+            if (cleanBuilding != null) {
+                val matched = matchBuildingName(cleanBuilding, currentMeta.buildings)
+                if (matched != null) {
+                    pendingBuildingQuery = null
+                    selectBuilding(matched)
+                }
             }
-        } else {
-            loadMeta(requestedCampus = campusHint, force = false)
+        } else if (cleanCampus != null) {
+            loadMeta(requestedCampus = cleanCampus, force = false)
         }
     }
 
+    fun selectBuildingByHint(campusHint: String?, buildingHint: String?) {
+        applyLocationHint(campusHint, buildingHint)
+    }
+
     fun loadMeta(requestedCampus: String?, force: Boolean) {
-        viewModelScope.launch {
+        metaJob?.cancel()
+        val effectiveRequested = requestedCampus ?: pendingCampusHint
+        metaJob = viewModelScope.launch {
             _state.update { it.copy(loadingMeta = true, error = null, authRequired = false) }
-            when (val res = repository.fetchMeta(requestedCampus, force)) {
+            when (val res = repository.fetchMeta(effectiveRequested, force)) {
                 is ScrapeResult.TrustedData -> {
                     val meta = res.data
                     val hint = pendingBuildingQuery
@@ -83,6 +103,7 @@ class ClassroomsViewModel @Inject constructor(
                         ?: _state.value.selectedBuilding.takeIf { it in meta.buildings }
                         ?: meta.buildings.firstOrNull().orEmpty()
                     if (hint != null && chosen.isNotEmpty()) pendingBuildingQuery = null
+                    pendingCampusHint = null
                     _state.update {
                         it.copy(
                             loadingMeta = false,

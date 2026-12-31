@@ -39,19 +39,25 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.CalendarViewWeek
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -358,11 +364,15 @@ fun ScheduleScreen(
     var edits by remember(owner) {
         mutableStateOf(storage?.readSchedule(owner)?.let(::readScheduleEdits) ?: ScheduleEdits())
     }
+    var courseNotes by remember(owner) {
+        mutableStateOf(CourseNotesCodec.readAll(storage, owner))
+    }
     var edit by remember(username, owner) { mutableStateOf<CourseItem?>(null) }
     var originalEdit by remember(username, owner) { mutableStateOf<CourseItem?>(null) }
     var chooseCalendarCourse by remember(username, owner) { mutableStateOf(false) }
     var showCalendarSyncSheet by remember(username, owner) { mutableStateOf(false) }
     var showAlarmSheet by remember(username, owner) { mutableStateOf(false) }
+    var showCommonFreeSheet by remember(username, owner) { mutableStateOf(false) }
     var weeksOpen by rememberSaveable { mutableStateOf(false) }
     val schedulePrefs = remember(context) { context.getSharedPreferences("haust_schedule_ui_v1", Context.MODE_PRIVATE) }
     var weekView by rememberSaveable { mutableStateOf(schedulePrefs.getBoolean("week_view", true)) }
@@ -476,6 +486,11 @@ fun ScheduleScreen(
                                 owner != null -> edit = newScheduleEvent(day, week)
                             }
                         },
+                    ),
+                    LiquidMorphMenuItem(
+                        label = "拼课表 · 查共同空闲",
+                        icon = Icons.Outlined.Groups,
+                        onClick = { showCommonFreeSheet = true },
                     ),
                     LiquidMorphMenuItem(
                         label = "同步日历 / 导出 .ics",
@@ -660,6 +675,7 @@ fun ScheduleScreen(
                             termStart = calendarStart,
                             week = week,
                             dayCount = dayCount,
+                            notedCourseNames = courseNotes.keys,
                             sharedTransitionScope = this@SharedTransitionLayout,
                             detailSlotKey = detail?.slotKey(),
                             onCourse = {
@@ -707,6 +723,15 @@ fun ScheduleScreen(
                 )
             }
         }
+    }
+
+    if (showCommonFreeSheet) {
+        CommonFreeTimeSheet(
+            courses = allCourses,
+            week = week,
+            includeWeekendDefault = showSevenDays,
+            onDismiss = { showCommonFreeSheet = false },
+        )
     }
 
     if (showCalendarSyncSheet) {
@@ -836,6 +861,113 @@ fun ScheduleScreen(
                                 ScheduleDetailInfoRow(if (course !in originals) "教师 / 备注" else "教师", detailCourse.teacher)
                             }
                             if (detailCourse.weeksText.isNotBlank()) ScheduleDetailInfoRow("周次", detailCourse.weeksText)
+                            val noteKey = CourseNotesCodec.noteKey(detailCourse.name)
+                            val savedNote = courseNotes[noteKey].orEmpty()
+                            var noteDraft by remember(noteKey, savedNote) { mutableStateOf(savedNote) }
+                            var editingNote by remember(noteKey) { mutableStateOf(false) }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(iris.ground)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Outlined.EditNote, null, tint = iris.iris, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = "单科课程笔记（本机私有）",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = iris.ink,
+                                        )
+                                    }
+                                    if (!editingNote && owner != null) {
+                                        Text(
+                                            text = if (savedNote.isBlank()) "添加笔记" else "编辑",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = iris.iris,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable { editingNote = true }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                if (editingNote) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(iris.card)
+                                            .border(0.75.dp, iris.hairline, RoundedCornerShape(10.dp))
+                                            .padding(10.dp),
+                                    ) {
+                                        BasicTextField(
+                                            value = noteDraft,
+                                            onValueChange = { noteDraft = it.take(500) },
+                                            textStyle = MaterialTheme.typography.bodySmall.copy(color = iris.ink, lineHeight = 19.sp),
+                                            cursorBrush = SolidColor(iris.iris),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            decorationBox = { inner ->
+                                                if (noteDraft.isEmpty()) {
+                                                    Text(
+                                                        "记录老师点名规律、平时分占比、QQ 群号或考试重点…",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = iris.grey,
+                                                    )
+                                                }
+                                                inner()
+                                            },
+                                        )
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        LiquidButton(
+                                            text = "取消",
+                                            onClick = { noteDraft = savedNote; editingNote = false },
+                                            primary = false,
+                                            height = 34.dp,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        LiquidButton(
+                                            text = "保存笔记",
+                                            onClick = {
+                                                val updated = if (noteDraft.isBlank()) {
+                                                    courseNotes - noteKey
+                                                } else {
+                                                    courseNotes + (noteKey to noteDraft.trim())
+                                                }
+                                                if (CourseNotesCodec.writeAll(storage, owner, updated)) {
+                                                    courseNotes = updated
+                                                    editingNote = false
+                                                    haptics.perform(HapticKind.CONFIRM)
+                                                }
+                                            },
+                                            height = 34.dp,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = savedNote.ifBlank {
+                                            if (owner != null) "暂无笔记 · 点击右上角记录老师要求、QQ 群或重点"
+                                            else "登录教务后可为本课程添加私有笔记"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (savedNote.isBlank()) iris.grey else iris.body,
+                                        lineHeight = 19.sp,
+                                    )
+                                }
+                            }
                             if (conflicts.isNotEmpty()) {
                                 Text("同一时段还有 ${conflicts.size} 门课", style = MaterialTheme.typography.labelLarge, color = iris.hueRose)
                                 conflicts.forEach { conflict ->
@@ -1588,6 +1720,7 @@ internal fun WeekTimetableCard(
     week: Int,
     dayCount: Int,
     nowTime: LocalTime,
+    notedCourseNames: Set<String> = emptySet(),
     sharedTransitionScope: SharedTransitionScope? = null,
     detailSlotKey: String? = null,
     onCourse: (CourseItem) -> Unit,
@@ -1689,6 +1822,7 @@ internal fun WeekTimetableCard(
                             val seed = courseColors[name] ?: courseSeeds[seedIndex(name)]
                             WeekCourseBlock(
                                 course, name, swatches.getValue(seed), span, if (stacked) conflicts else 0,
+                                name in notedCourseNames,
                                 onCourse, Modifier.offset(columnX + laneWidth * lane, periodHeight * (course.startPeriod - 1))
                                     .width(laneWidth).height(periodHeight * span).padding(1.5.dp),
                             )
@@ -1720,14 +1854,15 @@ private fun WeekCourseBlock(
     swatch: CourseSwatch,
     span: Int,
     conflicts: Int,
+    hasNote: Boolean,
     onCourse: (CourseItem) -> Unit,
     modifier: Modifier,
 ) {
     val compact = span == 1
     val room = remember(course.room, compact) { gridRoomLabel(course.room, compact) }
     val lines = if (compact && conflicts > 0) 1 else if (compact) 2 else if (span == 2) 4 else 7
-    val label = remember(name, course.room, conflicts) {
-        listOfNotNull(name, course.room.ifBlank { null }, if (conflicts > 0) "另有 $conflicts 门课" else null).joinToString("，")
+    val label = remember(name, course.room, conflicts, hasNote) {
+        listOfNotNull(name, course.room.ifBlank { null }, if (hasNote) "有课程笔记" else null, if (conflicts > 0) "另有 $conflicts 门课" else null).joinToString("，")
     }
     Column(
         modifier.irisPress({ onCourse(course) }).background(swatch.fill, courseShape)
@@ -1736,7 +1871,7 @@ private fun WeekCourseBlock(
         verticalArrangement = Arrangement.spacedBy(3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(name, style = MaterialTheme.typography.labelSmall.copy(lineBreak = LineBreak.Heading),
+        Text(if (hasNote) "✎ $name" else name, style = MaterialTheme.typography.labelSmall.copy(lineBreak = LineBreak.Heading),
             textAlign = TextAlign.Center, fontSize = 11.sp, lineHeight = 14.sp,
             fontWeight = FontWeight.Bold, color = swatch.title, maxLines = lines, overflow = TextOverflow.Ellipsis)
         if (room.isNotBlank()) {

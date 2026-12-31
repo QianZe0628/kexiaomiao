@@ -232,6 +232,9 @@ internal fun HomeDrawerContent(
                 HomeModule.MENTORS,
                 HomeModule.GUIDE,
                 HomeModule.ASSISTANT,
+                HomeModule.CHAOXING,
+                HomeModule.HEKEHUI,
+                HomeModule.CHARGERS,
             ),
         )
     }

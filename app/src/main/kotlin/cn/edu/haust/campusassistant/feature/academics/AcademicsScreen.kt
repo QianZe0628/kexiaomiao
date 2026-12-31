@@ -106,7 +106,7 @@ fun AcademicsScreen(
     val roundElected by ElectiveSessionStore.roundElectedCourses.collectAsStateWithLifecycle()
     var semester by rememberSaveable(data.username) { mutableStateOf<String?>(null) }
     var activeTab by rememberSaveable { mutableIntStateOf(if (showExams) 2 else 0) }
-    val gradesPanelState = rememberGradesPanelState(data.username)
+    val gradesPanelState = rememberGradesPanelState(data.username, data.grades.items)
     var dismissedExamKeys by remember(data.username) { mutableStateOf(ExamDismissStore.readKeys(context)) }
     var showDismissedExams by remember(data.username) { mutableStateOf(false) }
     val signedIn = data.username.isNotBlank()
@@ -275,6 +275,7 @@ fun AcademicsScreen(
                     keyPrefix = "acad",
                     grades = allGrades,
                     enrolledCourses = pageData.courses.items,
+                    accountUsername = pageData.username,
                     currentTerm = pageData.account?.semesterName.orEmpty(),
                     loggedIn = signedIn,
                     refreshing = busy,

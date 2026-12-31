@@ -41,11 +41,14 @@ import cn.edu.haust.campusassistant.core.push.jsonArray
 import cn.edu.haust.campusassistant.core.push.objects
 import cn.edu.haust.campusassistant.core.push.pushPreferences
 import cn.edu.haust.campusassistant.feature.academics.ExamDismissStore
+import cn.edu.haust.campusassistant.feature.academics.GradeRadarStore
 import cn.edu.haust.campusassistant.feature.academics.examOccurrences
+import cn.edu.haust.campusassistant.feature.electricity.ElectricityTrendStore
 import cn.edu.haust.campusassistant.feature.electives.EamsElectivesClient
 import cn.edu.haust.campusassistant.feature.electives.ElectiveSessionStore
 import cn.edu.haust.campusassistant.feature.evaluation.EamsEvaluationClient
 import cn.edu.haust.campusassistant.feature.evaluation.resetEvaluationMemoryState
+import cn.edu.haust.campusassistant.feature.focus.FocusSessionStore
 import cn.edu.haust.campusassistant.feature.parcels.ParcelLocalStore
 import cn.edu.haust.campusassistant.widget.CampusWidgetStore
 import cn.edu.haust.scraper.eams.CourseItem
@@ -131,6 +134,8 @@ class CampusRepository @Inject constructor(
     @Volatile
     private var interactiveRoute: RouteMode? = null
     @Volatile
+    private var cachedRouteMode: RouteMode = RouteMode.AUTO
+    @Volatile
     private var pendingSilentInteractive: Pair<SchoolLoginOutcome.NeedsInteractiveAuth, Long>? = null
     private val snapshot = MutableStateFlow(CampusSnapshot())
     val data = snapshot.asStateFlow()
@@ -138,16 +143,38 @@ class CampusRepository @Inject constructor(
 
     init {
         val recover: suspend () -> Boolean = { recoverEamsSessionForSubmodule() }
+        val routeModeProvider: () -> RouteMode = { cachedRouteMode }
+        val activeRouteHint: () -> RouteMode? = { interactiveRoute ?: http.lastWorkingRoute(CampusService.EAMS) }
         EamsElectivesClient.recoverSession = recover
+        EamsElectivesClient.routeModeProvider = routeModeProvider
+        EamsElectivesClient.activeRouteHint = activeRouteHint
         EamsEvaluationClient.recoverSession = recover
+        EamsEvaluationClient.routeModeProvider = routeModeProvider
+        EamsEvaluationClient.activeRouteHint = activeRouteHint
     }
 
     private suspend fun recoverEamsSessionForSubmodule(): Boolean = submoduleRecoverMutex.withLock {
         val now = SystemClock.elapsedRealtime()
         if (lastSubmoduleRecoverOkMs > 0L && now - lastSubmoduleRecoverOkMs < 5_000L) {
+            cookies.flush()
             return@withLock true
         }
-        when (val outcome = auth.trySilentAutoLogin(force = true, preferWebVpn = true)) {
+        val mode = runCatching { RouteMode.valueOf(preferences.settings.first().routeMode) }
+            .getOrDefault(RouteMode.AUTO)
+        cachedRouteMode = mode
+        val preferWebVpn = when (mode) {
+            RouteMode.DIRECT -> false
+            RouteMode.WEBVPN -> true
+            RouteMode.AUTO -> (interactiveRoute ?: http.lastWorkingRoute(CampusService.EAMS)) != RouteMode.DIRECT
+        }
+        suspend fun attempt(useWebVpn: Boolean): SchoolLoginOutcome? =
+            auth.trySilentAutoLogin(force = true, preferWebVpn = useWebVpn)
+
+        var outcome = attempt(preferWebVpn)
+        if (mode == RouteMode.AUTO && outcome is SchoolLoginOutcome.NetworkError) {
+            outcome = attempt(!preferWebVpn)
+        }
+        when (outcome) {
             is SchoolLoginOutcome.Success -> {
                 cookies.flush()
                 lastSubmoduleRecoverOkMs = SystemClock.elapsedRealtime()
@@ -183,6 +210,7 @@ class CampusRepository @Inject constructor(
 
     suspend fun loadCache() = operations.withLock {
         val settings = preferences.settings.first()
+        cachedRouteMode = runCatching { RouteMode.valueOf(settings.routeMode) }.getOrDefault(RouteMode.AUTO)
         val username = settings.activeUsername
         if (username.isBlank() || snapshot.value.username == username) return@withLock
         snapshot.value = database.withTransaction {
@@ -221,6 +249,7 @@ class CampusRepository @Inject constructor(
         if (username.isBlank()) return@withLock
         val previous = snapshot.value.takeIf { it.username == username } ?: CampusSnapshot(username = username)
         val preference = RouteMode.valueOf(settings.routeMode)
+        cachedRouteMode = preference
         var mode = if (preference == RouteMode.AUTO) interactiveRoute ?: RouteMode.WEBVPN else preference
         var attemptedSilentRelogin = false
         var lastSilentOutcome: SchoolLoginOutcome? = null
@@ -349,6 +378,9 @@ class CampusRepository @Inject constructor(
             CampusSnapshot(username, account, courseData, gradeData, examData)
         }
         snapshot.value = refreshed
+        if (refreshed.grades.trust == DataTrustLevel.TRUSTED_LIVE) {
+            GradeRadarStore.onTrustedGradesSynced(appContext, username, refreshed.grades.items)
+        }
         if (refreshed.courses.trust in setOf(DataTrustLevel.TRUSTED_EMPTY, DataTrustLevel.TRUSTED_LIVE)) {
             syncPush(settings, refreshed.courses.items)
             CampusWidgetStore.syncFromCampus(appContext, refreshed, settings)
@@ -470,6 +502,7 @@ class CampusRepository @Inject constructor(
             }
             snapshot.value = snapshot.value.copy(courses = CampusData(), grades = CampusData(), exams = CampusData())
             preferences.clearElectricityBalanceCache()
+            ElectricityTrendStore.clearForLogout(appContext)
             ExamDismissStore.clearAll(appContext)
             CampusWidgetStore.clearForLogout(appContext)
             CourseAlarmScheduler.clearForLogout(appContext)
@@ -488,7 +521,13 @@ class CampusRepository @Inject constructor(
         interactiveRoute = null
         pendingSilentInteractive = null
         preferences.clearElectricityBalanceCache()
+        ElectricityTrendStore.clearForLogout(appContext)
         ExamDismissStore.clearAll(appContext)
+        GradeRadarStore.clearForLogout(appContext)
+        FocusSessionStore.clearForLogout(appContext)
+        appContext.getSharedPreferences("home_drawer", Context.MODE_PRIVATE).edit().remove(
+            cn.edu.haust.campusassistant.feature.home.EXAM_SPRINT_KEY,
+        ).apply()
         parcelStore.clearForLogout()
         CampusWidgetStore.clearForLogout(appContext)
         CourseAlarmScheduler.clearForLogout(appContext)
@@ -546,6 +585,9 @@ class CampusRepository @Inject constructor(
 
     suspend fun setRouteMode(mode: RouteMode) = operations.withLock {
         interactiveRoute = null
+        cachedRouteMode = mode
+        EamsElectivesClient.resetElectiveMemoryState()
+        resetEvaluationMemoryState()
         preferences.setRouteMode(mode.name)
     }
 

@@ -92,6 +92,7 @@ fun ClassroomsScreen(
     initialBuildingHint: String? = null,
     onBack: (() -> Unit)? = null,
     onLocateOnMap: (campus: String, building: String) -> Unit,
+    onCampusChanged: ((MapCampusId) -> Unit)? = null,
     modifier: Modifier = Modifier,
     viewModel: ClassroomsViewModel = hiltViewModel(),
 ) {
@@ -102,8 +103,8 @@ fun ClassroomsScreen(
     var pickerOpen by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(initialCampusHint, initialBuildingHint) {
-        if (!initialBuildingHint.isNullOrBlank()) {
-            viewModel.selectBuildingByHint(initialCampusHint, initialBuildingHint)
+        if (!initialCampusHint.isNullOrBlank() || !initialBuildingHint.isNullOrBlank()) {
+            viewModel.applyLocationHint(initialCampusHint, initialBuildingHint)
         }
     }
     LaunchedEffect(loginRequested, login.visible) {
@@ -333,7 +334,10 @@ fun ClassroomsScreen(
                 building = state.selectedBuilding,
                 loading = state.loadingMeta,
                 error = state.error,
-                onSelectCampus = viewModel::selectCampus,
+                onSelectCampus = { nextCampus ->
+                    viewModel.selectCampus(nextCampus)
+                    MapCampusId.entries.firstOrNull { it.shortLabel in nextCampus }?.let { onCampusChanged?.invoke(it) }
+                },
                 onSelectBuilding = {
                     if (it != state.selectedBuilding) viewModel.selectBuilding(it)
                     pickerOpen = false

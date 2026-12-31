@@ -103,6 +103,9 @@ class MainShellViewModel @Inject constructor(
     val chaoxingSummary = chaoxingRepository.summary
     val chargerSnapshot = chargerRepository.snapshot
     val settings = repository.settings.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+    val selectedCampus = preferences.selectedCampus
+        .map { if (it == "kaiyuan") cn.edu.haust.scraper.campusmap.MapCampusId.KAIYUAN else cn.edu.haust.scraper.campusmap.MapCampusId.XIYUAN }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, cn.edu.haust.scraper.campusmap.MapCampusId.KAIYUAN)
     val pendingRoute = push.pendingRoute
     val hideFromRecents = push.changes.map { push.hideFromRecents }
         .stateIn(viewModelScope, SharingStarted.Eagerly, push.hideFromRecents)
@@ -573,13 +576,28 @@ class MainShellViewModel @Inject constructor(
 
     internal fun checkStartupUpdate() = checkAppUpdate(automatic = true)
 
-    private var startupUpdateChecked = false
+    private var lastAutoCheckElapsedMs = 0L
+    private var dismissedPromptVersionCode: Int? = null
+
+    internal fun dismissUpdatePrompt(ignoreVersion: Boolean = false) {
+        val current = updateState.value.available
+        if (current != null) {
+            dismissedPromptVersionCode = current.versionCode
+            if (ignoreVersion) {
+                updater.setIgnoredVersionCode(current.versionCode)
+            }
+        }
+        updateState.update { it.copy(promptVisible = false) }
+    }
 
     private fun checkAppUpdate(automatic: Boolean) {
         if (updateState.value.checking || updateState.value.installing) return
-        if (automatic && startupUpdateChecked) return
-        if (automatic) startupUpdateChecked = true
-        updateState.update { it.copy(checking = true, message = null) }
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        if (automatic && lastAutoCheckElapsedMs > 0L && nowElapsed - lastAutoCheckElapsedMs < AUTO_UPDATE_COOLDOWN_MS) {
+            return
+        }
+        if (automatic) lastAutoCheckElapsedMs = nowElapsed
+        updateState.update { it.copy(checking = true, message = if (automatic) it.message else null) }
         viewModelScope.launch {
             val config = preferences.settings.first()
             if (automatic && !config.autoCheckUpdates) {
@@ -588,17 +606,33 @@ class MainShellViewModel @Inject constructor(
             }
             when (val res = updater.checkUpdate(config.includeBetaUpdates)) {
                 is UpdateCheckResult.Available -> {
-                    updateState.value = ProfileUpdateState(stable = res.stable, available = res.manifest, beta = res.isBeta)
-                    if (automatic) {
-                        report("发现新版本 v${res.manifest.versionName}，可在「我的 → 软件更新」查看")
-                    }
+                    val ignoredCode = updater.readIgnoredVersionCode()
+                    val shouldShowPrompt = !automatic || shouldAutoShowUpdatePrompt(
+                        availableVersionCode = res.manifest.versionCode,
+                        ignoredVersionCode = ignoredCode,
+                        dismissedInSession = dismissedPromptVersionCode == res.manifest.versionCode,
+                    )
+                    updateState.value = ProfileUpdateState(
+                        stable = res.stable,
+                        available = res.manifest,
+                        beta = res.isBeta,
+                        promptVisible = automatic && shouldShowPrompt,
+                    )
                 }
-                is UpdateCheckResult.UpToDate -> updateState.value = ProfileUpdateState(
-                    stable = res.stable,
-                    message = res.stable?.let { "当前本地 v${BuildConfig.VERSION_NAME}（远端正式版 v${it.versionName}），已是最新" }
-                        ?: "当前本地 v${BuildConfig.VERSION_NAME}，已是最新。发布清单暂无正式版。",
-                )
-                is UpdateCheckResult.Failure -> updateState.update { it.copy(checking = false, message = res.detail) }
+                is UpdateCheckResult.UpToDate -> {
+                    val channelWord = "远端正式版"
+                    updateState.value = ProfileUpdateState(
+                        stable = res.stable,
+                        message = res.stable?.let { "当前本地 v${BuildConfig.VERSION_NAME}（$channelWord v${it.versionName}），已是最新" }
+                            ?: "当前本地 v${BuildConfig.VERSION_NAME}，已是最新。",
+                    )
+                }
+                is UpdateCheckResult.Failure -> updateState.update {
+                    it.copy(
+                        checking = false,
+                        message = if (automatic) it.message else res.detail,
+                    )
+                }
             }
         }
     }
@@ -606,15 +640,21 @@ class MainShellViewModel @Inject constructor(
     internal fun installUpdate(manifest: UpdateManifest) {
         val current = updateState.value
         if (current.checking || current.installing || current.available != manifest) return
-        updateState.update { it.copy(installing = true, message = "正在下载并校验安装包…") }
+        updateState.update { it.copy(installing = true, downloadProgress = 0, message = "正在下载并校验安装包…") }
         viewModelScope.launch {
-            val result = updater.downloadAndVerifyApk(manifest) { }
+            val result = updater.downloadAndVerifyApk(manifest) { pct ->
+                updateState.update { it.copy(downloadProgress = pct) }
+            }
             val message = result.fold(
                 onSuccess = { if (updater.installApk(it)) "已打开系统安装器" else "无法打开安装器，请检查安装未知应用权限" },
                 onFailure = { "下载更新失败：${it.message ?: "请稍后重试"}" },
             )
-            updateState.update { it.copy(installing = false, message = message) }
+            updateState.update { it.copy(installing = false, downloadProgress = null, message = message) }
         }
+    }
+
+    private companion object {
+        const val AUTO_UPDATE_COOLDOWN_MS = 10L * 60_000L
     }
 
     fun testAlarm() = report(when (push.scheduleDelayedTest().delivery) {
@@ -641,6 +681,20 @@ class MainShellViewModel @Inject constructor(
     fun setSideRailPosition(pos: cn.edu.haust.campusassistant.core.designsystem.SideRailPosition) =
         updateSettings(requiresStableAccount = false) { preferences.setSideRailPosition(pos) }
 
+    fun setSelectedCampus(campus: cn.edu.haust.scraper.campusmap.MapCampusId) =
+        updateSettings(requiresStableAccount = false) {
+            preferences.setSelectedCampus(if (campus == cn.edu.haust.scraper.campusmap.MapCampusId.KAIYUAN) "kaiyuan" else "xiyuan")
+        }
+
+    fun toggleSelectedCampus() {
+        val next = if (selectedCampus.value == cn.edu.haust.scraper.campusmap.MapCampusId.XIYUAN) {
+            cn.edu.haust.scraper.campusmap.MapCampusId.KAIYUAN
+        } else {
+            cn.edu.haust.scraper.campusmap.MapCampusId.XIYUAN
+        }
+        setSelectedCampus(next)
+    }
+
     fun setOnboardingCompleted(completed: Boolean) =
         updateSettings(requiresStableAccount = false) { preferences.setOnboardingCompleted(completed) }
 
@@ -650,6 +704,8 @@ class MainShellViewModel @Inject constructor(
             runCatching { EamsElectivesClient.syncPublicElectiveSelectionsInMemory(force = force) }
         }
     }
+    fun setHomePinnedToolIds(ids: List<String>) =
+        updateSettings(requiresStableAccount = false) { preferences.setHomePinnedToolIds(ids) }
 
     private suspend fun refreshData(showResult: Boolean = false) {
         activityState.update { it.copy(refreshing = true, message = null) }

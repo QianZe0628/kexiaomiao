@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -163,6 +164,7 @@ internal fun PushRemindersPage(
     val previewPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted && enabled && liveEnabled) onLivePreview()
     }
+    var showDdlSheet by rememberSaveable { mutableStateOf(false) }
 
     fun syncEngine() {
         val repo = entryPoint?.campusRepository() ?: return
@@ -288,7 +290,7 @@ internal fun PushRemindersPage(
                     syncEngine()
                 },
                 enabled = enabled,
-                description = "考前 7 天、3 天 09:00 推送复习资料提示，考前 1 小时提醒考场",
+                description = "考前 7/3 天 09:00 推送复习提醒，考前 1 小时提醒考场（完整考表请在「学习通 → 考试」查看）",
             )
             ProfileSwitch(
                 title = "学习通作业提醒",
@@ -320,6 +322,15 @@ internal fun PushRemindersPage(
                     prefs.edit { putInt(PushPrefsBridge.KEY_LOW_POWER_THRESHOLD_KWH, next) }
                 }
             }
+        }
+        ExperienceCard("学习通 3h DDL 强提醒") {
+            ExperienceText("作业或在线考试临近截止前 3 小时发出强提醒与锁屏弹窗", secondary = true)
+            LiquidButton(
+                text = "配置 3h DDL 强提醒",
+                onClick = { showDdlSheet = true },
+                primary = false,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         ExperienceCard("系统权限与 10 秒实测") {
             if (pushStatus != null) {
@@ -358,6 +369,9 @@ internal fun PushRemindersPage(
             }, modifier = Modifier.fillMaxWidth(), primary = false)
         }
     }
+    if (showDdlSheet) {
+        ChaoxingDdlSheet(onDismiss = { showDdlSheet = false })
+    }
 }
 
 @Composable
@@ -370,8 +384,17 @@ internal fun CourseAlarmDrawer(onDismiss: () -> Unit) {
     val normalLead by profileInt(prefs, "normal_lead_minutes", 15..45, 30)
     val includeExams by profileBoolean(prefs, "include_exams", default = true)
     val skipWeekends by profileBoolean(prefs, "skip_weekends")
+    val toneMode by profileInt(prefs, CourseAlarmScheduler.KEY_TONE_MODE, 0..1, 0)
     val (data, settings) = localProfileAcademics()
     val now by profileClock()
+    val alarmVolumePercent = remember(context, now) {
+        runCatching {
+            val am = context.getSystemService(AudioManager::class.java)
+            val maxV = am?.getStreamMaxVolume(AudioManager.STREAM_ALARM) ?: 0
+            val curV = am?.getStreamVolume(AudioManager.STREAM_ALARM) ?: 0
+            if (maxV > 0) ((curV * 100f) / maxV).roundToInt() else 0
+        }.getOrDefault(0)
+    }
     val termStart = settings?.termMonday()
     val preview = remember(data, termStart, now, mode, earlyLead, normalLead, includeExams, skipWeekends) {
         courseAlarmPreview(data, termStart, now, mode, earlyLead, normalLead, includeExams, skipWeekends)
@@ -415,12 +438,38 @@ internal fun CourseAlarmDrawer(onDismiss: () -> Unit) {
                 prefs.edit { putBoolean("skip_weekends", it) }
                 syncRealAlarms()
             }, enabled, "开启考试日调整后，周末仍可预览考试闹钟")
-            LiquidButton(
-                text = "立即试听原生响铃",
-                onClick = { CourseAlarmScheduler.triggerTestRing(context) },
-                primary = false,
-                modifier = Modifier.fillMaxWidth(),
+            ExperienceText("铃声来源")
+            ProfileSegments(listOf("系统闹钟铃声", "内置清脆铃声"), toneMode, true) {
+                prefs.edit { putInt(CourseAlarmScheduler.KEY_TONE_MODE, it) }
+            }
+            ExperienceText(
+                if (alarmVolumePercent <= 10) {
+                    "当前系统闹钟音量 ${alarmVolumePercent}%（偏低）：响铃时会自动临时提至合适音量并在关闭后还原，静音模式也能响。"
+                } else {
+                    "当前系统闹钟音量 ${alarmVolumePercent}% · 走独立 USAGE_ALARM 通道，系统铃声不可读时自动切换内置铃声。"
+                },
+                secondary = true,
             )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LiquidButton(
+                    text = "立即试听响铃",
+                    onClick = { CourseAlarmScheduler.triggerTestRing(context) },
+                    primary = true,
+                    modifier = Modifier.weight(1f),
+                )
+                LiquidButton(
+                    text = "5 秒后锁屏实测",
+                    onClick = {
+                        val ok = CourseAlarmScheduler.scheduleDelayedTestRing(context, 5)
+                        context.profileToast(
+                            if (ok) "已设好 5 秒后真响铃，现在可以锁屏测试"
+                            else "未能排程测试闹钟，请检查精确闹钟权限",
+                        )
+                    },
+                    primary = false,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
         ExperienceCard("未来 7 天闹钟预览") {
             ExperienceText(

@@ -1,5 +1,7 @@
 package cn.edu.haust.campusassistant.feature.assistant
 
+import cn.edu.haust.campusassistant.data.CampusDirectory
+import cn.edu.haust.scraper.campusmap.MapCampusId
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -139,10 +141,11 @@ fun LocalAssistantScreen(
     week: Int?,
     bottomPadding: Dp,
     modifier: Modifier = Modifier,
+    selectedCampus: MapCampusId = MapCampusId.KAIYUAN,
 ) {
     val vm: ChaoxingViewModel = hiltViewModel()
     val study by vm.uiState.collectAsStateWithLifecycle()
-    AssistantContent(data, study, today, week, bottomPadding, modifier)
+    AssistantContent(data, study, today, week, bottomPadding, modifier, selectedCampus)
 }
 
 @Composable
@@ -153,10 +156,11 @@ internal fun AssistantContent(
     week: Int?,
     bottomPadding: Dp = 24.dp,
     modifier: Modifier = Modifier,
+    selectedCampus: MapCampusId = MapCampusId.KAIYUAN,
 ) {
     // Dispose the whole session (including its IO scope and opt-in) on an identity boundary.
     key(data.username, data.authExpired, study.authExpired, study.loggingOut, study.dashboard != null) {
-        AssistantSession(data, study, today, week, bottomPadding, modifier)
+        AssistantSession(data, study, today, week, bottomPadding, modifier, selectedCampus)
     }
 }
 
@@ -168,6 +172,7 @@ private fun AssistantSession(
     week: Int?,
     bottomPadding: Dp,
     modifier: Modifier,
+    selectedCampus: MapCampusId,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -217,7 +222,7 @@ private fun AssistantSession(
     fun submit(question: String) {
         val text = question.trim()
         if (text.isEmpty()) return
-        local.answer(text, answerLocally(text, data, term, exams, study, tasks, today, week, now))
+        local.answer(text, answerLocally(text, data, term, exams, study, tasks, today, week, now, selectedCampus))
         focus.clearFocus()
     }
 
@@ -644,6 +649,26 @@ private fun ChaoxingUiState.studyNote(): String? = when {
 private fun withSnapshotNote(answer: String, note: String?): String =
     if (note == null) answer else "$answer\n\n$note。"
 
+private val campusExpressQuestion = Regex("快递|驿站|取件|菜鸟|顺丰|申通|极兔")
+private val campusDiningQuestion = Regex("食堂|餐厅|吃什么|吃啥|小吃|美食")
+private val campusBathOrPowerQuestion = Regex("澡堂|浴池|洗澡|浴室|电费|空调|大白")
+private val campusBuildingQuestion = Regex("教学楼|片区|地址|在哪|校区")
+
+internal fun answerQuickCampusQuestion(
+    question: String,
+    data: CampusSnapshot,
+    study: ChaoxingUiState,
+    selectedCampus: MapCampusId,
+    today: LocalDate,
+    week: Int?,
+    now: Long = System.currentTimeMillis(),
+): String {
+    val term = termAcademics(data)
+    val exams = examOccurrences(data.exams.items).filter { it.isUpcoming(now) }
+    val studyTasks = localStudyTasks(study, now)
+    return answerLocally(question, data, term, exams, study, studyTasks, today, week, now, selectedCampus)
+}
+
 private fun answerLocally(
     question: String,
     data: CampusSnapshot,
@@ -654,9 +679,29 @@ private fun answerLocally(
     today: LocalDate,
     week: Int?,
     now: Long,
+    selectedCampus: MapCampusId = MapCampusId.XIYUAN,
 ): String {
     val query = Normalizer.normalize(question, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+    val targetCampus = when {
+        "西苑" in query -> MapCampusId.XIYUAN
+        "开元" in query -> MapCampusId.KAIYUAN
+        else -> selectedCampus
+    }
+    val campusProfile = CampusDirectory.profile(targetCampus)
     return when {
+        campusExpressQuestion.containsMatchIn(query) -> {
+            val stations = campusProfile.expressStations.joinToString("\n") { "• ${it.label}：${it.detail}" }
+            "${campusProfile.displayName}常用快递驿站：\n$stations"
+        }
+        campusDiningQuestion.containsMatchIn(query) -> {
+            "${campusProfile.displayName}食堂与美食：${campusProfile.diningSummary}。\n可在首页「今天吃啥」转盘按校区抽签。"
+        }
+        campusBathOrPowerQuestion.containsMatchIn(query) -> {
+            "${campusProfile.displayName}洗浴与用电贴士：\n• 洗浴：${campusProfile.bathSummary}\n• 电费：${campusProfile.electricityTip}"
+        }
+        campusBuildingQuestion.containsMatchIn(query) -> {
+            "${campusProfile.displayName}（${campusProfile.address}）\n• 片区：${campusProfile.zoneSummary}\n• 教学楼：${campusProfile.teachingBuildingsSummary}"
+        }
         workQuestion.containsMatchIn(query) -> {
             val note = study.studyNote()
             if (studyTasks == null) "${note ?: "学习通尚未同步"}。"

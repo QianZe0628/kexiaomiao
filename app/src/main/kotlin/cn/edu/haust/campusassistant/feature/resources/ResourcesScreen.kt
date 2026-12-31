@@ -1,10 +1,16 @@
 package cn.edu.haust.campusassistant.feature.resources
 
+import cn.edu.haust.campusassistant.core.designsystem.WinterCircleIconButton
+import cn.edu.haust.campusassistant.feature.mentors.MentorsEmbeddedContent
+import cn.edu.haust.campusassistant.feature.notices.NoticesEmbeddedContent
+import cn.edu.haust.campusassistant.feature.notices.NoticesViewModel
+import cn.edu.haust.scraper.campusmap.MapCampusId
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -147,7 +153,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class ResourcesHubTab(val label: String) {
-    RESOURCES("资料"), AI("AI资讯"), GPA("成绩绩点"), CAMPUS("校园"),
+    RESOURCES("资料"), AI("AI资讯"), GPA("成绩绩点"), CAMPUS("校园"), NOTICES("校园消息"), MENTORS("导师"),
 }
 
 private const val RESOURCE_PAGE_SIZE = 24
@@ -157,6 +163,14 @@ fun ResourcesScreen(
     bottomPadding: Dp = 96.dp,
     modifier: Modifier = Modifier,
     viewModel: ResourcesViewModel = hiltViewModel(),
+    noticesViewModel: NoticesViewModel = hiltViewModel(),
+    selectedCampus: MapCampusId = MapCampusId.XIYUAN,
+    onToggleCampus: () -> Unit = {},
+    requestedTab: ResourcesHubTab? = null,
+    onRequestedTabConsumed: () -> Unit = {},
+    noticeUnreadCount: Int = 0,
+    onNoticeUnreadCountChange: (Int) -> Unit = {},
+    gradesRefreshing: Boolean = false,
     campusData: CampusSnapshot = CampusSnapshot(),
     schoolSignedIn: Boolean = false,
     onLogin: () -> Unit = {},
@@ -167,15 +181,42 @@ fun ResourcesScreen(
     onOpenAssistant: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val noticesState by noticesViewModel.state.collectAsStateWithLifecycle()
     val roundElected by ElectiveSessionStore.roundElectedCourses.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    var noticeFilterRequestSeq by remember { mutableIntStateOf(0) }
+    var noticeActiveFilters by remember { mutableIntStateOf(0) }
 
     ResourcesContent(
         state = state,
         bottomPadding = bottomPadding,
         modifier = modifier,
         campusData = campusData,
+        selectedCampus = selectedCampus,
+        onToggleCampus = onToggleCampus,
+        requestedTab = requestedTab,
+        onRequestedTabConsumed = onRequestedTabConsumed,
+        noticeUnreadCount = noticeUnreadCount,
+        noticeActiveFilterCount = noticeActiveFilters,
+        noticesLoading = noticesState.loading,
+        gradesRefreshing = gradesRefreshing,
+        noticesContent = { pad ->
+            NoticesEmbeddedContent(
+                bottomPadding = pad,
+                selectedCampus = selectedCampus,
+                openFilterRequestSeq = noticeFilterRequestSeq,
+                onActiveFilterCountChange = { noticeActiveFilters = it },
+                onUnreadCountChange = onNoticeUnreadCountChange,
+                viewModel = noticesViewModel,
+            )
+        },
+        mentorsContent = { pad ->
+            MentorsEmbeddedContent(bottomPadding = pad)
+        },
+        onOpenNoticeFilters = { noticeFilterRequestSeq += 1 },
+        onRefreshNotices = noticesViewModel::refresh,
         onRefresh = { viewModel.refresh(force = true) },
         onToggleFavorite = viewModel::toggleFavorite,
         onSubmitUgc = viewModel::submitUgc,
@@ -210,6 +251,18 @@ fun ResourcesScreen(
 fun ResourcesContent(
     state: ResourcesUiState,
     bottomPadding: Dp = 96.dp,
+    selectedCampus: MapCampusId = MapCampusId.XIYUAN,
+    onToggleCampus: () -> Unit = {},
+    requestedTab: ResourcesHubTab? = null,
+    onRequestedTabConsumed: () -> Unit = {},
+    noticeUnreadCount: Int = 0,
+    noticeActiveFilterCount: Int = 0,
+    noticesLoading: Boolean = false,
+    gradesRefreshing: Boolean = false,
+    noticesContent: (@Composable (Dp) -> Unit)? = null,
+    mentorsContent: (@Composable (Dp) -> Unit)? = null,
+    onOpenNoticeFilters: () -> Unit = {},
+    onRefreshNotices: () -> Unit = {},
     initialTab: ResourcesHubTab = ResourcesHubTab.RESOURCES,
     initialPreviewResource: ResourceItem? = null,
     modifier: Modifier = Modifier,
@@ -260,7 +313,7 @@ fun ResourcesContent(
     var requestedCourse by rememberSaveable { mutableStateOf<String?>(null) }
     var examsCollapsed by rememberSaveable { mutableStateOf(false) }
     var gpaSubTab by rememberSaveable { mutableIntStateOf(0) }
-    val gradesPanelState = rememberGradesPanelState(campusData.username)
+    val gradesPanelState = rememberGradesPanelState(campusData.username, campusData.grades.items)
     var manualGpaExpanded by rememberSaveable { mutableStateOf(false) }
     val forecast = rememberForecastDraft(campusData)
     val allRealGrades = campusData.grades.items
@@ -320,7 +373,24 @@ fun ResourcesContent(
     val noticeKeys = remember(catalog.announcements) { catalog.announcements.itemKeys("notice") { it.id.ifBlank { it.title } } }
     val jobKeys = remember(catalog.jobs) { catalog.jobs.itemKeys("job") { it.id.ifBlank { it.title } } }
     val list = key(hubTab) { rememberLazyListState() }
-    val tabs = remember { ResourcesHubTab.entries.map(ResourcesHubTab::label) }
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            hubTab = requestedTab
+            onRequestedTabConsumed()
+        }
+    }
+    val shownTabs = remember(noticesContent != null, mentorsContent != null, hubTab == ResourcesHubTab.CAMPUS) {
+        ResourcesHubTab.entries.filter {
+            when (it) {
+                ResourcesHubTab.NOTICES -> noticesContent != null
+                ResourcesHubTab.MENTORS -> mentorsContent != null
+                ResourcesHubTab.CAMPUS -> noticesContent == null || hubTab == ResourcesHubTab.CAMPUS
+                else -> true
+            }
+        }
+    }
+    val tabs = shownTabs.map { it.label }
+
     val focus = LocalFocusManager.current
     val offline = state.syncNote == "离线缓存" || state.ugcCatalogOffline
 
@@ -335,7 +405,27 @@ fun ResourcesContent(
         },
         modifier = modifier.background(iris.ground),
         actions = {
-            ContributorSupportHeaderPill(
+            if (hubTab == ResourcesHubTab.NOTICES) {
+                WinterCircleIconButton(
+                    icon = Icons.Outlined.FilterList,
+                    contentDescription = "筛选校园信息",
+                    active = noticeActiveFilterCount > 0,
+                    onClick = onOpenNoticeFilters,
+                )
+                WinterCircleIconButton(
+                    icon = Icons.Outlined.Refresh,
+                    contentDescription = "刷新校园消息",
+                    active = noticesLoading,
+                    onClick = { if (!noticesLoading) onRefreshNotices() },
+                )
+            } else if (hubTab == ResourcesHubTab.GPA) {
+                WinterCircleIconButton(
+                    icon = Icons.Outlined.Refresh,
+                    contentDescription = "刷新教务成绩",
+                    active = gradesRefreshing,
+                    onClick = { if (!gradesRefreshing) onRefreshGrades() },
+                )
+            } else ContributorSupportHeaderPill(
                 recipient = SponsorRecipient.WEIMING,
                 onToast = onToast,
             )
@@ -343,6 +433,11 @@ fun ResourcesContent(
                 buttonSize = 42.dp,
                 badgeDot = state.syncing,
                 items = listOf(
+                    LiquidMorphMenuItem(
+                        label = "校园公告与招聘",
+                        icon = Icons.Outlined.School,
+                        onClick = { hubTab = ResourcesHubTab.CAMPUS },
+                    ),
                     LiquidMorphMenuItem(
                         label = "投稿复习资料",
                         icon = Icons.Outlined.Add,
@@ -374,17 +469,24 @@ fun ResourcesContent(
         },
         headerExtra = {
             if (winter) WinterUnderlineTabs(
-                tabs = tabs.map { WinterTabItem(it) },
-                selectedIndex = hubTab.ordinal,
-                onSelect = { focus.clearFocus(); hubTab = ResourcesHubTab.entries[it] },
+                tabs = shownTabs.map { WinterTabItem(it.label, unreadDot = it == ResourcesHubTab.NOTICES && noticeUnreadCount > 0) },
+                selectedIndex = shownTabs.indexOf(hubTab).coerceAtLeast(0),
+                onSelect = { focus.clearFocus(); hubTab = shownTabs[it] },
             ) else LiquidSegmentedControl(
                 items = tabs,
-                selectedIndex = hubTab.ordinal,
-                onSelect = { focus.clearFocus(); hubTab = ResourcesHubTab.entries[it] },
+                selectedIndex = shownTabs.indexOf(hubTab).coerceAtLeast(0),
+                onSelect = { focus.clearFocus(); hubTab = shownTabs[it] },
                 modifier = Modifier.fillMaxWidth(),
             )
         },
     ) { insets ->
+        if (hubTab == ResourcesHubTab.NOTICES || hubTab == ResourcesHubTab.MENTORS) {
+            Box(Modifier.fillMaxSize().padding(top = insets.calculateTopPadding())) {
+                if (hubTab == ResourcesHubTab.NOTICES) noticesContent?.invoke(bottomPadding)
+                else mentorsContent?.invoke(bottomPadding)
+            }
+            return@LiquidDetailScaffold
+        }
         LazyColumn(
             state = list,
             modifier = Modifier.fillMaxSize().imePadding(),
@@ -407,6 +509,7 @@ fun ResourcesContent(
             }
 
             when (hubTab) {
+                ResourcesHubTab.NOTICES, ResourcesHubTab.MENTORS -> Unit
                 ResourcesHubTab.RESOURCES -> {
                     if (winter) item(key = "winter_library_hero", contentType = "winter_library_hero") {
                         WinterCatHeroBanner(
@@ -625,9 +728,10 @@ fun ResourcesContent(
                         keyPrefix = "hub",
                         grades = allRealGrades,
                         enrolledCourses = campusData.courses.items,
+                        accountUsername = campusData.username.takeIf { schoolSignedIn }.orEmpty(),
                         currentTerm = campusData.account?.semesterName.orEmpty(),
                         loggedIn = schoolSignedIn || allRealGrades.isNotEmpty(),
-                        refreshing = false,
+                        refreshing = gradesRefreshing,
                         fetchedAtMillis = campusData.grades.fetchedAt,
                         panelState = gradesPanelState,
                         forecast = forecast,

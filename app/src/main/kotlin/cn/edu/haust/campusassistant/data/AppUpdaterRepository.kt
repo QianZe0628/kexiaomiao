@@ -2,7 +2,10 @@ package cn.edu.haust.campusassistant.data
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import cn.edu.haust.campusassistant.BuildConfig
 import cn.edu.haust.scraper.updater.UpdateManifest
@@ -54,6 +57,13 @@ class AppUpdaterRepository @Inject constructor(
         .connectTimeout(12, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
     private val downloadMutex = Mutex()
     private val updatesDir get() = File(context.cacheDir, "updates")
+    private val promptPrefs get() = context.applicationContext.getSharedPreferences("kxm_updater_prompt", Context.MODE_PRIVATE)
+
+    fun readIgnoredVersionCode(): Int = promptPrefs.getInt("ignored_version_code", -1)
+
+    fun setIgnoredVersionCode(versionCode: Int) {
+        promptPrefs.edit().putInt("ignored_version_code", versionCode).apply()
+    }
 
     suspend fun checkUpdate(includeBeta: Boolean = false): UpdateCheckResult = withContext(Dispatchers.IO) {
         var lastError = "无法连接更新服务器"
@@ -140,7 +150,16 @@ class AppUpdaterRepository @Inject constructor(
             file.delete()
             return false
         }
-        if (!packageManager.canRequestPackageInstalls()) return false
+        if (!packageManager.canRequestPackageInstalls()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(permIntent) }
+            }
+            return false
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "application/vnd.android.package-archive")
