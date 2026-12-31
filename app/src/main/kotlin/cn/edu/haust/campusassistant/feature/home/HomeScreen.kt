@@ -200,6 +200,7 @@ fun HomeScreen(
     onOpenEvaluation: () -> Unit = {},
     onOpenHekehui: () -> Unit = {},
     onOpenGuide: () -> Unit = {},
+    onOpenFocus: () -> Unit = {},
     onOpenChargers: () -> Unit = {},
     onOpenChaoxing: () -> Unit = {},
 ) {
@@ -1258,6 +1259,7 @@ fun HomeScreen(
                             onOpenEvaluation = onOpenEvaluation,
                             onOpenHekehui = onOpenHekehui,
                             onOpenGuide = onOpenGuide,
+                            onOpenFocus = onOpenFocus,
                             onOpenQuickCode = { fastCodeOpen = true },
                             campusShortLabel = campusId.shortLabel,
                             loadSchoolServices = true,

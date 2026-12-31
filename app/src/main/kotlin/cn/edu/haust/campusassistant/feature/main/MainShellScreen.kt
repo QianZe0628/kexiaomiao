@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -101,8 +102,11 @@ import cn.edu.haust.campusassistant.core.designsystem.rememberTabSwitchWaveMotio
 import cn.edu.haust.campusassistant.core.designsystem.tabSwitchPaneSeam
 import cn.edu.haust.campusassistant.core.network.SchoolAuthWebViewHost
 import cn.edu.haust.campusassistant.core.shortcuts.AlipayShortcuts
+import cn.edu.haust.campusassistant.core.database.AppSettings
 import cn.edu.haust.campusassistant.data.CampusData
+import cn.edu.haust.campusassistant.data.CampusSnapshot
 import cn.edu.haust.campusassistant.data.CampusZone
+import cn.edu.haust.campusassistant.data.ChaoxingSummary
 import cn.edu.haust.campusassistant.data.termMonday
 import androidx.compose.ui.platform.LocalContext
 import cn.edu.haust.campusassistant.core.shortcuts.AppShortcutsManager
@@ -211,9 +215,6 @@ fun MainShellScreen(
     val hideFromRecents by viewModel.hideFromRecents.collectAsStateWithLifecycle()
     val route by viewModel.pendingRoute.collectAsStateWithLifecycle()
     val studyViewModel: ChaoxingViewModel = hiltViewModel()
-    val studyState by studyViewModel.uiState.collectAsStateWithLifecycle()
-    val noticesViewModel: NoticesViewModel = hiltViewModel()
-    val noticesState by noticesViewModel.state.collectAsStateWithLifecycle()
     val tabs = AppTab.entries
     val pager = rememberPagerState { tabs.size }
     val dauContext = LocalContext.current
@@ -271,16 +272,16 @@ fun MainShellScreen(
     val floatingCatPrefs = remember(appContext) {
         appContext.getSharedPreferences("kxm_floating_cat", android.content.Context.MODE_PRIVATE)
     }
-    var floatingCatHidden by remember(floatingCatPrefs) {
-        mutableStateOf(floatingCatPrefs.getBoolean("hidden", false))
+    var floatingCatOverride by remember(floatingCatPrefs) {
+        mutableStateOf(
+            if (floatingCatPrefs.contains("hidden")) !floatingCatPrefs.getBoolean("hidden", false) else null,
+        )
     }
+    val floatingCatEnabled = floatingCatOverride ?: winter
     var floatingCatOpened by rememberSaveable { mutableStateOf(false) }
     var noticeReadRevision by remember { mutableIntStateOf(0) }
     var requestedStudySection by remember { mutableStateOf<ChaoxingSection?>(null) }
     var requestedResourcesTab by remember { mutableStateOf<ResourcesHubTab?>(null) }
-    val noticeUnreadCount = remember(noticesState.notices, noticeReadRevision) {
-        computeNoticeUnreadCount(appContext, noticesState.notices)
-    }
     var mapCampusHint by rememberSaveable { mutableStateOf<String?>(null) }
     var mapBuildingHint by rememberSaveable { mutableStateOf<String?>(null) }
     var classroomCampusHint by rememberSaveable { mutableStateOf<String?>(null) }
@@ -540,9 +541,9 @@ fun MainShellScreen(
                     ) {
                         CompositionLocalProvider(LocalTabSwitchPageIndex provides page) {
                         when (tabs[page]) {
-                    AppTab.HOME -> if (winter) WinterHomeDashboardScreen(
+                    AppTab.HOME -> if (winter) WinterHomeTabHost(
                         data = data, settings = settings, chaoxingSummary = chaoxingSummary,
-                        selectedCampus = selectedCampus, noticeUnreadCount = noticeUnreadCount,
+                        selectedCampus = selectedCampus, noticeReadRevision = noticeReadRevision,
                         today = today, termStart = termStart, week = week, busy = busy,
                         refreshing = activity.refreshing, bottomPadding = bottomPadding,
                         onToggleCampus = viewModel::toggleSelectedCampus,
@@ -642,6 +643,7 @@ fun MainShellScreen(
                             scope.launch { pager.animateScrollToPage(AppTab.RESOURCES.ordinal) }
                         },
                         onOpenGuide = { showGuide = true },
+                        onOpenFocus = { showFocus = true },
                         onOpenChargers = {
                             scope.launch { pager.animateScrollToPage(AppTab.CHARGERS.ordinal) }
                         },
@@ -670,34 +672,64 @@ fun MainShellScreen(
                         },
                         viewModel = studyViewModel,
                     )
-                    AppTab.RESOURCES -> ResourcesScreen(
-                        bottomPadding = bottomPadding,
-                        noticesViewModel = noticesViewModel,
-                        campusData = data,
-                        selectedCampus = selectedCampus,
-                        onToggleCampus = viewModel::toggleSelectedCampus,
-                        requestedTab = requestedResourcesTab,
-                        onRequestedTabConsumed = { requestedResourcesTab = null },
-                        noticeUnreadCount = noticeUnreadCount,
-                        onNoticeUnreadCountChange = { noticeReadRevision += 1 },
-                        gradesRefreshing = activity.refreshing,
-                        schoolSignedIn = data.username.isNotBlank() && !data.authExpired,
-                        onLogin = viewModel::openLogin,
-                        onRefreshGrades = viewModel::refresh,
-                        onOpenGrades = {
-                            showExams = false
-                            showAcademics = true
-                        },
-                        onOpenElectives = {
-                            electiveInitialBucket = null
-                            showElectives = true
-                        },
-                        onOpenElectivesForBucket = { bucket ->
-                            electiveInitialBucket = bucket?.name
-                            showElectives = true
-                        },
-                        onOpenAssistant = { showAssistant = true },
-                    )
+                    AppTab.RESOURCES -> if (winter) {
+                        WinterResourcesTabHost(
+                            bottomPadding = bottomPadding,
+                            campusData = data,
+                            selectedCampus = selectedCampus,
+                            onToggleCampus = viewModel::toggleSelectedCampus,
+                            requestedTab = requestedResourcesTab,
+                            onRequestedTabConsumed = { requestedResourcesTab = null },
+                            noticeReadRevision = noticeReadRevision,
+                            onNoticeUnreadCountChange = { noticeReadRevision += 1 },
+                            gradesRefreshing = activity.refreshing,
+                            schoolSignedIn = data.username.isNotBlank() && !data.authExpired,
+                            onLogin = viewModel::openLogin,
+                            onRefreshGrades = viewModel::refresh,
+                            onOpenGrades = {
+                                showExams = false
+                                showAcademics = true
+                            },
+                            onOpenElectives = {
+                                electiveInitialBucket = null
+                                showElectives = true
+                            },
+                            onOpenElectivesForBucket = { bucket ->
+                                electiveInitialBucket = bucket?.name
+                                showElectives = true
+                            },
+                            onOpenAssistant = { showAssistant = true },
+                        )
+                    } else {
+                        ResourcesScreen(
+                            bottomPadding = bottomPadding,
+                            noticesViewModel = null,
+                            campusData = data,
+                            selectedCampus = selectedCampus,
+                            onToggleCampus = viewModel::toggleSelectedCampus,
+                            requestedTab = requestedResourcesTab?.takeUnless {
+                                it == ResourcesHubTab.NOTICES || it == ResourcesHubTab.MENTORS
+                            },
+                            onRequestedTabConsumed = { requestedResourcesTab = null },
+                            gradesRefreshing = activity.refreshing,
+                            schoolSignedIn = data.username.isNotBlank() && !data.authExpired,
+                            onLogin = viewModel::openLogin,
+                            onRefreshGrades = viewModel::refresh,
+                            onOpenGrades = {
+                                showExams = false
+                                showAcademics = true
+                            },
+                            onOpenElectives = {
+                                electiveInitialBucket = null
+                                showElectives = true
+                            },
+                            onOpenElectivesForBucket = { bucket ->
+                                electiveInitialBucket = bucket?.name
+                                showElectives = true
+                            },
+                            onOpenAssistant = { showAssistant = true },
+                        )
+                    }
                     AppTab.CHARGERS -> ChargersScreen(
                         selectedCampus = selectedCampus,
                         onSelectCampus = viewModel::setSelectedCampus,
@@ -747,12 +779,12 @@ fun MainShellScreen(
                             sideRailPosition = sideRailPosition,
                             selectedCampus = selectedCampus,
                             onSelectCampus = viewModel::setSelectedCampus,
-                            floatingCatVisible = !floatingCatHidden,
+                            floatingCatVisible = floatingCatEnabled,
                             onToggleFloatingCat = {
-                                val nextHidden = !floatingCatHidden
-                                floatingCatHidden = nextHidden
-                                floatingCatPrefs.edit().putBoolean("hidden", nextHidden).apply()
-                                if (nextHidden) floatingCatOpened = false
+                                val nextVisible = !floatingCatEnabled
+                                floatingCatOverride = nextVisible
+                                floatingCatPrefs.edit().putBoolean("hidden", !nextVisible).apply()
+                                if (!nextVisible) floatingCatOpened = false
                             },
                             onOpenFocus = { showFocus = true },
                             onThemeModeChange = viewModel::setThemeMode,
@@ -871,26 +903,25 @@ fun MainShellScreen(
                 )
             }
         }
-        androidx.compose.runtime.key(data.username, data.authExpired, studyState.authExpired, studyState.loggingOut, selectedCampus) {
-            FloatingKxmCatOverlay(
-                visible = !floatingCatHidden && !update.promptVisible && !anySubpageOpen && !profileDetailVisible && !showOnboarding && !showAutoNewYearSplash && !login.visible && webAuth == null,
-                opened = floatingCatOpened,
-                onOpenedChange = { floatingCatOpened = it },
-                onHidePet = {
-                    floatingCatHidden = true
-                    floatingCatPrefs.edit().putBoolean("hidden", true).apply()
-                },
-                onOpenFullAssistant = {
-                    showAssistant = true
-                },
-                data = data,
-                study = studyState,
-                selectedCampus = selectedCampus,
-                today = today,
-                week = week,
-                bottomPadding = bottomPadding,
-            )
-        }
+        ShellFloatingCatHost(
+            visible = floatingCatEnabled && !update.promptVisible && !anySubpageOpen && !profileDetailVisible && !showOnboarding && !showAutoNewYearSplash && !login.visible && webAuth == null,
+            opened = floatingCatOpened,
+            onOpenedChange = { floatingCatOpened = it },
+            onHidePet = {
+                floatingCatOverride = false
+                floatingCatPrefs.edit().putBoolean("hidden", true).apply()
+            },
+            onOpenFullAssistant = {
+                showAssistant = true
+            },
+            data = data,
+            studyViewModel = studyViewModel,
+            selectedCampus = selectedCampus,
+            today = today,
+            week = week,
+            bottomPadding = bottomPadding,
+            extraBottomClearance = if (winter) 0.dp else 56.dp,
+        )
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottomPadding))
         Box(
             Modifier
@@ -939,6 +970,7 @@ fun MainShellScreen(
         FluidSubpageOverlay(visible = showNotices, onDismiss = { showNotices = false }) {
             AmbientGlassBackground {
                 NoticesScreen(
+                    selectedCampus = selectedCampus,
                     onBack = { showNotices = false },
                     modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                 )
@@ -1281,6 +1313,172 @@ private fun PagerSyncedFloatingTabBar(
         pagerPosition = pager.currentPage + pager.currentPageOffsetFraction,
         onSelect = onSelect,
         modifier = modifier,
+    )
+}
+
+@Composable
+private fun ShellFloatingCatHost(
+    visible: Boolean,
+    opened: Boolean,
+    onOpenedChange: (Boolean) -> Unit,
+    onHidePet: () -> Unit,
+    onOpenFullAssistant: () -> Unit,
+    data: CampusSnapshot,
+    studyViewModel: ChaoxingViewModel,
+    selectedCampus: MapCampusId,
+    today: LocalDate,
+    week: Int?,
+    bottomPadding: Dp,
+    extraBottomClearance: Dp,
+) {
+    if (!visible) return
+    val studyState by studyViewModel.uiState.collectAsStateWithLifecycle()
+    androidx.compose.runtime.key(data.username, data.authExpired, studyState.authExpired, studyState.loggingOut, selectedCampus) {
+        FloatingKxmCatOverlay(
+            visible = true,
+            opened = opened,
+            onOpenedChange = onOpenedChange,
+            onHidePet = onHidePet,
+            onOpenFullAssistant = onOpenFullAssistant,
+            data = data,
+            study = studyState,
+            selectedCampus = selectedCampus,
+            today = today,
+            week = week,
+            bottomPadding = bottomPadding,
+            extraBottomClearance = extraBottomClearance,
+        )
+    }
+}
+
+@Composable
+private fun WinterHomeTabHost(
+    data: CampusSnapshot,
+    settings: AppSettings,
+    chaoxingSummary: ChaoxingSummary,
+    selectedCampus: MapCampusId,
+    noticeReadRevision: Int,
+    today: LocalDate,
+    termStart: LocalDate?,
+    week: Int?,
+    busy: Boolean,
+    refreshing: Boolean,
+    bottomPadding: Dp,
+    onToggleCampus: () -> Unit,
+    onRefresh: () -> Unit,
+    onLogin: () -> Unit,
+    onOpenMap: () -> Unit,
+    onOpenNoticesTab: () -> Unit,
+    onOpenChaoxingTab: () -> Unit,
+    onOpenGradesTab: () -> Unit,
+    onOpenFocus: () -> Unit,
+    onUpdatePinnedTools: (List<String>) -> Unit,
+    onOpenChargersTab: () -> Unit,
+    onOpenSchedule: () -> Unit,
+    onOpenClassrooms: () -> Unit,
+    onOpenExams: () -> Unit,
+    onOpenFitness: () -> Unit,
+    onOpenFood: () -> Unit,
+    onOpenAssistant: () -> Unit,
+    onOpenParcels: () -> Unit,
+    onOpenMentors: () -> Unit,
+    onOpenUjing: () -> Unit,
+    onOpenPanda: () -> Unit,
+    onOpenElectricity: () -> Unit,
+    onOpenElectives: () -> Unit,
+    onOpenEvaluation: () -> Unit,
+    onOpenGuide: () -> Unit,
+    onLocateCampusBuilding: (campus: MapCampusId, building: String) -> Unit,
+    noticesViewModel: NoticesViewModel = hiltViewModel(),
+) {
+    val appContext = LocalContext.current
+    val noticesState by noticesViewModel.state.collectAsStateWithLifecycle()
+    val noticeUnreadCount = remember(noticesState.notices, noticeReadRevision) {
+        computeNoticeUnreadCount(appContext, noticesState.notices)
+    }
+    WinterHomeDashboardScreen(
+        data = data,
+        settings = settings,
+        chaoxingSummary = chaoxingSummary,
+        selectedCampus = selectedCampus,
+        noticeUnreadCount = noticeUnreadCount,
+        today = today,
+        termStart = termStart,
+        week = week,
+        busy = busy,
+        refreshing = refreshing,
+        bottomPadding = bottomPadding,
+        onToggleCampus = onToggleCampus,
+        onRefresh = onRefresh,
+        onLogin = onLogin,
+        onOpenMap = onOpenMap,
+        onOpenNoticesTab = onOpenNoticesTab,
+        onOpenChaoxingTab = onOpenChaoxingTab,
+        onOpenGradesTab = onOpenGradesTab,
+        onOpenFocus = onOpenFocus,
+        onUpdatePinnedTools = onUpdatePinnedTools,
+        onOpenChargersTab = onOpenChargersTab,
+        onOpenSchedule = onOpenSchedule,
+        onOpenClassrooms = onOpenClassrooms,
+        onOpenExams = onOpenExams,
+        onOpenFitness = onOpenFitness,
+        onOpenFood = onOpenFood,
+        onOpenAssistant = onOpenAssistant,
+        onOpenParcels = onOpenParcels,
+        onOpenMentors = onOpenMentors,
+        onOpenUjing = onOpenUjing,
+        onOpenPanda = onOpenPanda,
+        onOpenElectricity = onOpenElectricity,
+        onOpenElectives = onOpenElectives,
+        onOpenEvaluation = onOpenEvaluation,
+        onOpenGuide = onOpenGuide,
+        onLocateCampusBuilding = onLocateCampusBuilding,
+    )
+}
+
+@Composable
+private fun WinterResourcesTabHost(
+    bottomPadding: Dp,
+    campusData: CampusSnapshot,
+    selectedCampus: MapCampusId,
+    onToggleCampus: () -> Unit,
+    requestedTab: ResourcesHubTab?,
+    onRequestedTabConsumed: () -> Unit,
+    noticeReadRevision: Int,
+    onNoticeUnreadCountChange: (Int) -> Unit,
+    gradesRefreshing: Boolean,
+    schoolSignedIn: Boolean,
+    onLogin: () -> Unit,
+    onRefreshGrades: () -> Unit,
+    onOpenGrades: () -> Unit,
+    onOpenElectives: () -> Unit,
+    onOpenElectivesForBucket: (PublicElectiveBucketId?) -> Unit,
+    onOpenAssistant: () -> Unit,
+    noticesViewModel: NoticesViewModel = hiltViewModel(),
+) {
+    val appContext = LocalContext.current
+    val noticesState by noticesViewModel.state.collectAsStateWithLifecycle()
+    val noticeUnreadCount = remember(noticesState.notices, noticeReadRevision) {
+        computeNoticeUnreadCount(appContext, noticesState.notices)
+    }
+    ResourcesScreen(
+        bottomPadding = bottomPadding,
+        noticesViewModel = noticesViewModel,
+        campusData = campusData,
+        selectedCampus = selectedCampus,
+        onToggleCampus = onToggleCampus,
+        requestedTab = requestedTab,
+        onRequestedTabConsumed = onRequestedTabConsumed,
+        noticeUnreadCount = noticeUnreadCount,
+        onNoticeUnreadCountChange = onNoticeUnreadCountChange,
+        gradesRefreshing = gradesRefreshing,
+        schoolSignedIn = schoolSignedIn,
+        onLogin = onLogin,
+        onRefreshGrades = onRefreshGrades,
+        onOpenGrades = onOpenGrades,
+        onOpenElectives = onOpenElectives,
+        onOpenElectivesForBucket = onOpenElectivesForBucket,
+        onOpenAssistant = onOpenAssistant,
     )
 }
 

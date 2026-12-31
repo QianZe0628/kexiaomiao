@@ -163,7 +163,7 @@ fun ResourcesScreen(
     bottomPadding: Dp = 96.dp,
     modifier: Modifier = Modifier,
     viewModel: ResourcesViewModel = hiltViewModel(),
-    noticesViewModel: NoticesViewModel = hiltViewModel(),
+    noticesViewModel: NoticesViewModel? = null,
     selectedCampus: MapCampusId = MapCampusId.XIYUAN,
     onToggleCampus: () -> Unit = {},
     requestedTab: ResourcesHubTab? = null,
@@ -181,7 +181,11 @@ fun ResourcesScreen(
     onOpenAssistant: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val noticesState by noticesViewModel.state.collectAsStateWithLifecycle()
+    val noticesLoading = if (noticesViewModel != null) {
+        noticesViewModel.state.collectAsStateWithLifecycle().value.loading
+    } else {
+        false
+    }
     val roundElected by ElectiveSessionStore.roundElectedCourses.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -200,23 +204,27 @@ fun ResourcesScreen(
         onRequestedTabConsumed = onRequestedTabConsumed,
         noticeUnreadCount = noticeUnreadCount,
         noticeActiveFilterCount = noticeActiveFilters,
-        noticesLoading = noticesState.loading,
+        noticesLoading = noticesLoading,
         gradesRefreshing = gradesRefreshing,
-        noticesContent = { pad ->
-            NoticesEmbeddedContent(
-                bottomPadding = pad,
-                selectedCampus = selectedCampus,
-                openFilterRequestSeq = noticeFilterRequestSeq,
-                onActiveFilterCountChange = { noticeActiveFilters = it },
-                onUnreadCountChange = onNoticeUnreadCountChange,
-                viewModel = noticesViewModel,
-            )
+        noticesContent = noticesViewModel?.let { vm ->
+            { pad ->
+                NoticesEmbeddedContent(
+                    bottomPadding = pad,
+                    selectedCampus = selectedCampus,
+                    openFilterRequestSeq = noticeFilterRequestSeq,
+                    onActiveFilterCountChange = { noticeActiveFilters = it },
+                    onUnreadCountChange = onNoticeUnreadCountChange,
+                    viewModel = vm,
+                )
+            }
         },
-        mentorsContent = { pad ->
-            MentorsEmbeddedContent(bottomPadding = pad)
+        mentorsContent = if (noticesViewModel != null) {
+            { pad -> MentorsEmbeddedContent(bottomPadding = pad) }
+        } else {
+            null
         },
         onOpenNoticeFilters = { noticeFilterRequestSeq += 1 },
-        onRefreshNotices = noticesViewModel::refresh,
+        onRefreshNotices = { noticesViewModel?.refresh() },
         onRefresh = { viewModel.refresh(force = true) },
         onToggleFavorite = viewModel::toggleFavorite,
         onSubmitUgc = viewModel::submitUgc,
@@ -419,12 +427,27 @@ fun ResourcesContent(
                     onClick = { if (!noticesLoading) onRefreshNotices() },
                 )
             } else if (hubTab == ResourcesHubTab.GPA) {
-                WinterCircleIconButton(
-                    icon = Icons.Outlined.Refresh,
-                    contentDescription = "刷新教务成绩",
-                    active = gradesRefreshing,
-                    onClick = { if (!gradesRefreshing) onRefreshGrades() },
-                )
+                if (winter) {
+                    WinterCircleIconButton(
+                        icon = Icons.Outlined.Refresh,
+                        contentDescription = "刷新教务成绩",
+                        active = gradesRefreshing,
+                        onClick = { if (!gradesRefreshing) onRefreshGrades() },
+                    )
+                } else {
+                    LiquidCircleButton(
+                        onClick = { if (!gradesRefreshing) onRefreshGrades() },
+                        size = 42.dp,
+                        contentDescription = "刷新教务成绩",
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            tint = if (gradesRefreshing) iris.iris else iris.ink,
+                            modifier = Modifier.align(Alignment.Center).size(19.dp),
+                        )
+                    }
+                }
             } else ContributorSupportHeaderPill(
                 recipient = SponsorRecipient.WEIMING,
                 onToast = onToast,
@@ -432,39 +455,51 @@ fun ResourcesContent(
             LiquidMorphMenuButton(
                 buttonSize = 42.dp,
                 badgeDot = state.syncing,
-                items = listOf(
-                    LiquidMorphMenuItem(
-                        label = "校园公告与招聘",
-                        icon = Icons.Outlined.School,
-                        onClick = { hubTab = ResourcesHubTab.CAMPUS },
-                    ),
-                    LiquidMorphMenuItem(
-                        label = "投稿复习资料",
-                        icon = Icons.Outlined.Add,
-                        onClick = {
-                            requestedCourse = null
-                            ugcOpen = true
-                        },
-                    ),
-                    LiquidMorphMenuItem(
-                        label = "刷新河科汇目录",
-                        icon = Icons.Outlined.Refresh,
-                        badge = if (state.syncing) "同步中" else null,
-                        enabled = !state.syncing,
-                        onClick = onRefresh,
-                    ),
-                    LiquidMorphMenuItem(
-                        label = "科小喵 AI 助手",
-                        icon = Icons.Outlined.AutoAwesome,
-                        dividerBefore = true,
-                        onClick = onOpenAssistant,
-                    ),
-                    LiquidMorphMenuItem(
-                        label = "完整成绩与绩点",
-                        icon = Icons.Outlined.School,
-                        onClick = onOpenGrades,
-                    ),
-                ),
+                items = buildList {
+                    if (noticesContent != null) {
+                        add(
+                            LiquidMorphMenuItem(
+                                label = "校园公告与招聘",
+                                icon = Icons.Outlined.School,
+                                onClick = { hubTab = ResourcesHubTab.CAMPUS },
+                            ),
+                        )
+                    }
+                    add(
+                        LiquidMorphMenuItem(
+                            label = "投稿复习资料",
+                            icon = Icons.Outlined.Add,
+                            onClick = {
+                                requestedCourse = null
+                                ugcOpen = true
+                            },
+                        ),
+                    )
+                    add(
+                        LiquidMorphMenuItem(
+                            label = "刷新河科汇目录",
+                            icon = Icons.Outlined.Refresh,
+                            badge = if (state.syncing) "同步中" else null,
+                            enabled = !state.syncing,
+                            onClick = onRefresh,
+                        ),
+                    )
+                    add(
+                        LiquidMorphMenuItem(
+                            label = "科小喵 AI 助手",
+                            icon = Icons.Outlined.AutoAwesome,
+                            dividerBefore = true,
+                            onClick = onOpenAssistant,
+                        ),
+                    )
+                    add(
+                        LiquidMorphMenuItem(
+                            label = "完整成绩与绩点",
+                            icon = Icons.Outlined.School,
+                            onClick = onOpenGrades,
+                        ),
+                    )
+                },
             )
         },
         headerExtra = {

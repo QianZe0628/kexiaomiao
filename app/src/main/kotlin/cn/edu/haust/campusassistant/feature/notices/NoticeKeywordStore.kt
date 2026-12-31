@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import cn.edu.haust.campusassistant.core.push.PushContract
 import cn.edu.haust.campusassistant.core.push.PushNotifications
+import cn.edu.haust.campusassistant.core.push.PushPrefsBridge
 import cn.edu.haust.scraper.notices.NoticeListItem
 
 /**
@@ -99,7 +100,10 @@ object NoticeKeywordAlertStore {
         p.edit { putStringSet(KEY_SEEN_KEYS, nextSeen) }
 
         if (freshMatches.isNotEmpty()) {
-            val notifications = PushNotifications(context.applicationContext)
+            val appContext = context.applicationContext
+            val pushPrefs = PushPrefsBridge.prefs(appContext)
+            if (!PushPrefsBridge.isMasterEnabled(pushPrefs)) return freshMatches
+            val notifications = PushNotifications(appContext)
             notifications.ensureChannels()
             if (notifications.canPost(PushContract.CHANNEL_DIGEST)) {
                 val (firstNotice, firstHits) = freshMatches.first()

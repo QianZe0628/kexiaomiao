@@ -61,6 +61,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -131,6 +134,19 @@ fun FocusModeScreen(
     val noisePlayer = remember { AmbientNoisePlayer() }
     val notifications = remember(context) { PushNotifications(context.applicationContext) }
     val notificationManager = remember(context) { context.getSystemService(NotificationManager::class.java) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasDndPerm by remember {
+        mutableStateOf(notificationManager?.isNotificationPolicyAccessGranted == true)
+    }
+    DisposableEffect(lifecycleOwner, notificationManager) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasDndPerm = notificationManager?.isNotificationPolicyAccessGranted == true
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var ownedDndPrevFilter by remember { mutableStateOf<Int?>(null) }
 
     fun applyFocusDnd(enable: Boolean) {
@@ -529,7 +545,6 @@ fun FocusModeScreen(
 
                     IosDivider(startIndent = 16.dp, endIndent = 0.dp)
 
-                    val hasDndPerm = notificationManager?.isNotificationPolicyAccessGranted == true
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -124,6 +125,7 @@ internal enum class HomeModule(val title: String, val icon: ImageVector, val col
     HEKEHUI("河科汇", Icons.Rounded.AutoStories, Color(0xFFEC4899), "hekehui"),
     GUIDE("生存指北", Icons.AutoMirrored.Rounded.MenuBook, Color(0xFF14B8A6), "guide"),
     ASSISTANT("科小喵助手", Icons.Rounded.AutoAwesome, Color(0xFF8B5CF6), "assistant"),
+    STUDY_FOCUS("自习专注", Icons.Rounded.Timer, Color(0xFF6366F1), "study_focus"),
 }
 
 private val defaultPinned = listOf(
@@ -184,6 +186,7 @@ internal fun HomeDrawerContent(
     onOpenEvaluation: () -> Unit = {},
     onOpenHekehui: () -> Unit = {},
     onOpenGuide: () -> Unit = {},
+    onOpenFocus: () -> Unit = {},
     onOpenQuickCode: () -> Unit = onOpenParcels,
     campusShortLabel: String = "开元",
     loadSchoolServices: Boolean = false,
@@ -218,6 +221,7 @@ internal fun HomeDrawerContent(
                 HomeModule.CLASSROOMS,
                 HomeModule.ELECTIVES,
                 HomeModule.EVALUATION,
+                HomeModule.STUDY_FOCUS,
             ),
             "校园生活" to listOf(
                 HomeModule.POWER,
@@ -232,9 +236,6 @@ internal fun HomeDrawerContent(
                 HomeModule.MENTORS,
                 HomeModule.GUIDE,
                 HomeModule.ASSISTANT,
-                HomeModule.CHAOXING,
-                HomeModule.HEKEHUI,
-                HomeModule.CHARGERS,
             ),
         )
     }
@@ -306,6 +307,7 @@ internal fun HomeDrawerContent(
         HomeModule.EVALUATION to HomeCardData(onOpenEvaluation, "合规评教助手", "梯度配额校验 · 手动确认提交", "零落盘"),
         HomeModule.HEKEHUI to HomeCardData(onOpenHekehui, "300+ 复习资料", "历年真题 · 考前自动置顶", "资料库"),
         HomeModule.GUIDE to HomeCardData(onOpenGuide, "河科大生存指北", "校园网 · 选课 · 体测攻略", "指南"),
+        HomeModule.STUDY_FOCUS to HomeCardData(onOpenFocus, "番茄专注", "合成白噪音 · 勿扰联动 · 学习足迹", "专注"),
         HomeModule.ASSISTANT to HomeCardData(onOpenAssistant, "离线问答 · AI",
             if (signedIn) "${todayClasses.size} 段今日课 · 自配模型"
             else "免 Key 校内问答 · 学期报告", "AI"),

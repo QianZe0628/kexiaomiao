@@ -444,7 +444,7 @@ internal fun CourseAlarmDrawer(onDismiss: () -> Unit) {
             }
             ExperienceText(
                 if (alarmVolumePercent <= 10) {
-                    "当前系统闹钟音量 ${alarmVolumePercent}%（偏低）：响铃时会自动临时提至合适音量并在关闭后还原，静音模式也能响。"
+                    "当前系统闹钟音量 ${alarmVolumePercent}%（偏低）：闹钟严格尊重系统闹钟音量，请调高系统闹钟音量以确保叫醒。"
                 } else {
                     "当前系统闹钟音量 ${alarmVolumePercent}% · 走独立 USAGE_ALARM 通道，系统铃声不可读时自动切换内置铃声。"
                 },

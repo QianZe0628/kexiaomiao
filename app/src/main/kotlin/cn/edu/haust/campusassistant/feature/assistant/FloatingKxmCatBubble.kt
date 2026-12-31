@@ -96,6 +96,8 @@ import androidx.compose.ui.unit.sp
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.KxmPetFrame
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.core.designsystem.LocalVisualEffectMode
+import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
 import cn.edu.haust.campusassistant.core.designsystem.rememberKxmPetBitmap
 import cn.edu.haust.campusassistant.data.CampusSnapshot
 import cn.edu.haust.campusassistant.feature.chaoxing.ChaoxingUiState
@@ -136,6 +138,7 @@ fun FloatingKxmCatOverlay(
     today: LocalDate,
     week: Int?,
     bottomPadding: Dp,
+    extraBottomClearance: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     if (!visible) return
@@ -268,7 +271,7 @@ fun FloatingKxmCatOverlay(
         val petWidthPx = with(density) { 68.dp.toPx() }
         val petHeightPx = with(density) { 78.dp.toPx() }
         val edgeMarginPx = with(density) { 10.dp.toPx() }
-        val bottomGuardPx = with(density) { (bottomPadding + 14.dp).toPx() }
+        val bottomGuardPx = with(density) { (bottomPadding + 14.dp + extraBottomClearance).toPx() }
         val maxX = (constraints.maxWidth - petWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
         val minY = edgeMarginPx
         val maxY = (constraints.maxHeight - petHeightPx - bottomGuardPx).coerceAtLeast(minY)
@@ -664,36 +667,46 @@ private fun KxmPetLauncher(
     }
     val spriteBitmap = rememberKxmPetBitmap(activeFrame)
 
-    val infinite = rememberInfiniteTransition(label = "kxmPetMotion")
-    val bobDp by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = when (phase) {
-            KxmPetPhase.THINKING -> -3f
-            KxmPetPhase.TALKING -> -4.5f
-            KxmPetPhase.IDLE -> -3.2f
-        },
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (phase) {
-                    KxmPetPhase.TALKING -> 340
-                    KxmPetPhase.THINKING -> 950
-                    KxmPetPhase.IDLE -> 1800
-                },
-                easing = EaseInOutSine,
+    val lowPower = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
+    val bobDp: Float
+    val tiltDeg: Float
+    if (lowPower && phase == KxmPetPhase.IDLE) {
+        bobDp = 0f
+        tiltDeg = 0f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "kxmPetMotion")
+        val animatedBob by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = when (phase) {
+                KxmPetPhase.THINKING -> -3f
+                KxmPetPhase.TALKING -> -4.5f
+                KxmPetPhase.IDLE -> -3.2f
+            },
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = when (phase) {
+                        KxmPetPhase.TALKING -> 340
+                        KxmPetPhase.THINKING -> 950
+                        KxmPetPhase.IDLE -> 1800
+                    },
+                    easing = EaseInOutSine,
+                ),
+                repeatMode = RepeatMode.Reverse,
             ),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "kxmPetBob",
-    )
-    val tiltDeg by infinite.animateFloat(
-        initialValue = if (phase == KxmPetPhase.THINKING) -2f else -1f,
-        targetValue = if (phase == KxmPetPhase.THINKING) -8f else 2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (phase == KxmPetPhase.THINKING) 1100 else 2200, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "kxmPetTilt",
-    )
+            label = "kxmPetBob",
+        )
+        val animatedTilt by infinite.animateFloat(
+            initialValue = if (phase == KxmPetPhase.THINKING) -2f else -1f,
+            targetValue = if (phase == KxmPetPhase.THINKING) -8f else 2f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(if (phase == KxmPetPhase.THINKING) 1100 else 2200, easing = EaseInOutSine),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "kxmPetTilt",
+        )
+        bobDp = animatedBob
+        tiltDeg = animatedTilt
+    }
 
     Column(
         modifier = modifier

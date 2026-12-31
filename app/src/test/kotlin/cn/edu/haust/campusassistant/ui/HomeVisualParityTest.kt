@@ -219,19 +219,20 @@ class HomeVisualParityTest {
         composeRule.onNodeWithText("4 项").assertIsDisplayed()
         composeRule.onNodeWithText("642 空闲 / 81 站").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/home_drawer_light.png")
-        composeRule.onNodeWithText("学习通待办").performTouchInput { longClick() }
+        composeRule.onNodeWithText("校园通知").performTouchInput { longClick() }
         composeRule.onNodeWithText("移到工具").performClick()
         composeRule.runOnIdle { dark = true }
         composeRule.onNodeWithText("工具").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("校园工具箱").assertIsDisplayed()
+        composeRule.onNodeWithText("自习专注").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/home_tools_dark.png")
-        cards.performScrollToNode(hasText("学习通待办"))
-        composeRule.onNodeWithText("学习通待办").performTouchInput { longClick() }
+        cards.performScrollToNode(hasText("校园通知"))
+        composeRule.onNodeWithText("校园通知").performTouchInput { longClick() }
         composeRule.onNodeWithText("添加到常用").performClick()
         composeRule.onNodeWithText("常用").performClick()
         composeRule.waitForIdle()
-        cards.performScrollToNode(hasText("4 项"))
-        composeRule.onNodeWithText("学习通待办").assertIsDisplayed()
+        cards.performScrollToNode(hasText("校园通知"))
+        composeRule.onNodeWithText("校园通知").assertIsDisplayed()
     }
 }
