@@ -16,6 +16,7 @@ appId: ${APP_ID}
 - waitForAnimationToEnd
 - assertNotVisible: "刷新插口详情"
 - assertVisible: "刷新站点"
+- assertVisible: "${PORT} 号口，.*"
 - back
 - waitForAnimationToEnd
 - assertNotVisible: "刷新站点"

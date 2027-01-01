@@ -112,6 +112,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -687,6 +688,12 @@ private fun ChargersPage(
 
     val updatedClock = remember(snap.syncedAt) { formatChargerClock(snap.syncedAt) }
     val activeSite = state.selectedSite
+    // AnimatedContent disposes the site once a port opens. Restore its zone and
+    // LazyColumn offset on the first preview frame so sharedBounds can find the port.
+    val siteStates = rememberSaveableStateHolder()
+    if (activeSite != null) DisposableEffect(activeSite.key) {
+        onDispose { siteStates.removeState(activeSite.key) }
+    }
     val activePortSnapshot = remember(selectedPort, state.siteDetail) {
         val cur = selectedPort ?: return@remember null
         val freshDevice = state.siteDetail?.devices?.firstOrNull { it.stationId == cur.first.stationId }
@@ -767,7 +774,7 @@ private fun ChargersPage(
                         )
                     }
                 }
-                is ChargerNavKey.Site -> {
+                is ChargerNavKey.Site -> siteStates.SaveableStateProvider(currentKey.siteKey) {
                     val snapshot = retainDetail(currentKey, state.takeIf { activeSite?.key == currentKey.siteKey })
                     val site = snapshot?.selectedSite
                     if (site != null) {
