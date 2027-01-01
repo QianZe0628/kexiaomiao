@@ -139,6 +139,12 @@ class ScheduleVisualTest {
         rule.capturePage("schedule_guest_light")
         rule.onNodeWithText("登录教务").performClick()
         rule.runOnIdle { assertTrue(login) }
+        rule.onNode(hasText("周") and hasClickAction()).performClick()
+        rule.onNodeWithTag("schedule-week-pager").assertDoesNotExist()
+        rule.onNodeWithContentDescription("下一周").performClick()
+        rule.onNodeWithText("第 2 周").assertIsDisplayed()
+        rule.onNodeWithText("回本周").performClick()
+        rule.onNodeWithText("第 1 周").assertIsDisplayed()
     }
 
     @Test fun dayDetailKeepsTheFollowingRowInPlaceAndReturnsToTheCourse() {
