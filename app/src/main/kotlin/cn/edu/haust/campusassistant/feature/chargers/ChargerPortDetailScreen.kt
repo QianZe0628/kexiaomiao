@@ -70,6 +70,7 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.PredictiveBackContainer
+import cn.edu.haust.campusassistant.core.designsystem.sharedDetailBounds
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.scraper.chargers.ChargerConnector
@@ -145,6 +146,7 @@ internal fun ChargerPortDetailScreen(
     bottomPadding: Dp = 16.dp,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    predictiveBackEnabled: Boolean = true,
     onRefresh: () -> Unit = {},
     onTogglePortWatch: (() -> Unit)? = null,
     onJumpMiniProgram: (() -> Unit)? = null,
@@ -233,17 +235,12 @@ internal fun ChargerPortDetailScreen(
         }
     }
 
-    val heroSharedMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
-        with(sharedTransitionScope) {
-            Modifier.sharedBounds(
-                sharedContentState = rememberSharedContentState(key = "charger_port_${device.stationId}_$cid"),
-                animatedVisibilityScope = animatedVisibilityScope,
-            )
-        }
-    } else Modifier
+    val heroSharedMod = Modifier.sharedDetailBounds(
+        sharedTransitionScope, animatedVisibilityScope, "charger_port_${device.stationId}_$cid",
+    )
 
     PredictiveBackContainer(
-        enabled = !modalOpen,
+        enabled = predictiveBackEnabled && !modalOpen,
         onBack = onBack,
         modifier = Modifier.fillMaxSize().background(iris.ground),
     ) { _ ->

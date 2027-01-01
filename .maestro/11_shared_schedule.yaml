@@ -1,0 +1,26 @@
+# 从已加载测试数据的周课表开始。COURSE 为今天不冲突的可定位课程。
+appId: ${APP_ID}
+---
+- scrollUntilVisible:
+    element: "${COURSE}"
+    direction: DOWN
+- tapOn: "${COURSE}"
+- waitForAnimationToEnd
+- assertVisible: "上课时间"
+- back
+- waitForAnimationToEnd
+- assertNotVisible: "上课时间"
+- assertVisible: "${COURSE}"
+- tapOn:
+    text: "日"
+    index: 0
+- scrollUntilVisible:
+    element: "${COURSE}"
+    direction: DOWN
+- tapOn: "${COURSE}"
+- waitForAnimationToEnd
+- assertVisible: "上课时间"
+- back
+- waitForAnimationToEnd
+- assertNotVisible: "上课时间"
+- assertVisible: "${COURSE}"

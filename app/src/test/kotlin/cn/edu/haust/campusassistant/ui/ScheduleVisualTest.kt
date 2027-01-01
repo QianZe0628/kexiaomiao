@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollTo
@@ -131,6 +132,25 @@ class ScheduleVisualTest {
         rule.capturePage("schedule_guest_light")
         rule.onNodeWithText("登录教务").performClick()
         rule.runOnIdle { assertTrue(login) }
+    }
+
+    @Test fun dayDetailKeepsTheFollowingRowInPlaceAndReturnsToTheCourse() {
+        rule.setContent {
+            TestPage(false) {
+                ScheduleScreen(
+                    CampusData(courses, DataTrustLevel.TRUSTED_LIVE, 1L), "fixture", today, start, 1, false,
+                    16.dp, {}, {}, onBack = {}, onLocateRoom = {},
+                )
+            }
+        }
+        rule.onNode(hasText("日") and hasClickAction()).performClick()
+        val next = rule.onNodeWithText("化学实验")
+        val before = next.fetchSemanticsNode().boundsInRoot.top
+        rule.onNodeWithText("流体力学").performClick()
+        rule.onNodeWithText("同一时段还有 1 门课").assertIsDisplayed()
+        rule.onNodeWithText("定位楼栋").performScrollTo().performClick()
+        rule.onNodeWithText("流体力学").assertIsDisplayed()
+        assertEquals(before, next.fetchSemanticsNode().boundsInRoot.top, 1f)
     }
 
     @Test fun switchWeekOpenConflictAndLocate() {

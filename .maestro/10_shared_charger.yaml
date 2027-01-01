@@ -1,0 +1,22 @@
+# 从充电桩列表开始。SITE 为测试站名，PORT 为该站可见的两位插口编号。
+appId: ${APP_ID}
+---
+- scrollUntilVisible:
+    element: "${SITE}"
+    direction: DOWN
+- tapOn: "${SITE}"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "${PORT} 号口，.*"
+    direction: DOWN
+- tapOn: "${PORT} 号口，.*"
+- waitForAnimationToEnd
+- assertVisible: "刷新插口详情"
+- tapOn: "返回"
+- waitForAnimationToEnd
+- assertNotVisible: "刷新插口详情"
+- assertVisible: "刷新站点"
+- back
+- waitForAnimationToEnd
+- assertNotVisible: "刷新站点"
+- assertVisible: "充电桩"

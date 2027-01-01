@@ -2,18 +2,15 @@ package cn.edu.haust.campusassistant.feature.schedule
 
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.Transition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
@@ -86,6 +83,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -115,7 +113,8 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuItem
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
-import cn.edu.haust.campusassistant.core.designsystem.PredictiveBackContainer
+import cn.edu.haust.campusassistant.core.designsystem.SharedDetailLayout
+import cn.edu.haust.campusassistant.core.designsystem.sharedDetailBounds
 import cn.edu.haust.campusassistant.core.designsystem.irisPress
 import cn.edu.haust.campusassistant.core.designsystem.readableInk
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
@@ -334,6 +333,9 @@ private fun CourseItem.slotKey(): String = Json.encodeToString(
     listOf(id, dayOfWeek.toString(), startPeriod.toString(), endPeriod.toString(), room, weeks.sorted().joinToString(",")),
 )
 
+private fun CourseItem.motionKey(weekView: Boolean) =
+    "schedule_${if (weekView) "grid" else "day"}_${slotKey()}"
+
 private fun readScheduleEdits(raw: String): ScheduleEdits = runCatching {
     if (raw.trimStart().startsWith("[")) ScheduleEdits(custom = Json.decodeFromString<List<CourseItem>>(raw))
     else Json.decodeFromString<ScheduleEdits>(raw)
@@ -449,7 +451,13 @@ fun ScheduleScreen(
         openSystemCalendar(context, course, today.weekDate(calendarStart, week, course.dayOfWeek))
     }
 
-    SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+    val selectedKey = remember(detail, weekView) { detail?.motionKey(weekView) }
+    SharedDetailLayout(
+        target = selectedKey,
+        backTarget = null,
+        depth = { if (it == null) 0 else 1 },
+        onBack = { detail = null },
+    ) { detailTransition ->
         Box(modifier = Modifier.fillMaxSize()) {
     LiquidDetailScaffold(
         title = "课表",
@@ -635,22 +643,35 @@ fun ScheduleScreen(
                         val isNext = !isLive && course == nextCourse
                         val overlapCount = remember(dayCourses, course) { dayCourses.count(course::overlaps) }
 
-                        DayCourseCard(
-                            course = course,
-                            cleanName = name,
-                            seedColor = seed,
-                            startText = startClock?.toString() ?: "第${course.startPeriod}节",
-                            endText = endClock?.toString() ?: "第${course.endPeriod}节",
-                            isLive = isLive,
-                            isNext = isNext,
-                            isEnded = isEnded,
-                            overlapCount = overlapCount,
-                            dark = dark,
-                            onClick = {
-                                haptics.perform(HapticKind.CLICK)
-                                detail = course
-                            },
-                        )
+                        // Keep the row's slot while its card is drawn in the shared overlay.
+                        val key = remember(course) { course.motionKey(weekView = false) }
+                        var rowHeight by remember { mutableStateOf(0.dp) }
+                        val density = LocalDensity.current
+                        Box(Modifier.fillMaxWidth().heightIn(min = if (selectedKey == key) rowHeight else 0.dp)) {
+                            CourseSource(this@SharedDetailLayout, detailTransition, key) { shared ->
+                                Box(Modifier.onSizeChanged {
+                                    if (selectedKey != key && it.height > 0) rowHeight = with(density) { it.height.toDp() }
+                                }) {
+                                    DayCourseCard(
+                                        modifier = Modifier.fillMaxWidth().then(shared),
+                                        course = course,
+                                        cleanName = name,
+                                        seedColor = seed,
+                                        startText = startClock?.toString() ?: "第${course.startPeriod}节",
+                                        endText = endClock?.toString() ?: "第${course.endPeriod}节",
+                                        isLive = isLive,
+                                        isNext = isNext,
+                                        isEnded = isEnded,
+                                        overlapCount = overlapCount,
+                                        dark = dark,
+                                        onClick = {
+                                            haptics.perform(HapticKind.CLICK)
+                                            detail = course
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else if (hasScheduleContent) {
@@ -676,8 +697,8 @@ fun ScheduleScreen(
                             week = week,
                             dayCount = dayCount,
                             notedCourseNames = courseNotes.keys,
-                            sharedTransitionScope = this@SharedTransitionLayout,
-                            detailSlotKey = detail?.slotKey(),
+                            sharedTransitionScope = this@SharedDetailLayout,
+                            detailTransition = detailTransition,
                             onCourse = {
                                 haptics.perform(HapticKind.CLICK)
                                 detail = it
@@ -768,13 +789,14 @@ fun ScheduleScreen(
     }
 
     val activeDetail = detail
-    val activeDetailKey = remember(activeDetail, weekView) {
-        activeDetail?.let { "schedule_${if (weekView) "grid" else "day"}_${it.slotKey()}" }
-    }
-    AnimatedVisibility(
-        visible = activeDetail != null,
-        enter = fadeIn(tween(180)),
-        exit = fadeOut(tween(150)),
+    var lastDetail by remember(username, owner) { mutableStateOf(activeDetail) }
+    if (activeDetail != null) lastDetail = activeDetail
+    val renderedDetail = activeDetail ?: lastDetail
+    val renderedDetailKey = remember(renderedDetail, weekView) { renderedDetail?.motionKey(weekView) }
+    detailTransition.AnimatedVisibility(
+        visible = { it != null },
+        enter = fadeIn(tween(320)),
+        exit = fadeOut(tween(340)),
         modifier = Modifier.fillMaxSize(),
     ) {
         Box(
@@ -784,8 +806,8 @@ fun ScheduleScreen(
                 .clickable(onClick = { detail = null }),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            if (activeDetail != null) {
-                val course = activeDetail
+            if (renderedDetail != null) {
+                val course = renderedDetail
                 val conflicts = scheduled.filter { other ->
                     other != course && course.startPeriod > 0 && other.dayOfWeek == course.dayOfWeek &&
                         other.startPeriod <= course.endPeriod && other.endPeriod >= course.startPeriod
@@ -799,26 +821,11 @@ fun ScheduleScreen(
                 val end = PeriodSchedule.timesFor(detailCourse.endPeriod, date)?.second
                 val hasTime = start != null && end != null && end > start
                 val weekday = fullWeekdays.getOrNull(detailCourse.dayOfWeek - 1)?.let { " · $it" }.orEmpty()
-                val detailSharedMod = if (activeDetailKey != null) {
-                    with(this@SharedTransitionLayout) {
-                        Modifier.sharedBounds(
-                            sharedContentState = rememberSharedContentState(key = activeDetailKey),
-                            animatedVisibilityScope = this@AnimatedVisibility,
-                        )
-                    }
+                val detailSharedMod = if (renderedDetailKey != null) {
+                    Modifier.sharedDetailBounds(this@SharedDetailLayout, this@AnimatedVisibility, renderedDetailKey)
                 } else Modifier
 
-                PredictiveBackContainer(
-                    enabled = true,
-                    onBack = { detail = null },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 12.dp)
-                        .animateEnterExit(
-                            enter = slideInVertically(tween(240)) { it / 2 },
-                            exit = slideOutVertically(tween(190)) { it / 2 },
-                        ),
-                ) { _ ->
+                Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp)) {
                     IrisCard(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1350,6 +1357,7 @@ private fun DaySelectorRow(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DayCourseCard(
+    modifier: Modifier,
     course: CourseItem,
     cleanName: String,
     seedColor: Color,
@@ -1372,7 +1380,7 @@ private fun DayCourseCard(
         "第 ${course.startPeriod} 节"
     }
 
-    IrisCard(modifier = Modifier.fillMaxWidth(), shape = dayCardShape, onClick = onClick) {
+    IrisCard(modifier = modifier, shape = dayCardShape, onClick = onClick) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1712,6 +1720,27 @@ private fun positionCourses(courses: List<CourseItem>): List<PositionedCourse> {
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
+private fun CourseSource(
+    scope: SharedTransitionScope?,
+    transition: Transition<String?>?,
+    key: String,
+    content: @Composable (Modifier) -> Unit,
+) {
+    if (transition == null || scope == null) {
+        content(Modifier)
+        return
+    }
+    transition.AnimatedVisibility(
+        visible = { it != key },
+        enter = fadeIn(tween(280)),
+        exit = fadeOut(tween(220)),
+    ) {
+        content(Modifier.sharedDetailBounds(scope, this, key))
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
 internal fun WeekTimetableCard(
     courses: List<CourseItem>,
     courseColors: Map<String, Color>,
@@ -1722,7 +1751,7 @@ internal fun WeekTimetableCard(
     nowTime: LocalTime,
     notedCourseNames: Set<String> = emptySet(),
     sharedTransitionScope: SharedTransitionScope? = null,
-    detailSlotKey: String? = null,
+    detailTransition: Transition<String?>? = null,
     onCourse: (CourseItem) -> Unit,
 ) {
     val iris = IrisKeepsake.palette
@@ -1820,12 +1849,23 @@ internal fun WeekTimetableCard(
                             val span = course.endPeriod - course.startPeriod + 1
                             val name = remember(course.name) { cleanCourseName(course.name) }
                             val seed = courseColors[name] ?: courseSeeds[seedIndex(name)]
-                            WeekCourseBlock(
-                                course, name, swatches.getValue(seed), span, if (stacked) conflicts else 0,
-                                name in notedCourseNames,
-                                onCourse, Modifier.offset(columnX + laneWidth * lane, periodHeight * (course.startPeriod - 1))
-                                    .width(laneWidth).height(periodHeight * span).padding(1.5.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .offset(columnX + laneWidth * lane, periodHeight * (course.startPeriod - 1))
+                                    .width(laneWidth)
+                                    .height(periodHeight * span)
+                                    .padding(1.5.dp),
+                            ) {
+                                CourseSource(
+                                    sharedTransitionScope, detailTransition, remember(course) { course.motionKey(weekView = true) },
+                                ) { cellSharedMod ->
+                                    WeekCourseBlock(
+                                        course, name, swatches.getValue(seed), span, if (stacked) conflicts else 0,
+                                        name in notedCourseNames,
+                                        onCourse, Modifier.fillMaxSize().then(cellSharedMod),
+                                    )
+                                }
+                            }
                         }
                     }
                     if (position != null) {

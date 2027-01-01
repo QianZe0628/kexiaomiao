@@ -3,12 +3,17 @@ package cn.edu.haust.campusassistant.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.KeXiaoMiaoTheme
@@ -172,6 +177,28 @@ class ChargersVisualParityTest {
         composeRule.onNodeWithText("北侧区").assertIsDisplayed()
         composeRule.onNodeWithText("推荐 01 号").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chargers_detail_dark.png")
+    }
+
+    @Test
+    fun visitSiteAndPortThenReturnOneLevelAtATime() {
+        val list = sampleState()
+        val site = sampleState(withDetail = true)
+        var state by mutableStateOf(list)
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = false) {
+                ChargersContent(state = state, onOpenSite = { state = site }, onCloseSite = { state = list })
+            }
+        }
+        composeRule.onNodeWithText("乾园8号楼").performClick()
+        composeRule.onNodeWithText("QY8-01").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("03 号口，充电中", substring = true)
+            .performScrollTo().performClick()
+        composeRule.onNodeWithText("充电详情").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("返回").performClick()
+        composeRule.onNodeWithText("QY8-01").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("返回").performClick()
+        composeRule.onNodeWithText("乾园8号楼").assertIsDisplayed()
+        composeRule.onNodeWithText("充电详情").assertDoesNotExist()
     }
 
     @Test
