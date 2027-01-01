@@ -468,8 +468,9 @@ fun ScheduleScreen(
     val latestFollowCurrentWeek by rememberUpdatedState(followCurrentWeek)
     val week = weekPager.currentPage + 1
     LaunchedEffect(referenceWeek, weekPager) {
-        if (latestFollowCurrentWeek && weekPager.settledPage != referenceWeek - 1) {
-            weekPager.scrollToPage(referenceWeek - 1)
+        if (latestFollowCurrentWeek && weekPager.currentPage != referenceWeek - 1) {
+            weekNavigation?.cancel()
+            weekPager.requestScrollToPage(referenceWeek - 1)
         }
     }
     LaunchedEffect(weekPager) {
@@ -484,13 +485,15 @@ fun ScheduleScreen(
         followCurrentWeek = page == referenceWeek - 1
         if (resetDay) selectedDay = null
         weeksOpen = false
-        weekNavigation = weekScope.launch {
-            if (latestCalendarWeekView && !reducedMotion) {
+        weekNavigation = if (latestCalendarWeekView && !reducedMotion) {
+            weekScope.launch {
                 weekPager.animateScrollToPage(page, animationSpec = SleepDownMotionSpecs.spatialSpring)
-            } else {
-                weekPager.scrollToPage(page)
+                if (resetDay) currentWeekPulse++
             }
-            if (resetDay && latestCalendarWeekView) currentWeekPulse++
+        } else {
+            // Day view has no measured HorizontalPager. Update its selection without waiting for layout.
+            weekPager.requestScrollToPage(page)
+            null
         }
     }
     val day = selectedDay ?: today.dayOfWeek.value

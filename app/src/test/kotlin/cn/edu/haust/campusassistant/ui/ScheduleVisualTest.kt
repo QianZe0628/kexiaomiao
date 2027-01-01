@@ -25,6 +25,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.core.app.ApplicationProvider
+import android.content.Context
 import cn.edu.haust.campusassistant.core.designsystem.DarkIrisPalette
 import cn.edu.haust.campusassistant.core.designsystem.LightIrisPalette
 import cn.edu.haust.campusassistant.core.designsystem.contrastRatio
@@ -215,6 +217,52 @@ class ScheduleVisualTest {
         pager.performTouchInput { swipe(Offset(right * .17f, height * .27f), Offset(right * .83f, height * .27f)) }
         rule.onNodeWithText("第一周课程").assertIsDisplayed()
         rule.onNodeWithText("回本周").assertDoesNotExist()
+    }
+
+    @Test fun dayViewWeekPickerAndArrowsUpdateWithoutMountingTheWeekGrid() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("haust_schedule_ui_v1", Context.MODE_PRIVATE)
+        val previousView = prefs.all["week_view"] as? Boolean
+        prefs.edit().putBoolean("week_view", false).commit()
+        try {
+            val termStart = LocalDate.of(2026, 8, 31)
+            val saturday = LocalDate.of(2027, 1, 2)
+            val sample = listOf(
+                course("w17", 6, 1, "第十七周周六课程", "工科1-101").copy(weeks = listOf(17)),
+                course("w19", 6, 1, "第十九周周六课程", "工科2-202").copy(weeks = listOf(19)),
+            )
+            rule.setContent {
+                TestPage(false) {
+                    ScheduleScreen(
+                        CampusData(sample, DataTrustLevel.TRUSTED_LIVE, 1L), "week-day-fixture",
+                        saturday, termStart, 18, false, 16.dp, {}, {}, onBack = {},
+                    )
+                }
+            }
+            rule.onNodeWithTag("schedule-week-pager").assertDoesNotExist()
+            rule.onNodeWithContentDescription("展开周次").performClick()
+            rule.onNode(hasText("17") and hasClickAction()).performClick()
+            rule.onNodeWithText("第 17 周").assertIsDisplayed()
+            rule.onNodeWithText("12/21 – 12/27").assertIsDisplayed()
+            rule.onNodeWithText("第十七周周六课程").assertIsDisplayed()
+            rule.onNodeWithContentDescription("下一周").performClick()
+            rule.onNodeWithText("第 18 周").assertIsDisplayed()
+            rule.onNodeWithText("第十七周周六课程").assertDoesNotExist()
+            rule.onNodeWithContentDescription("下一周").performClick()
+            rule.onNodeWithText("第 19 周").assertIsDisplayed()
+            rule.onNodeWithText("第十九周周六课程").assertIsDisplayed()
+            rule.onNode(hasText("周") and hasClickAction()).performClick()
+            rule.onNodeWithTag("schedule-week-pager").assertIsDisplayed()
+            rule.onNodeWithText("第 19 周").assertIsDisplayed()
+            rule.onNodeWithText("第十九周周六课程").assertIsDisplayed()
+            rule.onNodeWithText("回本周").performClick()
+            rule.onNodeWithText("第 18 周").assertIsDisplayed()
+            rule.onNodeWithText("第十九周周六课程").assertDoesNotExist()
+        } finally {
+            val editor = prefs.edit()
+            if (previousView == null) editor.remove("week_view") else editor.putBoolean("week_view", previousView)
+            editor.commit()
+        }
     }
 
     @Test fun switchWeekOpenConflictAndLocate() {
