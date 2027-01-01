@@ -1,5 +1,11 @@
 package cn.edu.haust.campusassistant.core.designsystem
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.semantics.selected
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.activity.compose.PredictiveBackHandler
@@ -64,7 +70,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -73,6 +78,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -175,6 +184,7 @@ fun Modifier.winterPressScale(interactionSource: MutableInteractionSource): Modi
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun WinterPageHeader(
     title: String,
     modifier: Modifier = Modifier,
@@ -182,7 +192,7 @@ fun WinterPageHeader(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val iris = IrisKeepsake.palette
-    Row(
+    FlowRow(
         modifier = modifier
             .fillMaxWidth()
             .then(if (includeStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
@@ -190,7 +200,7 @@ fun WinterPageHeader(
             .padding(top = 10.dp, bottom = 14.dp)
             .heightIn(min = 44.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
     ) {
         Text(
             text = title,
@@ -203,9 +213,10 @@ fun WinterPageHeader(
             color = iris.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).semantics { heading() },
+            modifier = Modifier.align(Alignment.CenterVertically).padding(end = 6.dp).semantics { heading() },
         )
         Row(
+            modifier = Modifier.align(Alignment.CenterVertically),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
             content = actions,
@@ -483,16 +494,38 @@ fun WinterUnderlineTabs(
                 )
             }
         } else {
+            val tabCenters = remember(tabs.map { it.label }) { mutableStateMapOf<Int, Float>() }
+            val trackPager = if (pagerPosition == null) Modifier else Modifier.drawWithContent {
+                drawContent()
+                val position = pagerPosition().coerceIn(0f, tabs.lastIndex.toFloat())
+                val first = position.toInt()
+                val second = (first + 1).coerceAtMost(tabs.lastIndex)
+                val start = tabCenters[first] ?: return@drawWithContent
+                val end = tabCenters[second] ?: start
+                val center = start + (end - start) * (position - first)
+                val height = 3.dp.toPx()
+                drawRoundRect(
+                    color = iris.iris,
+                    topLeft = Offset(center - 11.dp.toPx(), size.height - height),
+                    size = Size(22.dp.toPx(), height),
+                    cornerRadius = CornerRadius(height / 2),
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(44.dp)
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(rememberScrollState())
+                    .then(trackPager),
                 horizontalArrangement = Arrangement.spacedBy(20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 tabs.forEachIndexed { index, item ->
                     val selected = index == selectedIndex
+                    val bringIntoView = remember { BringIntoViewRequester() }
+                    LaunchedEffect(selected, item.label) {
+                        if (selected) bringIntoView.bringIntoView()
+                    }
                     val textColor by animateColorAsState(
                         targetValue = if (selected) iris.ink else iris.grey,
                         label = "tabColor",
@@ -500,6 +533,11 @@ fun WinterUnderlineTabs(
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
+                            .bringIntoViewRequester(bringIntoView)
+                            .then(if (pagerPosition == null) Modifier else Modifier.onPlaced {
+                                tabCenters[index] = it.positionInParent().x + it.size.width / 2f
+                            })
+                            .semantics { this.selected = selected }
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -553,7 +591,7 @@ fun WinterUnderlineTabs(
                                 }
                             }
                         }
-                        if (selected) {
+                        if (selected && pagerPosition == null) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
