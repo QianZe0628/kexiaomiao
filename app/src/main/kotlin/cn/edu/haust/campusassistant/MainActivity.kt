@@ -6,10 +6,12 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.database.ContentObserver
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.animation.DecelerateInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -29,6 +31,8 @@ import cn.edu.haust.campusassistant.core.designsystem.UiStyle
 import cn.edu.haust.campusassistant.core.designsystem.detectDevicePerformanceTier
 import cn.edu.haust.campusassistant.core.designsystem.resolveUiPalette
 import androidx.compose.ui.graphics.toArgb
+import cn.edu.haust.campusassistant.core.designsystem.ThemeRevealController
+import cn.edu.haust.campusassistant.core.designsystem.ThemeRevealHost
 import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
 import cn.edu.haust.campusassistant.core.designsystem.resolveDarkTheme
 import cn.edu.haust.campusassistant.core.push.NativePushManager
@@ -96,6 +100,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installNativeSplashExitAnimation()
         systemDark = readSystemNightMode()
         registerNightModeObserver()
         AnonymousDauTracker.reportDailyActive(applicationContext, delayMs = 2_500L)
@@ -118,6 +123,7 @@ class MainActivity : ComponentActivity() {
             val sideRailPosKey by preferences.sideRailPosition.collectAsStateWithLifecycle(initialValue = SideRailPosition.LEFT.key)
             val sideRailPosition = SideRailPosition.fromKey(sideRailPosKey)
             val darkTheme = resolveDarkTheme(themeMode, systemDark)
+            val themeRevealController = androidx.compose.runtime.remember { ThemeRevealController() }
             var winterHeroVisible by androidx.compose.runtime.remember { mutableStateOf(true) }
             SideEffect {
                 val barStyle = if (darkTheme) {
@@ -133,13 +139,19 @@ class MainActivity : ComponentActivity() {
                 )
             }
             KeXiaoMiaoTheme(darkTheme = darkTheme, visualEffectMode = visualEffectMode, uiStyle = uiStyle) {
-                MainShellScreen(
-                    themeMode = themeMode,
-                    visualEffectMode = visualEffectMode,
-                    sideRailPosition = sideRailPosition,
-                    onboardingCompleted = onboardingDone,
-                    onWinterHeroVisibilityChange = { winterHeroVisible = it },
-                )
+                ThemeRevealHost(
+                    darkTheme = darkTheme,
+                    systemDark = systemDark,
+                    controller = themeRevealController,
+                ) {
+                    MainShellScreen(
+                        themeMode = themeMode,
+                        visualEffectMode = visualEffectMode,
+                        sideRailPosition = sideRailPosition,
+                        onboardingCompleted = onboardingDone,
+                        onWinterHeroVisibilityChange = { winterHeroVisible = it },
+                    )
+                }
             }
         }
     }
@@ -172,6 +184,39 @@ class MainActivity : ComponentActivity() {
         nightModeObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
         nightModeObserver = null
         super.onDestroy()
+    }
+
+    private fun installNativeSplashExitAnimation() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        runCatching {
+            splashScreen.setOnExitAnimationListener { splashView ->
+                val animatorScale = runCatching {
+                    Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+                }.getOrDefault(1f)
+                if (animatorScale == 0f) {
+                    runCatching { splashView.remove() }
+                    return@setOnExitAnimationListener
+                }
+                val interp = DecelerateInterpolator()
+                runCatching {
+                    splashView.iconView?.animate()
+                        ?.scaleX(1.15f)
+                        ?.scaleY(1.15f)
+                        ?.alpha(0f)
+                        ?.setDuration(220L)
+                        ?.setInterpolator(interp)
+                        ?.start()
+                    splashView.animate()
+                        .alpha(0f)
+                        .setDuration(260L)
+                        .setInterpolator(interp)
+                        .withEndAction { runCatching { splashView.remove() } }
+                        .start()
+                }.onFailure {
+                    runCatching { splashView.remove() }
+                }
+            }
+        }
     }
 
     private fun applyExcludeFromRecents(excluded: Boolean) {

@@ -2,14 +2,19 @@ package cn.edu.haust.campusassistant.feature.assistant
 
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.imeNestedScroll
+import kotlinx.coroutines.CancellationException
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -64,12 +69,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,15 +107,115 @@ import cn.edu.haust.campusassistant.core.designsystem.LocalVisualEffectMode
 import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
 import cn.edu.haust.campusassistant.core.designsystem.rememberKxmPetBitmap
 import cn.edu.haust.campusassistant.data.CampusSnapshot
+import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.campusassistant.feature.chaoxing.ChaoxingUiState
+import cn.edu.haust.campusassistant.feature.chaoxing.TaskTimeline
+import cn.edu.haust.scraper.eams.PeriodSchedule
 import cn.edu.haust.scraper.campusmap.MapCampusId
+import cn.edu.haust.scraper.chaoxing.ChaoxingParser
+import cn.edu.haust.scraper.model.DataTrustLevel
 import com.itos.coui.shape.CouiShape
 import java.time.LocalDate
+import java.time.LocalTime
+import kotlin.coroutines.coroutineContext
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+
+/**
+ * 科小喵一次性交互表情反应枚举。
+ */
+enum class KxmCatReaction {
+    NONE,
+    SUCCESS_NOD,
+    FAILURE_DROOP,
+    REST_CLASSES_DONE,
+    HAPPY_TODOS_DONE,
+}
+
+data class KxmCatFeedbackEvent(
+    val id: String,
+    val reaction: KxmCatReaction,
+)
+
+/**
+ * 可选外部事件总线：供后续接入教务同步、选课提交、充电桩盯口等真实结果事件。
+ * 同一 `id` 在内存去重表内只播放一次，不会因重组/旋转/切 Tab 重复庆祝。
+ */
+object KxmCatFeedbackBus {
+    private val _events = MutableSharedFlow<KxmCatFeedbackEvent>(extraBufferCapacity = 8)
+    val events = _events.asSharedFlow()
+
+    fun emit(event: KxmCatFeedbackEvent) {
+        _events.tryEmit(event)
+    }
+}
+
+internal object KxmCatOneShotMemory {
+    private val consumedIds = mutableSetOf<String>()
+
+    @Synchronized
+    fun tryConsume(key: String): Boolean = consumedIds.add(key)
+
+    @Synchronized
+    fun isConsumed(key: String): Boolean = key in consumedIds
+
+    @Synchronized
+    fun clearForTest() {
+        consumedIds.clear()
+    }
+}
+
+/**
+ * 仅在拥有可信课表数据、当前周次已知、今日至少有一节固定课且已全部下课时返回 `true`。
+ */
+internal fun shouldTriggerClassesDoneRest(
+    data: CampusSnapshot,
+    today: LocalDate,
+    week: Int?,
+    nowTime: LocalTime,
+): Boolean {
+    if (data.username.isBlank() || data.authExpired || week == null) return false
+    if (data.courses.trust != DataTrustLevel.TRUSTED_LIVE && data.courses.trust != DataTrustLevel.TRUSTED_EMPTY) {
+        return false
+    }
+    val todayCourses = data.courses.items.filter {
+        it.dayOfWeek == today.dayOfWeek.value && week in it.weeks && it.endPeriod > 0
+    }
+    if (todayCourses.isEmpty()) return false
+    val latestEnd = todayCourses.mapNotNull { PeriodSchedule.timesFor(it.endPeriod, today)?.second }.maxOrNull()
+        ?: return false
+    return nowTime.isAfter(latestEnd)
+}
+
+/**
+ * 仅在学习通仪表盘可信且未在加载/报错/过期时返回当前未完成待办数，否则返回 `null`。
+ */
+internal fun resolveTrustedPendingTodoCount(
+    study: ChaoxingUiState,
+    nowMs: Long,
+): Int? {
+    val dash = study.dashboard ?: return null
+    if (study.loading || study.authExpired || study.error != null || study.loggingOut) return null
+    val ignored = study.settings.ignoredCourses
+    val works = ChaoxingParser.filterByIgnoredCourses(dash.works, ignored) { listOf(it.course) }
+    val exams = ChaoxingParser.filterByIgnoredCourses(dash.exams, ignored) { listOf(it.course) }
+    val activities = ChaoxingParser.filterByIgnoredCourses(study.activities, ignored) { listOf(it.courseName) }
+    val fetchedAt = dash.fetchedAtEpochMs.takeIf { it > 0 } ?: nowMs
+    val timeline = TaskTimeline(works, exams, activities, fetchedAt)
+    val allTodos = ChaoxingParser.buildTodos(works, exams, activities, hideNonTaskActivities = false, now = fetchedAt)
+        .distinctBy { it.key }
+    val active = timeline.active(allTodos, nowMs)
+    val nonTaskKeys = if (!study.settings.hideNonTaskActivities) emptySet()
+    else activities.filter(ChaoxingParser::isNonTaskActivity).mapTo(hashSetOf(), ChaoxingParser::getActivityKey)
+    return active.count { it.key !in study.manualDone.keys && it.key !in nonTaskKeys }
+}
 
 private enum class KxmPetPhase { IDLE, THINKING, TALKING }
 
@@ -125,6 +232,7 @@ private data class FloatingChatTurn(
  * - 支持全屏自由拖动与边缘安全吸附，点击弹出气泡对话，不遮挡主界面交互；
  * - 支持「本机快答」（课表/考试/绩点/作业 + 西苑/开元双校区食堂/驿站/澡堂电费）与「AI 模型」双引擎（复用 Android Keystore 加密的 BYOK 配置）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FloatingKxmCatOverlay(
     visible: Boolean,
@@ -140,6 +248,8 @@ fun FloatingKxmCatOverlay(
     bottomPadding: Dp,
     extraBottomClearance: Dp = 0.dp,
     modifier: Modifier = Modifier,
+    externalEvent: KxmCatFeedbackEvent? = null,
+    currentTimeProvider: () -> LocalTime = { LocalTime.now(CampusZone) },
 ) {
     if (!visible) return
 
@@ -156,13 +266,79 @@ fun FloatingKxmCatOverlay(
     var streamingJob by remember { mutableStateOf<Job?>(null) }
     var talking by remember { mutableStateOf(false) }
     var talkTimerJob by remember { mutableStateOf<Job?>(null) }
+    var isDragging by remember { mutableStateOf(false) }
+    var activeReaction by remember { mutableStateOf(KxmCatReaction.NONE) }
+    var reactionNonce by remember { mutableIntStateOf(0) }
+    var reactionClearJob by remember { mutableStateOf<Job?>(null) }
     var nextId by remember { mutableStateOf(1L) }
     val turns = remember(data.username, selectedCampus) { mutableStateListOf<FloatingChatTurn>() }
     val listState = rememberLazyListState()
 
+    fun cancelReaction() {
+        reactionClearJob?.cancel()
+        reactionClearJob = null
+        activeReaction = KxmCatReaction.NONE
+    }
+
+    fun playReactionOnce(key: String, reaction: KxmCatReaction, durationMs: Long) {
+        if (reaction == KxmCatReaction.NONE) return
+        if (!KxmCatOneShotMemory.tryConsume(key)) return
+        // Chat and dragging strictly preempt passive celebration reactions
+        if (isDragging || streamingJob != null) return
+        reactionClearJob?.cancel()
+        activeReaction = reaction
+        reactionNonce++
+        reactionClearJob = scope.launch {
+            delay(durationMs)
+            activeReaction = KxmCatReaction.NONE
+        }
+    }
+
     LaunchedEffect(opened) {
         if (opened) {
+            cancelReaction()
             byokConfig = ByokAiStore.readConfig(context)
+        }
+    }
+    LaunchedEffect(isDragging) {
+        if (isDragging) cancelReaction()
+    }
+    LaunchedEffect(Unit) {
+        KxmCatFeedbackBus.events.collect { event ->
+            val dur = when (event.reaction) {
+                KxmCatReaction.SUCCESS_NOD -> 640L
+                KxmCatReaction.FAILURE_DROOP -> 700L
+                KxmCatReaction.REST_CLASSES_DONE -> 780L
+                KxmCatReaction.HAPPY_TODOS_DONE -> 740L
+                KxmCatReaction.NONE -> 0L
+            }
+            if (dur > 0L) playReactionOnce(event.id, event.reaction, dur)
+        }
+    }
+    LaunchedEffect(externalEvent?.id) {
+        val event = externalEvent ?: return@LaunchedEffect
+        val dur = when (event.reaction) {
+            KxmCatReaction.SUCCESS_NOD -> 640L
+            KxmCatReaction.FAILURE_DROOP -> 700L
+            KxmCatReaction.REST_CLASSES_DONE -> 780L
+            KxmCatReaction.HAPPY_TODOS_DONE -> 740L
+            KxmCatReaction.NONE -> 0L
+        }
+        if (dur > 0L) playReactionOnce(event.id, event.reaction, dur)
+    }
+    LaunchedEffect(data.username, data.authExpired, data.courses.trust, data.courses.items, today, week) {
+        if (shouldTriggerClassesDoneRest(data, today, week, currentTimeProvider())) {
+            playReactionOnce("rest:${data.username}:$today", KxmCatReaction.REST_CLASSES_DONE, 780L)
+        }
+    }
+    var prevPendingTodos by remember(data.username, study.dashboard?.fetchedAtEpochMs) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(data.username, study.dashboard?.fetchedAtEpochMs, study.manualDone, study.loading, study.error, study.authExpired) {
+        val pending = resolveTrustedPendingTodoCount(study, System.currentTimeMillis())
+        val prev = prevPendingTodos
+        prevPendingTodos = pending
+        if (prev != null && prev > 0 && pending == 0) {
+            val stamp = study.dashboard?.fetchedAtEpochMs ?: 0L
+            playReactionOnce("todos_done:${data.username}:$today:$stamp", KxmCatReaction.HAPPY_TODOS_DONE, 740L)
         }
     }
     LaunchedEffect(turns.size, opened) {
@@ -171,8 +347,21 @@ fun FloatingKxmCatOverlay(
         }
     }
 
-    BackHandler(enabled = opened) {
-        onOpenedChange(false)
+    val bubbleBackProgress = remember { Animatable(0f) }
+    LaunchedEffect(opened) {
+        if (opened) bubbleBackProgress.snapTo(0f)
+    }
+    PredictiveBackHandler(enabled = opened) { progressFlow ->
+        try {
+            progressFlow.collect { event ->
+                bubbleBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+            }
+            onOpenedChange(false)
+        } catch (_: CancellationException) {
+            scope.launch {
+                bubbleBackProgress.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 560f))
+            }
+        }
     }
 
     val phase = when {
@@ -209,6 +398,7 @@ fun FloatingKxmCatOverlay(
             )
             turns.add(FloatingChatTurn(nextId++, false, reply, tag = "本机问答 · ${selectedCampus.shortLabel}"))
             triggerTalking(reply.length)
+            playReactionOnce("chat_ok_local:${nextId - 1}", KxmCatReaction.SUCCESS_NOD, 640L)
             return
         }
 
@@ -223,6 +413,7 @@ fun FloatingKxmCatOverlay(
                     tag = "未配置密钥",
                 ),
             )
+            playReactionOnce("chat_err_key:${nextId - 1}", KxmCatReaction.FAILURE_DROOP, 700L)
             return
         }
 
@@ -249,6 +440,7 @@ fun FloatingKxmCatOverlay(
                     turns[answerIdx] = turns[answerIdx].copy(text = full)
                 }
                 triggerTalking(full.length)
+                playReactionOnce("chat_ok_ai:$answerId", KxmCatReaction.SUCCESS_NOD, 640L)
             }.onFailure { err ->
                 val partial = turns.getOrNull(answerIdx)?.takeIf { it.id == answerId }?.text.orEmpty().takeUnless { it == "正在思考…" }.orEmpty()
                 val msg = err.message ?: "请求失败，请检查模型配置与网络"
@@ -257,6 +449,7 @@ fun FloatingKxmCatOverlay(
                         text = if (partial.isNotEmpty()) "$partial\n\n（已中断：$msg）" else "调用失败：$msg",
                     )
                 }
+                playReactionOnce("chat_err_ai:$answerId", KxmCatReaction.FAILURE_DROOP, 700L)
             }
             streamingJob = null
         }
@@ -307,7 +500,18 @@ fun FloatingKxmCatOverlay(
                 .padding(horizontal = 14.dp)
                 .padding(bottom = bottomPadding + 92.dp)
                 .widthIn(max = 380.dp)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .graphicsLayer {
+                    val p = bubbleBackProgress.value.coerceIn(0f, 1f)
+                    if (p > 0.001f) {
+                        val s = 1f - p * 0.12f
+                        scaleX = s
+                        scaleY = s
+                        translationY = p * 24.dp.toPx()
+                        alpha = 1f - p * 0.35f
+                        transformOrigin = TransformOrigin(0.85f, 0.9f)
+                    }
+                },
         ) {
             val bubbleBg = if (dark) Color(0xF0171D30) else Color(0xF5F8F8FF)
             val bubbleBorder = if (dark) Color(0x38B9D3FF) else Color(0x246748BA)
@@ -433,7 +637,8 @@ fun FloatingKxmCatOverlay(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 64.dp, max = 230.dp),
+                                .heightIn(min = 64.dp, max = 230.dp)
+                                .imeNestedScroll(),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             contentPadding = PaddingValues(vertical = 2.dp),
                         ) {
@@ -590,8 +795,16 @@ fun FloatingKxmCatOverlay(
         }
 
         // Draggable Floating Cat Pet Launcher
+        val displayedReaction = if (isDragging || phase == KxmPetPhase.THINKING || phase == KxmPetPhase.TALKING || opened) {
+            KxmCatReaction.NONE
+        } else {
+            activeReaction
+        }
         KxmPetLauncher(
             phase = phase,
+            reaction = displayedReaction,
+            reactionNonce = reactionNonce,
+            isDragging = isDragging,
             opened = opened,
             dark = dark,
             modifier = Modifier
@@ -599,12 +812,16 @@ fun FloatingKxmCatOverlay(
                 .pointerInput(maxX, minY, maxY) {
                     detectDragGestures(
                         onDragStart = {
+                            isDragging = true
+                            cancelReaction()
                             if (!placed) {
                                 offsetX = currentX
                                 offsetY = currentY
                                 placed = true
                             }
                         },
+                        onDragEnd = { isDragging = false },
+                        onDragCancel = { isDragging = false },
                         onDrag = { change, dragAmount ->
                             change.consume()
                             offsetX = (offsetX + dragAmount.x).coerceIn(edgeMarginPx, maxX)
@@ -623,6 +840,9 @@ fun FloatingKxmCatOverlay(
 @Composable
 private fun KxmPetLauncher(
     phase: KxmPetPhase,
+    reaction: KxmCatReaction = KxmCatReaction.NONE,
+    reactionNonce: Int = 0,
+    isDragging: Boolean = false,
     opened: Boolean,
     dark: Boolean,
     modifier: Modifier = Modifier,
@@ -631,9 +851,31 @@ private fun KxmPetLauncher(
     // Natural blink & talk frame cycling
     var blinkOn by remember { mutableStateOf(false) }
     var talkToggle by remember { mutableStateOf(false) }
+    val reactionAnim = remember { Animatable(0f) }
 
-    LaunchedEffect(phase) {
-        if (phase == KxmPetPhase.IDLE) {
+    LaunchedEffect(reaction, reactionNonce) {
+        if (reaction == KxmCatReaction.NONE) {
+            reactionAnim.snapTo(0f)
+            return@LaunchedEffect
+        }
+        val scale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+        if (scale <= 0f) {
+            reactionAnim.snapTo(1f)
+            return@LaunchedEffect
+        }
+        reactionAnim.snapTo(0f)
+        val duration = when (reaction) {
+            KxmCatReaction.SUCCESS_NOD -> 620
+            KxmCatReaction.FAILURE_DROOP -> 680
+            KxmCatReaction.REST_CLASSES_DONE -> 760
+            KxmCatReaction.HAPPY_TODOS_DONE -> 720
+            KxmCatReaction.NONE -> 0
+        }
+        reactionAnim.animateTo(1f, tween(durationMillis = duration))
+    }
+
+    LaunchedEffect(phase, reaction) {
+        if (phase == KxmPetPhase.IDLE && reaction == KxmCatReaction.NONE) {
             while (true) {
                 delay(3_900L)
                 blinkOn = true
@@ -660,17 +902,21 @@ private fun KxmPetLauncher(
         }
     }
 
-    val activeFrame = when (phase) {
-        KxmPetPhase.IDLE -> if (blinkOn) KxmPetFrame.BLINK else KxmPetFrame.IDLE
-        KxmPetPhase.THINKING -> KxmPetFrame.THINKING
-        KxmPetPhase.TALKING -> if (talkToggle) KxmPetFrame.TALKING else KxmPetFrame.IDLE
+    val activeFrame = when {
+        reaction == KxmCatReaction.REST_CLASSES_DONE -> KxmPetFrame.BLINK
+        reaction == KxmCatReaction.FAILURE_DROOP -> KxmPetFrame.BLINK
+        reaction == KxmCatReaction.HAPPY_TODOS_DONE -> KxmPetFrame.TALKING
+        phase == KxmPetPhase.IDLE -> if (blinkOn) KxmPetFrame.BLINK else KxmPetFrame.IDLE
+        phase == KxmPetPhase.THINKING -> KxmPetFrame.THINKING
+        phase == KxmPetPhase.TALKING -> if (talkToggle) KxmPetFrame.TALKING else KxmPetFrame.IDLE
+        else -> KxmPetFrame.IDLE
     }
     val spriteBitmap = rememberKxmPetBitmap(activeFrame)
 
     val lowPower = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
     val bobDp: Float
     val tiltDeg: Float
-    if (lowPower && phase == KxmPetPhase.IDLE) {
+    if (isDragging || (lowPower && phase == KxmPetPhase.IDLE && reaction == KxmCatReaction.NONE)) {
         bobDp = 0f
         tiltDeg = 0f
     } else {
@@ -708,11 +954,26 @@ private fun KxmPetLauncher(
         tiltDeg = animatedTilt
     }
 
+    val badgeText = when (reaction) {
+        KxmCatReaction.SUCCESS_NOD -> "✓"
+        KxmCatReaction.FAILURE_DROOP -> "…"
+        KxmCatReaction.REST_CLASSES_DONE -> "Zzz"
+        KxmCatReaction.HAPPY_TODOS_DONE -> "★"
+        KxmCatReaction.NONE -> null
+    }
+    val reactionSemantic = when (reaction) {
+        KxmCatReaction.SUCCESS_NOD -> "，科小喵开心点头"
+        KxmCatReaction.FAILURE_DROOP -> "，科小喵有点遗憾垂耳"
+        KxmCatReaction.REST_CLASSES_DONE -> "，今日课程已结束休息中"
+        KxmCatReaction.HAPPY_TODOS_DONE -> "，待办全部完成庆祝中"
+        KxmCatReaction.NONE -> ""
+    }
+
     Column(
         modifier = modifier
             .width(68.dp)
             .semantics {
-                contentDescription = if (opened) "收起悬浮科小喵" else "与悬浮科小喵对话"
+                contentDescription = (if (opened) "收起悬浮科小喵" else "与悬浮科小喵对话") + reactionSemantic
             }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -722,30 +983,100 @@ private fun KxmPetLauncher(
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(66.dp)
-                .graphicsLayer {
-                    translationY = bobDp.dp.toPx()
-                    rotationZ = tiltDeg
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (spriteBitmap != null) {
-                Image(
-                    bitmap = spriteBitmap,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
+        Box(modifier = Modifier.size(66.dp), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val r = reactionAnim.value
+                        val env = sin(r * PI).toFloat()
+                        var txY = bobDp.dp.toPx()
+                        var rot = tiltDeg
+                        var sx = 1f
+                        var sy = 1f
+                        when (reaction) {
+                            KxmCatReaction.SUCCESS_NOD -> {
+                                val nod = sin(r * PI * 4.0).toFloat() * (1f - r * 0.35f)
+                                txY += nod * 4.dp.toPx()
+                                rot += nod * 10f
+                            }
+                            KxmCatReaction.FAILURE_DROOP -> {
+                                txY += 5.dp.toPx() * env
+                                rot += -9f * env
+                                sy = 1f - 0.06f * env
+                                sx = 1f + 0.04f * env
+                            }
+                            KxmCatReaction.REST_CLASSES_DONE -> {
+                                txY += 2.dp.toPx() * env
+                                rot += 7f * sin(r * PI * 2.0).toFloat() * (1f - r * 0.2f)
+                            }
+                            KxmCatReaction.HAPPY_TODOS_DONE -> {
+                                val hop = kotlin.math.abs(sin(r * PI * 2.0)).toFloat()
+                                txY -= hop * 12.dp.toPx()
+                                sy = 1f + (hop - 0.45f) * 0.14f
+                                sx = 1f - (hop - 0.45f) * 0.10f
+                                rot += sin(r * PI * 4.0).toFloat() * 6f
+                            }
+                            KxmCatReaction.NONE -> Unit
+                        }
+                        if (isDragging) {
+                            sx = 1.06f
+                            sy = 1.06f
+                        }
+                        transformOrigin = TransformOrigin(0.5f, 0.85f)
+                        translationY = txY
+                        rotationZ = rot
+                        scaleX = sx
+                        scaleY = sy
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (spriteBitmap != null) {
+                    Image(
+                        bitmap = spriteBitmap,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (dark) Color(0xFF28314B) else Color(0xFFECE6FF),
+                        modifier = Modifier.size(54.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("🐱", fontSize = 26.sp)
+                        }
+                    }
+                }
+            }
+            if (badgeText != null) {
+                val badgeBg = when (reaction) {
+                    KxmCatReaction.SUCCESS_NOD -> Color(0xFF1F9A80)
+                    KxmCatReaction.FAILURE_DROOP -> Color(0xFFD65A6D)
+                    KxmCatReaction.REST_CLASSES_DONE -> Color(0xFF5B6B9B)
+                    KxmCatReaction.HAPPY_TODOS_DONE -> Color(0xFFE6A23C)
+                    KxmCatReaction.NONE -> Color.Transparent
+                }
                 Surface(
                     shape = CircleShape,
-                    color = if (dark) Color(0xFF28314B) else Color(0xFFECE6FF),
-                    modifier = Modifier.size(54.dp),
+                    color = badgeBg,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .graphicsLayer {
+                            val r = reactionAnim.value
+                            val env = sin(r * PI).toFloat()
+                            translationY = -8.dp.toPx() * r
+                            alpha = env.coerceIn(0f, 1f)
+                            scaleX = 0.72f + 0.34f * env
+                            scaleY = scaleX
+                        },
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("🐱", fontSize = 26.sp)
-                    }
+                    Text(
+                        text = badgeText,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
                 }
             }
         }

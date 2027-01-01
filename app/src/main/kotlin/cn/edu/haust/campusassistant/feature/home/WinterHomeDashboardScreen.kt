@@ -104,11 +104,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.edu.haust.campusassistant.core.database.AppSettings
+import cn.edu.haust.campusassistant.core.designsystem.CampusRefreshFingerprint
+import cn.edu.haust.campusassistant.core.designsystem.CatPullToRefreshContainer
+import cn.edu.haust.campusassistant.core.designsystem.CatRefreshOutcome
+import cn.edu.haust.campusassistant.core.designsystem.DynamicAmbientAtmosphereOverlay
+import cn.edu.haust.campusassistant.core.designsystem.DynamicAmbientSkyBackdrop
 import cn.edu.haust.campusassistant.core.designsystem.HapticKind
 import cn.edu.haust.campusassistant.core.designsystem.IosDivider
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LocalAdaptiveLayout
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.core.designsystem.TrustedAmbientWeather
+import cn.edu.haust.campusassistant.core.designsystem.rememberGravityParallax
 import cn.edu.haust.campusassistant.core.designsystem.WinterCampusChip
 import cn.edu.haust.campusassistant.core.designsystem.WinterCircleIconButton
 import cn.edu.haust.campusassistant.core.designsystem.WinterIconTile
@@ -118,6 +125,10 @@ import cn.edu.haust.campusassistant.core.designsystem.WinterSectionHeader
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.core.designsystem.rememberWinterCampusBitmap
 import cn.edu.haust.campusassistant.core.designsystem.rememberWinterColors
+import cn.edu.haust.campusassistant.core.designsystem.resolveAmbientSkyPalette
+import cn.edu.haust.campusassistant.core.designsystem.resolveCampusSeason
+import cn.edu.haust.campusassistant.core.designsystem.resolveCampusRefreshOutcome
+import cn.edu.haust.campusassistant.core.designsystem.resolveCircadianPhase
 import cn.edu.haust.campusassistant.core.designsystem.winterPressScale
 import cn.edu.haust.campusassistant.data.CampusDirectory
 import cn.edu.haust.campusassistant.data.CampusLifeShortcutAction
@@ -136,6 +147,7 @@ import cn.edu.haust.scraper.model.DataTrustLevel
 import com.itos.coui.shape.CouiShape
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -386,6 +398,9 @@ fun WinterHomeDashboardScreen(
     onOpenGuide: () -> Unit,
     onUpdatePinnedTools: ((List<String>) -> Unit)? = null,
     onLocateCampusBuilding: (campus: MapCampusId, building: String) -> Unit = { _, _ -> onOpenMap() },
+    refreshOutcome: CatRefreshOutcome? = null,
+    currentTime: LocalTime? = null,
+    ambientWeather: TrustedAmbientWeather? = null,
 ) {
     val context = LocalContext.current
     val haptics = rememberNativeHaptics()
@@ -564,22 +579,63 @@ fun WinterHomeDashboardScreen(
             if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else 300f
         }
     }
+    val heroVisible by remember {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 }
+    }
+    val ambientTime = currentTime ?: remember(now) {
+        Instant.ofEpochMilli(now).atZone(CampusZone).toLocalTime()
+    }
 
+    var refreshBeforeSnapshot by remember { mutableStateOf<CampusRefreshFingerprint?>(null) }
+    var inferredRefreshOutcome by remember { mutableStateOf(CatRefreshOutcome.IDLE) }
+    var prevRefreshing by remember { mutableStateOf(refreshing) }
+    LaunchedEffect(refreshing, data) {
+        if (refreshing && !prevRefreshing) {
+            refreshBeforeSnapshot = CampusRefreshFingerprint.of(data)
+            inferredRefreshOutcome = CatRefreshOutcome.REFRESHING
+        } else if (!refreshing && prevRefreshing) {
+            val before = refreshBeforeSnapshot
+            inferredRefreshOutcome = if (before != null) {
+                resolveCampusRefreshOutcome(before, data)
+            } else {
+                CatRefreshOutcome.NEUTRAL_DONE
+            }
+            refreshBeforeSnapshot = null
+        }
+        prevRefreshing = refreshing
+    }
+    val effectiveRefreshOutcome = refreshOutcome ?: inferredRefreshOutcome
+
+    CatPullToRefreshContainer(
+        refreshing = refreshing,
+        enabled = signedIn && !busy,
+        outcome = effectiveRefreshOutcome,
+        onRefresh = {
+            if (!refreshing && signedIn && !busy) {
+                refreshBeforeSnapshot = CampusRefreshFingerprint.of(data)
+                onRefresh()
+            }
+        },
+        modifier = Modifier.fillMaxSize().background(iris.ground),
+    ) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().background(iris.ground),
         contentPadding = PaddingValues(bottom = bottomPadding + 20.dp),
     ) {
-        // 1. Full-bleed Winter Snow Campus Hero
+        // 1. Full-bleed Winter Snow Campus Hero with dynamic circadian/season sky (weather only if trusted)
         item(key = "winter_hero") {
             WinterCampusHeroHeader(
                 selectedCampus = selectedCampus,
                 today = today,
+                nowTime = ambientTime,
                 week = week,
                 signedIn = signedIn,
                 refreshing = refreshing,
                 noticeUnreadCount = noticeUnreadCount,
                 scrollOffsetPx = heroScrollOffset,
+                ambientVisible = heroVisible,
+                ambientWeather = ambientWeather,
                 startInset = safeStartInset,
                 endInset = safeEndInset,
                 maxContentWidth = maxBodyWidth,
@@ -1616,17 +1672,21 @@ fun WinterHomeDashboardScreen(
     if (showDdlSheet) {
         ChaoxingDdlSheet(onDismiss = { showDdlSheet = false })
     }
+    }
 }
 
 @Composable
 private fun WinterCampusHeroHeader(
     selectedCampus: MapCampusId,
     today: LocalDate,
+    nowTime: LocalTime,
     week: Int?,
     signedIn: Boolean,
     refreshing: Boolean,
     noticeUnreadCount: Int,
     scrollOffsetPx: Float,
+    ambientVisible: Boolean = true,
+    ambientWeather: TrustedAmbientWeather? = null,
     startInset: Dp = 0.dp,
     endInset: Dp = 0.dp,
     maxContentWidth: Dp = Dp.Unspecified,
@@ -1636,6 +1696,15 @@ private fun WinterCampusHeroHeader(
     onDateAction: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
+    val dark = LocalIsDarkTheme.current
+    val skyPalette = remember(today, nowTime, dark, ambientWeather) {
+        resolveAmbientSkyPalette(
+            phase = resolveCircadianPhase(nowTime),
+            season = resolveCampusSeason(today),
+            darkTheme = dark,
+            weather = ambientWeather,
+        )
+    }
     val weekDay = when (today.dayOfWeek.value) {
         1 -> "周一"; 2 -> "周二"; 3 -> "周三"; 4 -> "周四"
         5 -> "周五"; 6 -> "周六"; else -> "周日"
@@ -1656,17 +1725,20 @@ private fun WinterCampusHeroHeader(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(296.dp)
-            .drawWithCache {
-                val skyBrush = Brush.horizontalGradient(
-                    colors = listOf(Color(0xFF081A44), Color(0xFF0D2055)),
-                )
-                onDrawBehind {
-                    drawRect(skyBrush)
-                }
-            },
+            .height(296.dp),
     ) {
-        // Campus snow landscape with smooth crossfade + gentle parallax
+        // Dynamic circadian/season sky (weather modulates only when explicitly trusted)
+        DynamicAmbientSkyBackdrop(
+            today = today,
+            nowTime = nowTime,
+            darkTheme = dark,
+            isVisible = ambientVisible,
+            weather = ambientWeather,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        val tilt by rememberGravityParallax(enabled = ambientVisible)
+        // Campus snow landscape with smooth crossfade + gentle scroll & gravity parallax
         Crossfade(
             targetState = selectedCampus,
             animationSpec = tween(360),
@@ -1674,7 +1746,12 @@ private fun WinterCampusHeroHeader(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationY = (scrollOffsetPx * 0.24f).coerceIn(0f, 80f)
+                    val hasTilt = kotlin.math.abs(tilt.x) > 0.002f || kotlin.math.abs(tilt.y) > 0.002f
+                    val s = if (hasTilt) 1.04f else 1f
+                    scaleX = s
+                    scaleY = s
+                    translationX = -tilt.x * 8.dp.toPx()
+                    translationY = (scrollOffsetPx * 0.24f).coerceIn(0f, 80f) + tilt.y * 5.dp.toPx()
                 },
         ) { campus ->
             val bitmap = rememberWinterCampusBitmap(campus)
@@ -1689,14 +1766,29 @@ private fun WinterCampusHeroHeader(
             }
         }
 
+        // Subtle drifting snow/seasonal particles (or trusted weather rain/snow) with opposite depth parallax
+        DynamicAmbientAtmosphereOverlay(
+            today = today,
+            nowTime = nowTime,
+            darkTheme = dark,
+            isVisible = ambientVisible,
+            weather = ambientWeather,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = tilt.x * 5.dp.toPx()
+                    translationY = -tilt.y * 3.dp.toPx()
+                },
+        )
+
         // Top readability wash + bottom seamless blend into page ground
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithCache {
                     val topWash = Brush.verticalGradient(
-                        0f to Color(0xCC081A44),
-                        0.32f to Color(0x660B1E4E),
+                        0f to skyPalette.topReadabilityScrim,
+                        0.34f to skyPalette.midReadabilityScrim,
                         0.58f to Color.Transparent,
                         0.82f to iris.ground.copy(alpha = 0.65f),
                         1f to iris.ground,
@@ -1818,13 +1910,14 @@ private fun WinterNextAgendaCard(
     agenda: HomeNextAgenda,
     todoCount: Int,
     onOpenAllTodos: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val iris = IrisKeepsake.palette
     val dark = LocalIsDarkTheme.current
     val interaction = remember { MutableInteractionSource() }
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .winterPressScale(interaction)
             .clip(WinterPanelShape)

@@ -63,16 +63,21 @@ import java.time.LocalDate
 import java.util.Calendar
 import java.util.UUID
 
-internal fun newScheduleEvent(day: Int, week: Int) = CourseItem(
+internal fun newScheduleEvent(
+    day: Int,
+    week: Int,
+    startPeriod: Int = 1,
+    endPeriod: Int = 2,
+) = CourseItem(
     id = "local:${UUID.randomUUID()}",
     name = "",
     teacher = "",
     room = "",
-    dayOfWeek = day,
-    startPeriod = 1,
-    endPeriod = 2,
-    weeks = listOf(week),
-    weeksText = week.toString(),
+    dayOfWeek = day.coerceIn(1, 7),
+    startPeriod = startPeriod.coerceAtLeast(1),
+    endPeriod = endPeriod.coerceAtLeast(startPeriod.coerceAtLeast(1)),
+    weeks = listOf(week.coerceIn(1, 20)),
+    weeksText = week.coerceIn(1, 20).toString(),
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

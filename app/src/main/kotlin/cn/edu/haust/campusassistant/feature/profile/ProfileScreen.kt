@@ -6,10 +6,27 @@ import cn.edu.haust.campusassistant.data.CampusDirectory
 import cn.edu.haust.scraper.campusmap.MapCampusId
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalView
+import cn.edu.haust.campusassistant.core.designsystem.LocalThemeRevealController
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import cn.edu.haust.campusassistant.core.designsystem.LocalMiuixNavBackdrop
+import cn.edu.haust.campusassistant.core.designsystem.MiuixNavBackdropState
+import cn.edu.haust.campusassistant.core.designsystem.MiuixNavSpecs
+import cn.edu.haust.campusassistant.core.designsystem.computeMiuixSlideFrame
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +83,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -105,11 +123,11 @@ import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
+import cn.edu.haust.campusassistant.core.designsystem.rememberLazyListCollapseProgress
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.campusassistant.core.designsystem.LocalAdaptiveLayout
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
 import cn.edu.haust.campusassistant.core.designsystem.SideRailPosition
-import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
 import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
 import cn.edu.haust.campusassistant.core.designsystem.rememberOpticalBackdrop
 import cn.edu.haust.campusassistant.core.network.RouteMode
@@ -419,9 +437,11 @@ fun ProfileScreen(
         }
 
         val masterList: @Composable (Modifier) -> Unit = { listModifier ->
+            val headerCollapse = rememberLazyListCollapseProgress(listState)
             LiquidDetailScaffold(
                 title = "我的",
                 titleStyle = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+                scrollCollapseProgress = { headerCollapse.value },
                 modifier = listModifier.background(iris.ground),
                 headerExtra = {
                     Row(
@@ -546,14 +566,38 @@ fun ProfileScreen(
                 }
             }
         } else {
-            masterList(Modifier.fillMaxSize())
-            FluidSubpageOverlay(
-                visible = showDetail,
-                onDismiss = closeDetail,
-                enableEdgeSwipeBack = true,
-                backEnabled = showDetail && detailBackEnabled && !accountActionsOpen,
-            ) {
-                lastDetailModal?.let { renderDetailContent(it, closeDetail) }
+            val profileBackdropState = remember { MiuixNavBackdropState() }
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val frame = computeMiuixSlideFrame(
+                                depth = profileBackdropState.coverage,
+                                widthPx = size.width,
+                                rtl = isRtl,
+                                dimAmount = MiuixNavSpecs.DIM_AMOUNT,
+                            )
+                            translationX = frame.coveredTranslationX
+                            translationY = 0f
+                            scaleX = 1f
+                            scaleY = 1f
+                            alpha = frame.coveredAlpha
+                        },
+                ) {
+                    masterList(Modifier.fillMaxSize())
+                }
+                CompositionLocalProvider(LocalMiuixNavBackdrop provides profileBackdropState) {
+                    FluidSubpageOverlay(
+                        visible = showDetail,
+                        onDismiss = closeDetail,
+                        enableEdgeSwipeBack = true,
+                        backEnabled = showDetail && detailBackEnabled && !accountActionsOpen,
+                    ) {
+                        lastDetailModal?.let { renderDetailContent(it, closeDetail) }
+                    }
+                }
             }
         }
     }
@@ -884,16 +928,52 @@ private fun ProfileGroupCard(title: String, rows: List<ProfileRowModel>) {
 private fun ProfileAppearanceCards(selected: ProfileAppearance, onSelect: (String) -> Unit) {
     val iris = IrisKeepsake.palette
     val shape = CouiShape(14.dp, 2.5f)
+    val revealController = LocalThemeRevealController.current
+    val view = LocalView.current
+    val locationBuffer = remember { IntArray(2) }
     Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ProfileAppearance.entries.forEach { appearance ->
             val active = appearance == selected
             val color = if (active) iris.iris else iris.ink
+            var cardRootOrigin by remember { mutableStateOf(Offset.Zero) }
+            var cardCenterOffset by remember { mutableStateOf(Offset.Zero) }
+            var lastTapLocal by remember { mutableStateOf<Offset?>(null) }
             Column(
                 modifier = Modifier.weight(1f).heightIn(min = 80.dp)
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            cardRootOrigin = coords.positionInRoot()
+                            cardCenterOffset = Offset(coords.size.width / 2f, coords.size.height / 2f)
+                        }
+                    }
+                    .pointerInput(appearance.key) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            lastTapLocal = down.position
+                        }
+                    }
                     .clip(shape)
                     .background(if (active) iris.irisTint else iris.ground)
                     .border(Dp.Hairline, if (active) iris.iris else iris.outline, shape)
-                    .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(appearance.key) })
+                    .selectable(
+                        selected = active,
+                        role = Role.RadioButton,
+                        onClick = {
+                            view.getLocationOnScreen(locationBuffer)
+                            val localPoint = lastTapLocal ?: cardCenterOffset
+                            val screenOrigin = Offset(
+                                x = locationBuffer[0] + cardRootOrigin.x + localPoint.x,
+                                y = locationBuffer[1] + cardRootOrigin.y + localPoint.y,
+                            )
+                            if (revealController != null) {
+                                revealController.requestThemeModeChange(appearance.key, screenOrigin) {
+                                    onSelect(appearance.key)
+                                }
+                            } else {
+                                onSelect(appearance.key)
+                            }
+                        },
+                    )
                     .padding(horizontal = 4.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),

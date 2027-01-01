@@ -55,7 +55,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
-import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
+import cn.edu.haust.campusassistant.core.designsystem.MorphingCheckIcon
 import cn.edu.haust.campusassistant.core.designsystem.irisPress
 import cn.edu.haust.campusassistant.core.designsystem.readableInk
 import cn.edu.haust.scraper.chaoxing.ChaoxingParser
@@ -103,6 +103,7 @@ internal fun CourseGroupCard(
                         )?.short
                     }
                     TaskRow(
+                        itemId = item.key,
                         title = item.title,
                         category = item.kindLabel,
                         note = time ?: item.status.ifBlank { "待处理" },
@@ -124,6 +125,7 @@ internal fun TaskRow(
     note: String,
     done: Boolean,
     urgent: Boolean = false,
+    itemId: String = title,
     onCheck: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -143,7 +145,7 @@ internal fun TaskRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onCheck != null) {
-            TaskCheckCircle(done, title, if (urgent) iris.hueRose else iris.grey, onCheck)
+            TaskCheckCircle(itemId, done, title, if (urgent) iris.hueRose else iris.grey, onCheck)
         } else Spacer(Modifier.width(10.dp))
         Row(
             Modifier.weight(1f).irisPress(onClick).padding(vertical = 10.dp),
@@ -190,47 +192,16 @@ internal fun TaskRow(
 }
 
 @Composable
-private fun TaskCheckCircle(done: Boolean, title: String, idle: Color, onClick: () -> Unit) {
-    val palette = IrisKeepsake.palette
-    val accent = palette.hueTeal
-    val check = accent.readableInk()
-    val haptics = LocalHapticFeedback.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val press = animateFloatAsState(
-        if (pressed) 0.83f else 1f,
-        if (pressed) SleepDownMotionSpecs.press else SleepDownMotionSpecs.release,
-        label = "Task press",
+private fun TaskCheckCircle(itemId: String, done: Boolean, title: String, idle: Color, onClick: () -> Unit) {
+    val accent = IrisKeepsake.palette.hueTeal
+    MorphingCheckIcon(
+        itemId = itemId,
+        checked = done,
+        contentDescription = if (done) "撤销完成：$title" else "标记完成：$title",
+        idleColor = idle,
+        accentColor = accent,
+        onToggle = onClick,
     )
-    val fill = animateFloatAsState(if (done) 1f else 0f, SleepDownMotionSpecs.morphSpring, label = "Task ring")
-    val reveal = animateFloatAsState(if (done) 1f else 0f, tween(155, if (done) 70 else 0), label = "Task tick")
-    Box(
-        Modifier.size(48.dp).semantics {
-            contentDescription = if (done) "撤销完成：$title" else "标记完成：$title"
-        }.toggleable(
-            value = done, role = Role.Checkbox, interactionSource = interaction, indication = null,
-        ) {
-            haptics.performHapticFeedback(if (it) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
-            onClick()
-        },
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(23.dp)) {
-            val p = fill.value.coerceIn(0f, 1f)
-            val r = (size.minDimension - 1.6.dp.toPx()) * press.value / 2f
-            drawCircle(lerp(idle, accent, p), r, style = Stroke(1.55.dp.toPx()))
-            if (p > 0f) drawCircle(accent, r * fill.value)
-            val v = reveal.value
-            if (v > 0f) {
-                val a = center + Offset(-0.48f, 0.00f) * r
-                val b = center + Offset(-0.13f, 0.34f) * r
-                val c = center + Offset(0.52f, -0.36f) * r
-                val pen = 2.dp.toPx()
-                drawLine(check, a, a + (b - a) * (v / 0.34f).coerceAtMost(1f), pen, StrokeCap.Round)
-                if (v > 0.34f) drawLine(check, b, b + (c - b) * ((v - 0.34f) / 0.66f), pen, StrokeCap.Round)
-            }
-        }
-    }
 }
 
 @Composable

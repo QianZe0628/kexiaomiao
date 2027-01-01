@@ -38,6 +38,7 @@ data class ChargersUiState(
     val announcements: List<ChargerAnnouncement> = emptyList(),
     val appConfig: ChargerAppConfig? = null,
     val refreshing: Boolean = false,
+    val refreshSucceeded: Boolean = false,
     val favorites: Set<String> = emptySet(),
     val selectedSite: ChargerSiteRow? = null,
     val siteDetail: ChargerSiteDetailResponse? = null,
@@ -67,6 +68,7 @@ class ChargersViewModel @Inject constructor(
     val uiState = _uiState.asStateFlow()
     private val watchLock = Mutex()
     private var detailJob: Job? = null
+    private var refreshFeedbackJob: Job? = null
     @Volatile private var userLat: Double? = null
     @Volatile private var userLng: Double? = null
 
@@ -95,12 +97,20 @@ class ChargersViewModel @Inject constructor(
         viewModelScope.launch { repository.fetchAppConfig() }
     }
 
-    fun refresh(poll: Boolean = false) {
+    fun refresh(poll: Boolean = false, userInitiated: Boolean = false) {
         if (_uiState.value.refreshing) return
-        _uiState.update { it.copy(refreshing = true) }
+        refreshFeedbackJob?.cancel()
+        _uiState.update { it.copy(refreshing = true, refreshSucceeded = false) }
         viewModelScope.launch {
             val snap = repository.fetchStations(userLat = userLat, userLng = userLng, poll = poll)
-            _uiState.update { it.copy(refreshing = false, snapshot = snap) }
+            val success = userInitiated && snap.error == null && !snap.stale && !snap.localCache
+            _uiState.update { it.copy(refreshing = false, refreshSucceeded = success, snapshot = snap) }
+            if (success) {
+                refreshFeedbackJob = viewModelScope.launch {
+                    kotlinx.coroutines.delay(1600L)
+                    _uiState.update { it.copy(refreshSucceeded = false) }
+                }
+            }
             if (!poll) repository.fetchAppConfig()
         }
     }

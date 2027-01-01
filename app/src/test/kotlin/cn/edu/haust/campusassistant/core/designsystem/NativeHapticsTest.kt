@@ -1,6 +1,7 @@
 package cn.edu.haust.campusassistant.core.designsystem
 
 import android.os.VibrationEffect
+import android.view.HapticFeedbackConstants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -88,5 +89,38 @@ class NativeHapticsTest {
         assertTrue(resolveHapticPlan(HapticKind.CONFIRM, 28, true, emptySet()) is HapticPlan.Waveform)
         assertTrue(resolveHapticPlan(HapticKind.HEAVY, 28, true, emptySet()) is HapticPlan.OneShot)
         assertTrue(resolveHapticPlan(HapticKind.REJECT, 28, true, emptySet()) is HapticPlan.Waveform)
+        assertTrue(resolveHapticPlan(HapticKind.TOGGLE_ON, 28, true, emptySet()) is HapticPlan.OneShot)
+        assertTrue(resolveHapticPlan(HapticKind.TOGGLE_OFF, 28, true, emptySet()) is HapticPlan.OneShot)
+        assertTrue(resolveHapticPlan(HapticKind.GESTURE_THRESHOLD, 28, true, emptySet()) is HapticPlan.OneShot)
+    }
+
+    @Test
+    fun mapsToggleAndGestureThresholdToNativePrimitivesAndApi34Constants() {
+        val all = setOf(
+            VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+            VibrationEffect.Composition.PRIMITIVE_TICK,
+            VibrationEffect.Composition.PRIMITIVE_CLICK,
+        )
+
+        val toggleOn = resolveHapticPlan(HapticKind.TOGGLE_ON, 34, true, all) as HapticPlan.Composition
+        assertEquals(listOf(VibrationEffect.Composition.PRIMITIVE_CLICK), toggleOn.steps.map { it.primitiveId })
+
+        val toggleOff = resolveHapticPlan(HapticKind.TOGGLE_OFF, 34, true, all) as HapticPlan.Composition
+        assertEquals(listOf(VibrationEffect.Composition.PRIMITIVE_LOW_TICK), toggleOff.steps.map { it.primitiveId })
+
+        val threshold = resolveHapticPlan(HapticKind.GESTURE_THRESHOLD, 34, true, all) as HapticPlan.Composition
+        assertEquals(listOf(VibrationEffect.Composition.PRIMITIVE_TICK), threshold.steps.map { it.primitiveId })
+
+        assertEquals(HapticFeedbackConstants.SEGMENT_TICK, resolveViewHapticConstant(HapticKind.TICK, 34))
+        assertEquals(HapticFeedbackConstants.TOGGLE_ON, resolveViewHapticConstant(HapticKind.TOGGLE_ON, 34))
+        assertEquals(HapticFeedbackConstants.TOGGLE_OFF, resolveViewHapticConstant(HapticKind.TOGGLE_OFF, 34))
+        assertEquals(
+            HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE,
+            resolveViewHapticConstant(HapticKind.GESTURE_THRESHOLD, 34),
+        )
+        assertEquals(HapticFeedbackConstants.CLOCK_TICK, resolveViewHapticConstant(HapticKind.TICK, 33))
+        assertEquals(HapticFeedbackConstants.VIRTUAL_KEY, resolveViewHapticConstant(HapticKind.TOGGLE_ON, 30))
+        assertEquals(HapticFeedbackConstants.CONFIRM, resolveViewHapticConstant(HapticKind.CONFIRM, 30))
+        assertEquals(HapticFeedbackConstants.VIRTUAL_KEY, resolveViewHapticConstant(HapticKind.CONFIRM, 28))
     }
 }

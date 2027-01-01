@@ -24,6 +24,9 @@ enum class HapticKind {
     CONFIRM,
     HEAVY,
     REJECT,
+    TOGGLE_ON,
+    TOGGLE_OFF,
+    GESTURE_THRESHOLD,
 }
 
 data class PrimitiveStep(
@@ -44,6 +47,41 @@ sealed interface HapticPlan {
         }
 
         override fun hashCode(): Int = 31 * timings.contentHashCode() + amplitudes.contentHashCode()
+    }
+}
+
+internal fun resolveViewHapticConstant(kind: HapticKind, sdkInt: Int): Int = when (kind) {
+    HapticKind.TICK -> if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        HapticFeedbackConstants.SEGMENT_TICK
+    } else {
+        HapticFeedbackConstants.CLOCK_TICK
+    }
+    HapticKind.CLICK -> HapticFeedbackConstants.VIRTUAL_KEY
+    HapticKind.CONFIRM -> if (sdkInt >= Build.VERSION_CODES.R) {
+        HapticFeedbackConstants.CONFIRM
+    } else {
+        HapticFeedbackConstants.VIRTUAL_KEY
+    }
+    HapticKind.HEAVY -> HapticFeedbackConstants.LONG_PRESS
+    HapticKind.REJECT -> if (sdkInt >= Build.VERSION_CODES.R) {
+        HapticFeedbackConstants.REJECT
+    } else {
+        HapticFeedbackConstants.LONG_PRESS
+    }
+    HapticKind.TOGGLE_ON -> if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        HapticFeedbackConstants.TOGGLE_ON
+    } else {
+        HapticFeedbackConstants.VIRTUAL_KEY
+    }
+    HapticKind.TOGGLE_OFF -> if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        HapticFeedbackConstants.TOGGLE_OFF
+    } else {
+        HapticFeedbackConstants.CLOCK_TICK
+    }
+    HapticKind.GESTURE_THRESHOLD -> if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+    } else {
+        HapticFeedbackConstants.CLOCK_TICK
     }
 }
 
@@ -130,6 +168,30 @@ internal fun resolveHapticPlan(
                     amplitudes = intArrayOf(0, 160, 0, 160, 0, 110),
                 )
             }
+
+            HapticKind.TOGGLE_ON -> when {
+                click in supportedPrimitives ->
+                    HapticPlan.Composition(listOf(PrimitiveStep(click, 0.65f)))
+                tick in supportedPrimitives ->
+                    HapticPlan.Composition(listOf(PrimitiveStep(tick, 0.75f)))
+                else -> HapticPlan.OneShot(durationMs = 12L, amplitude = 130)
+            }
+
+            HapticKind.TOGGLE_OFF -> when {
+                hasApi31 && lowTick in supportedPrimitives ->
+                    HapticPlan.Composition(listOf(PrimitiveStep(lowTick, 0.60f)))
+                tick in supportedPrimitives ->
+                    HapticPlan.Composition(listOf(PrimitiveStep(tick, 0.45f)))
+                else -> HapticPlan.OneShot(durationMs = 8L, amplitude = 85)
+            }
+
+            HapticKind.GESTURE_THRESHOLD -> when {
+                tick in supportedPrimitives ->
+                    HapticPlan.Composition(listOf(PrimitiveStep(tick, 0.75f)))
+                click in supportedPrimitives ->
+                    HapticPlan.Composition(listOf(PrimitiveStep(click, 0.55f)))
+                else -> HapticPlan.OneShot(durationMs = 10L, amplitude = 120)
+            }
         }
     }
 
@@ -145,6 +207,9 @@ internal fun resolveHapticPlan(
             timings = longArrayOf(0L, 14L, 30L, 14L, 30L, 12L),
             amplitudes = intArrayOf(0, 160, 0, 160, 0, 110),
         )
+        HapticKind.TOGGLE_ON -> HapticPlan.OneShot(durationMs = 12L, amplitude = 130)
+        HapticKind.TOGGLE_OFF -> HapticPlan.OneShot(durationMs = 8L, amplitude = 85)
+        HapticKind.GESTURE_THRESHOLD -> HapticPlan.OneShot(durationMs = 10L, amplitude = 120)
     }
 }
 
@@ -191,24 +256,15 @@ class NativeHaptics internal constructor(
 
     fun perform(kind: HapticKind) {
         val hostView = viewProvider()
-        if (hostView != null) {
-            if (!hostView.isHapticFeedbackEnabled) return
-            val feedbackConstant = when (kind) {
-                HapticKind.TICK -> HapticFeedbackConstants.TEXT_HANDLE_MOVE
-                HapticKind.CLICK -> HapticFeedbackConstants.CLOCK_TICK
-                HapticKind.CONFIRM -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    HapticFeedbackConstants.CONFIRM
-                } else {
-                    HapticFeedbackConstants.CLOCK_TICK
-                }
-                HapticKind.HEAVY -> HapticFeedbackConstants.LONG_PRESS
-                HapticKind.REJECT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    HapticFeedbackConstants.REJECT
-                } else {
-                    HapticFeedbackConstants.LONG_PRESS
-                }
-            }
-            val handled = runCatching { hostView.performHapticFeedback(feedbackConstant) }.getOrDefault(false)
+        if (hostView != null && !hostView.isHapticFeedbackEnabled) return
+
+        // Android 14+ 语义化系统调校常用于开关与手势阈值，优先交给 View 原生触觉通道
+        val prefersSystemSemantic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            (kind == HapticKind.TOGGLE_ON || kind == HapticKind.TOGGLE_OFF || kind == HapticKind.GESTURE_THRESHOLD)
+        if (prefersSystemSemantic && hostView != null) {
+            val handled = runCatching {
+                hostView.performHapticFeedback(resolveViewHapticConstant(kind, Build.VERSION.SDK_INT))
+            }.getOrDefault(false)
             if (handled) return
         }
 
@@ -221,71 +277,69 @@ class NativeHaptics internal constructor(
             supportedPrimitives = supportedPrimitives,
         )
 
-        val dispatched = runCatching {
-            if (vib == null) return@runCatching false
-            val effect = when (plan) {
-                HapticPlan.None -> return@runCatching false
-                is HapticPlan.Composition -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val comp = VibrationEffect.startComposition()
-                        plan.steps.forEach { step ->
-                            comp.addPrimitive(step.primitiveId, step.scale.coerceIn(0f, 1f), step.delayMs.coerceAtLeast(0))
-                        }
-                        comp.compose()
-                    } else {
-                        VibrationEffect.createOneShot(12L, VibrationEffect.DEFAULT_AMPLITUDE)
-                    }
-                }
-                is HapticPlan.OneShot -> {
-                    val amp = if (runCatching { vib.hasAmplitudeControl() }.getOrDefault(false)) {
-                        plan.amplitude.coerceIn(1, 255)
-                    } else {
-                        VibrationEffect.DEFAULT_AMPLITUDE
-                    }
-                    VibrationEffect.createOneShot(plan.durationMs.coerceAtLeast(1L), amp)
-                }
-                is HapticPlan.Waveform -> {
-                    val amps = if (runCatching { vib.hasAmplitudeControl() }.getOrDefault(false)) {
-                        plan.amplitudes
-                    } else {
-                        IntArray(plan.amplitudes.size) { idx -> if (plan.amplitudes[idx] > 0) VibrationEffect.DEFAULT_AMPLITUDE else 0 }
-                    }
-                    VibrationEffect.createWaveform(plan.timings, amps, -1)
-                }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val attrs = VibrationAttributes.Builder()
-                    .setUsage(VibrationAttributes.USAGE_TOUCH)
-                    .build()
-                vib.vibrate(effect, attrs)
-            } else {
-                @Suppress("DEPRECATION")
-                vib.vibrate(effect)
-            }
-            true
-        }.getOrDefault(false)
+        // API 30+ 且硬件支持线性马达原语时，优先走 Composition 避免被 View.performHapticFeedback 提前截断
+        val shouldPreferComposition = plan is HapticPlan.Composition && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val dispatched = if (shouldPreferComposition && vib != null) {
+            dispatchVibrationPlan(vib, plan)
+        } else {
+            false
+        }
+        if (dispatched) return
 
-        if (!dispatched && hostView != null) {
-            runCatching {
-                val fallback = when (kind) {
-                    HapticKind.TICK -> HapticFeedbackConstants.CLOCK_TICK
-                    HapticKind.CLICK -> HapticFeedbackConstants.VIRTUAL_KEY
-                    HapticKind.CONFIRM -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        HapticFeedbackConstants.CONFIRM
-                    } else {
-                        HapticFeedbackConstants.VIRTUAL_KEY
-                    }
-                    HapticKind.HEAVY -> HapticFeedbackConstants.LONG_PRESS
-                    HapticKind.REJECT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        HapticFeedbackConstants.REJECT
-                    } else {
-                        HapticFeedbackConstants.VIRTUAL_KEY
-                    }
-                }
-                hostView.performHapticFeedback(fallback)
-            }
+        if (hostView != null) {
+            val handled = runCatching {
+                hostView.performHapticFeedback(resolveViewHapticConstant(kind, Build.VERSION.SDK_INT))
+            }.getOrDefault(false)
+            if (handled) return
+        }
+
+        if (vib != null && plan != HapticPlan.None) {
+            dispatchVibrationPlan(vib, plan)
         }
     }
+
+    private fun dispatchVibrationPlan(vib: Vibrator, plan: HapticPlan): Boolean = runCatching {
+        val effect = when (plan) {
+            HapticPlan.None -> return@runCatching false
+            is HapticPlan.Composition -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val comp = VibrationEffect.startComposition()
+                    plan.steps.forEach { step ->
+                        comp.addPrimitive(step.primitiveId, step.scale.coerceIn(0f, 1f), step.delayMs.coerceAtLeast(0))
+                    }
+                    comp.compose()
+                } else {
+                    VibrationEffect.createOneShot(12L, VibrationEffect.DEFAULT_AMPLITUDE)
+                }
+            }
+            is HapticPlan.OneShot -> {
+                val amp = if (runCatching { vib.hasAmplitudeControl() }.getOrDefault(false)) {
+                    plan.amplitude.coerceIn(1, 255)
+                } else {
+                    VibrationEffect.DEFAULT_AMPLITUDE
+                }
+                VibrationEffect.createOneShot(plan.durationMs.coerceAtLeast(1L), amp)
+            }
+            is HapticPlan.Waveform -> {
+                val amps = if (runCatching { vib.hasAmplitudeControl() }.getOrDefault(false)) {
+                    plan.amplitudes
+                } else {
+                    IntArray(plan.amplitudes.size) { idx -> if (plan.amplitudes[idx] > 0) VibrationEffect.DEFAULT_AMPLITUDE else 0 }
+                }
+                VibrationEffect.createWaveform(plan.timings, amps, -1)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val attrs = VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_TOUCH)
+                .build()
+            vib.vibrate(effect, attrs)
+        } else {
+            @Suppress("DEPRECATION")
+            vib.vibrate(effect)
+        }
+        true
+    }.getOrDefault(false)
 
     companion object {
         fun from(context: Context, view: View? = null): NativeHaptics =

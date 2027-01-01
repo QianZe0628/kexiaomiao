@@ -381,6 +381,7 @@ object ChargeLiveIslandController {
         builder.addAction(Notification.Action.Builder(actionIcon, "立即刷新", refreshPi).build())
         builder.addAction(Notification.Action.Builder(actionIcon, "关闭实况", stopPi).build())
 
+        val promotedAllowed = canPostPromotedNotifications(ctx)
         if (Build.VERSION.SDK_INT >= 36) {
             builder.setShortCriticalText(shortChip)
             builder.extras.putBoolean("android.requestPromotedOngoing", true)
@@ -399,6 +400,7 @@ object ChargeLiveIslandController {
                 "AVAILABLE" -> "#34C759"
                 else -> "#8E8E93"
             },
+            promotedAllowed = promotedAllowed,
         )
         return builder.build()
     }

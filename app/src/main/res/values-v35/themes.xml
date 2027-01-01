@@ -1,0 +1,11 @@
+<resources>
+    <style name="Theme.KeXiaoMiao" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F5F6FA</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowSplashScreenBackground">#F5F6FA</item>
+    </style>
+
+    <style name="Theme.KeXiaoMiao.Alarm" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B162C</item>
+    </style>
+</resources>

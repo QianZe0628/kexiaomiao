@@ -18,6 +18,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imeNestedScroll
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -117,7 +119,14 @@ import cn.edu.haust.campusassistant.core.designsystem.IrisRetryCard
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
+import cn.edu.haust.campusassistant.core.designsystem.FavoriteIconStyle
+import cn.edu.haust.campusassistant.core.designsystem.CatPullToRefreshContainer
+import cn.edu.haust.campusassistant.core.designsystem.CatRefreshOutcome
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatus
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatusBar
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
+import cn.edu.haust.campusassistant.core.designsystem.MorphingFavoriteIcon
+import cn.edu.haust.campusassistant.core.designsystem.rememberLazyListCollapseProgress
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuItem
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
@@ -255,6 +264,7 @@ fun ResourcesScreen(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ResourcesContent(
     state: ResourcesUiState,
@@ -381,6 +391,7 @@ fun ResourcesContent(
     val noticeKeys = remember(catalog.announcements) { catalog.announcements.itemKeys("notice") { it.id.ifBlank { it.title } } }
     val jobKeys = remember(catalog.jobs) { catalog.jobs.itemKeys("job") { it.id.ifBlank { it.title } } }
     val list = key(hubTab) { rememberLazyListState() }
+    val collapseProgress = rememberLazyListCollapseProgress(list)
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
             hubTab = requestedTab
@@ -410,6 +421,11 @@ fun ResourcesContent(
             hubTab == ResourcesHubTab.RESOURCES && !browsing -> "匹配 ${filteredResources.size} 份资料"
             hubTab == ResourcesHubTab.RESOURCES -> "${resources.size} 份资料 · ${state.syncNote}"
             else -> state.syncNote
+        },
+        scrollCollapseProgress = if (hubTab == ResourcesHubTab.NOTICES || hubTab == ResourcesHubTab.MENTORS) {
+            null
+        } else {
+            { collapseProgress.value }
         },
         modifier = modifier.background(iris.ground),
         actions = {
@@ -522,9 +538,22 @@ fun ResourcesContent(
             }
             return@LiquidDetailScaffold
         }
+        val resRefreshing = if (hubTab == ResourcesHubTab.GPA) gradesRefreshing else state.syncing
+        CatPullToRefreshContainer(
+            refreshing = resRefreshing,
+            enabled = !resRefreshing,
+            outcome = when {
+                resRefreshing -> CatRefreshOutcome.REFRESHING
+                state.syncNote == "离线缓存" -> CatRefreshOutcome.FAILURE
+                else -> CatRefreshOutcome.NEUTRAL_DONE
+            },
+            indicatorTopPadding = insets.calculateTopPadding() + 4.dp,
+            onRefresh = { if (hubTab == ResourcesHubTab.GPA) onRefreshGrades() else onRefresh() },
+            modifier = Modifier.fillMaxSize(),
+        ) {
         LazyColumn(
             state = list,
-            modifier = Modifier.fillMaxSize().imePadding(),
+            modifier = Modifier.fillMaxSize().imePadding().imeNestedScroll(),
             contentPadding = PaddingValues(
                 start = IrisDimens.SidePadding,
                 end = IrisDimens.SidePadding,
@@ -533,6 +562,14 @@ fun ResourcesContent(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item(key = "res_refresh_status", contentType = "res_refresh_status") {
+                val status = when {
+                    resRefreshing -> IrisRefreshStatus.Syncing
+                    hubTab != ResourcesHubTab.GPA && state.syncNote == "离线缓存" -> IrisRefreshStatus.Notice("离线缓存 · 下拉重试更新")
+                    else -> IrisRefreshStatus.Hidden
+                }
+                IrisRefreshStatusBar(status, noticeColor = iris.hueRose, topPadding = 0.dp)
+            }
             if (state.syncing) {
                 item(key = "sync_bar", contentType = "sync_bar") {
                     LinearProgressIndicator(
@@ -915,6 +952,7 @@ fun ResourcesContent(
                 }
             }
         }
+        }
     }
 
     if (ugcOpen) {
@@ -1139,20 +1177,26 @@ private fun ResourceFilters(
 }
 
 @Composable
-internal fun FavoriteAction(selected: Boolean, onToggle: () -> Unit) {
+internal fun FavoriteAction(
+    selected: Boolean,
+    onToggle: () -> Unit,
+    itemId: String = "default",
+    pending: Boolean = false,
+    errorPulseKey: Int = 0,
+) {
     val iris = IrisKeepsake.palette
-    val fill = animateFloatAsState(if (selected) 1f else 0f, SleepDownMotionSpecs.morphSpring, label = "Favorite")
-    IrisIconAction(onToggle) {
-        Icon(
-            if (selected) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-            if (selected) "取消收藏" else "收藏资料",
-            modifier = Modifier.size(21.dp).graphicsLayer {
-                scaleX = 0.94f + 0.12f * fill.value
-                scaleY = scaleX
-            },
-            tint = if (selected) iris.hueRose else iris.grey,
-        )
-    }
+    MorphingFavoriteIcon(
+        itemId = itemId,
+        selected = selected,
+        onToggle = onToggle,
+        style = FavoriteIconStyle.HEART,
+        activeTint = iris.hueRose,
+        inactiveTint = iris.grey,
+        selectedDescription = "取消收藏",
+        unselectedDescription = "收藏资料",
+        pending = pending,
+        errorPulseKey = errorPulseKey,
+    )
 }
 
 @Composable
@@ -1197,7 +1241,7 @@ private fun ResourceCard(
                             modifier = Modifier.padding(vertical = 2.dp))
                     }
                 }
-                FavoriteAction(favorited, onToggleFavorite)
+                FavoriteAction(favorited, onToggleFavorite, itemId = item.id)
             }
             Column(Modifier.padding(end = 5.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = iris.ink)
@@ -1266,20 +1310,15 @@ private fun WinterResourceCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onToggleFavorite),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (favorited) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-                    contentDescription = if (favorited) "取消收藏" else "收藏资料",
-                    tint = if (favorited) iris.iris else colors.dim,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            MorphingFavoriteIcon(
+                itemId = item.id,
+                selected = favorited,
+                onToggle = onToggleFavorite,
+                style = FavoriteIconStyle.BOOKMARK,
+                activeTint = iris.iris,
+                inactiveTint = colors.dim,
+                iconSize = 20.dp,
+            )
         }
     }
 }

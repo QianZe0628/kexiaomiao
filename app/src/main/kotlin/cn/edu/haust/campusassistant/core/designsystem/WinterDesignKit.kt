@@ -150,8 +150,8 @@ val WinterBannerShape: Shape = CouiShape(22.dp, 2.5f)
 fun Modifier.winterPressScale(interactionSource: MutableInteractionSource): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.968f else 1f,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = MiuixNavSpecs.pressSpring,
         label = "winterPressScale",
     )
     return this.graphicsLayer {

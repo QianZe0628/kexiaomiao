@@ -1,16 +1,25 @@
 package cn.edu.haust.campusassistant.core.designsystem
 
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.MotionDurationScale
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.RuntimeShader
 import android.os.Build
-import android.view.HapticFeedbackConstants
-import androidx.activity.BackEventCompat
+import android.view.RoundedCorner
+import android.view.WindowManager
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -18,16 +27,19 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,19 +47,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.Alignment
-import kotlinx.coroutines.CancellationException
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithCache
@@ -57,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -64,26 +81,38 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 1:1 复刻 SleepDown-Schedule `DetailPageNavigationEasing`：
- * 物理临界阻尼弹簧曲线（response=0.8f, damping=0.95f），用于全宽页面推入与视差退让。
+ * 1:1 复刻 `compose-miuix-ui/miuix` `NavSettleEasing` / SleepDown `DetailPageNavigationEasing`：
+ * 物理阻尼弹簧曲线（response=0.8f, damping=0.95f），用于全宽页面推入与视差退让。共享卡片的曲线独立定义在 SharedDetailMotion。
  */
 class SleepDownDetailEasing(
     response: Float = 0.8f,
@@ -112,35 +141,296 @@ class SleepDownDetailEasing(
 }
 
 /**
- * 1:1 对标 SleepDown-Schedule & Apple Fluid Interfaces 的原生 Compose 弹簧动效规范。
+ * 对标 `compose-miuix-ui/miuix` `MiuixEasing.kt` 的 Folme 物理弹簧转换器。
+ */
+fun <T> folmeSpring(
+    damping: Float,
+    response: Float,
+    visibilityThreshold: T? = null,
+): SpringSpec<T> {
+    val omega = (2.0 * PI) / response
+    val stiffness = (omega * omega).toFloat()
+    return spring(
+        dampingRatio = damping,
+        stiffness = stiffness,
+        visibilityThreshold = visibilityThreshold,
+    )
+}
+
+/**
+ * 1:1 对标 `SukiSU-Nova` 所采用的 `miuix-nav` (`NavDriverSpec` + `NavTransitions.MiuixDefault` + `NavDisplayEffects`)。
+ */
+object MiuixNavSpecs {
+    const val DAMPING_RATIO = 1f
+    const val STIFFNESS = 300f
+    const val VISIBILITY_THRESHOLD = 0.0025f
+    const val PROGRAMMATIC_DURATION_MILLIS = 460
+    const val DIM_AMOUNT = 0.5f
+    const val COVERED_PARALLAX_FRACTION = 0.25f
+    const val COVERED_ALPHA_FALLOFF = 0.10f
+    const val MAX_FINGER_PROGRESS = 0.999f
+    const val COMMIT_VELOCITY_THRESHOLD = 1.0f
+    const val COMMIT_POSITION_THRESHOLD = 0.5f
+
+    val programmaticEasing: Easing = CubicBezierEasing(0.22f, 0f, 0.18f, 1f)
+    val closeTween = tween<Float>(durationMillis = 380, easing = programmaticEasing)
+    val programmaticTween: TweenSpec<Float> = tween(
+        durationMillis = PROGRAMMATIC_DURATION_MILLIS,
+        easing = programmaticEasing,
+    )
+    val settleSpring: SpringSpec<Float> = spring(
+        dampingRatio = DAMPING_RATIO,
+        stiffness = STIFFNESS,
+        visibilityThreshold = VISIBILITY_THRESHOLD,
+    )
+    val listPlacementSpring: SpringSpec<IntOffset> = folmeSpring(damping = 0.88f, response = 0.42f)
+    val counterSpring: SpringSpec<IntOffset> = folmeSpring(damping = 0.86f, response = 0.42f)
+    val pressSpring: SpringSpec<Float> = folmeSpring(damping = 0.82f, response = 0.30f)
+    val tabSlideSpring: SpringSpec<Float> = folmeSpring(damping = 0.90f, response = 0.38f)
+    val tabPagerSpring: SpringSpec<Float> = folmeSpring(damping = 0.92f, response = 0.45f)
+}
+
+/**
+ * 兼容旧页面引用的动效参数集合（已整体对齐 Miuix Folme 柔和节奏）。
  */
 object SleepDownMotionSpecs {
     val press = spring<Float>(dampingRatio = 0.86f, stiffness = 880f)
     val release = spring<Float>(dampingRatio = 0.76f, stiffness = 460f)
-    val pageSettle = spring<Float>(dampingRatio = 1f, stiffness = 470f, visibilityThreshold = 0.0005f)
+    val pageSettle = MiuixNavSpecs.settleSpring
     val homeReveal = tween<Float>(520, easing = CubicBezierEasing(0.24f, 0.48f, 0.20f, 1f))
-    val detailEasing = SleepDownDetailEasing(response = 0.72f, damping = 0.95f)
-    private val pageEasing = CubicBezierEasing(0.22f, 0f, 0.18f, 1f)
-    val detailSlideSpec = tween<IntOffset>(durationMillis = 460, easing = pageEasing)
-    val detailExitSpec = tween<IntOffset>(durationMillis = 380, easing = pageEasing)
-    val detailFloatSpec = tween<Float>(durationMillis = 360, easing = detailEasing)
+    val detailEasing = MiuixNavSpecs.programmaticEasing
+    val detailSlideSpec = tween<IntOffset>(durationMillis = MiuixNavSpecs.PROGRAMMATIC_DURATION_MILLIS, easing = detailEasing)
+    val detailExitSpec = tween<IntOffset>(durationMillis = 380, easing = detailEasing)
+    val detailFloatSpec = MiuixNavSpecs.programmaticTween
 
-    val spatialSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.84f,
-        stiffness = 380f,
+    val spatialSpring: SpringSpec<Float> = folmeSpring(damping = 0.90f, response = 0.42f)
+    val spatialIntOffsetSpring: SpringSpec<IntOffset> = MiuixNavSpecs.listPlacementSpring
+    val bouncySpring: SpringSpec<Float> = folmeSpring(damping = 0.68f, response = 0.38f)
+    val morphSpring: SpringSpec<Float> = folmeSpring(damping = 0.86f, response = 0.38f)
+
+    val expressiveSpatialSpring: SpringSpec<Float> = folmeSpring(damping = 0.88f, response = 0.42f)
+    val expressiveFastSpatialSpring: SpringSpec<Float> = MiuixNavSpecs.tabSlideSpring
+    val expressiveEffectsSpring: SpringSpec<Float> = spring(dampingRatio = 1f, stiffness = 360f)
+    val jellyPressSpring: SpringSpec<Float> = MiuixNavSpecs.pressSpring
+}
+
+/**
+ * 1:1 复刻 `NavPredictiveBackDriver.kt` 原子锚点进度映射。
+ */
+fun miuixAnchoredProgress(anchor: Float, fingerProgress: Float): Float {
+    val low = anchor.coerceAtMost(0f)
+    return (anchor + fingerProgress).coerceIn(low, MiuixNavSpecs.MAX_FINGER_PROGRESS)
+}
+
+/**
+ * 1:1 复刻 `NavPredictiveBackDriver.kt` 防过冲提交速度下界：
+ * `animatedDepth` 由 `remainingDistance` 收敛到 `0f`，确保高速甩动绝不穿出边界。
+ */
+fun miuixCommitVelocityFloor(
+    remainingDistance: Float,
+    stiffness: Float = MiuixNavSpecs.STIFFNESS,
+): Float = -sqrt(stiffness) * remainingDistance.coerceAtLeast(0f)
+
+/**
+ * 1:1 复刻 `NavTransitions.MiuixDefault` + `NavDisplayEffects` 单轴连续深度几何帧。
+ * - `depth = 1f`：顶层页面完全落位在屏幕内
+ * - `depth = 0f`：顶层页面完全滑出尾缘（LTR 为右侧）
+ */
+data class MiuixSlideFrame(
+    val topTranslationX: Float,
+    val coveredTranslationX: Float,
+    val coveredAlpha: Float,
+    val scrimAlpha: Float,
+    val clipLeadingCorners: Boolean,
+)
+
+fun computeMiuixSlideFrame(
+    depth: Float,
+    widthPx: Float,
+    rtl: Boolean = false,
+    dimAmount: Float = MiuixNavSpecs.DIM_AMOUNT,
+): MiuixSlideFrame {
+    val d = depth.coerceIn(0f, 1f)
+    val safeW = widthPx.coerceAtLeast(1f)
+    val topTx = ((if (rtl) -1f else 1f) * (1f - d) * safeW).roundToInt().toFloat()
+    val coveredDir = if (rtl) 1f else -1f
+    val coveredTx = coveredDir * d * safeW * MiuixNavSpecs.COVERED_PARALLAX_FRACTION
+    val coveredAlpha = 1f - MiuixNavSpecs.COVERED_ALPHA_FALLOFF * d
+    val scrimAlpha = (dimAmount * d).coerceIn(0f, 1f)
+    val clipLeading = d > 0.001f && d < 0.999f
+    return MiuixSlideFrame(
+        topTranslationX = topTx,
+        coveredTranslationX = coveredTx,
+        coveredAlpha = coveredAlpha,
+        scrimAlpha = scrimAlpha,
+        clipLeadingCorners = clipLeading,
     )
-    val spatialIntOffsetSpring: SpringSpec<IntOffset> = spring(
-        dampingRatio = 0.88f,
-        stiffness = 380f,
+}
+
+/**
+ * 多层 `FluidSubpageOverlay` 安全的底层覆盖深度状态表。
+ */
+@Stable
+class MiuixNavBackdropState {
+    private val depths = mutableStateMapOf<Any, Float>()
+
+    val coverage: Float
+        get() = depths.values.maxOrNull()?.coerceIn(0f, 1f) ?: 0f
+
+    fun update(ownerId: Any, depth: Float) {
+        val clamped = depth.coerceIn(0f, 1f)
+        if (clamped <= 0.0005f) {
+            depths.remove(ownerId)
+        } else {
+            depths[ownerId] = clamped
+        }
+    }
+
+    fun clear(ownerId: Any) {
+        depths.remove(ownerId)
+    }
+}
+
+val LocalMiuixNavBackdrop = staticCompositionLocalOf<MiuixNavBackdropState?> { null }
+
+/**
+ * 供旧弹窗组件（如 HomeScreen 局部 bottom sheet）使用的温和减速曲线。
+ */
+val PredictiveBackEasing: Easing = CubicBezierEasing(0.1f, 0.1f, 0f, 1f)
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/**
+ * 1:1 复刻 `NavSystemCornerRadius.android.kt`：
+ * - 多窗口或非全屏窗口返回 `0.dp`
+ * - API 31+ 读取物理 `POSITION_BOTTOM_LEFT` 屏幕圆角
+ * - 更低版本回退读取系统 `rounded_corner_radius_bottom` dimen
+ */
+@Composable
+fun rememberDisplayCornerRadiusDp(fallback: Dp = 0.dp): Dp {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    return remember(context, view, density, configuration, fallback) {
+        val activity = context.findActivity()
+        if (activity?.isInMultiWindowMode == true) {
+            return@remember 0.dp
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && activity != null) {
+            val wm = activity.getSystemService(WindowManager::class.java)
+            if (wm != null && wm.currentWindowMetrics.bounds != wm.maximumWindowMetrics.bounds) {
+                return@remember 0.dp
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val insets = view.rootWindowInsets
+            val px = insets?.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius
+                ?.takeIf { it > 0 }
+                ?: insets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius
+                ?: 0
+            if (px > 0) {
+                return@remember with(density) { px.toDp() }
+            }
+        }
+        val res = view.resources
+        val resId = res.getIdentifier("rounded_corner_radius_bottom", "dimen", "android")
+        if (resId > 0) {
+            val px = res.getDimensionPixelSize(resId)
+            if (px > 0) {
+                return@remember with(density) { px.toDp() }
+            }
+        }
+        fallback
+    }
+}
+
+/**
+ * 柔和的 Miuix Folme 按压微缩反馈。
+ */
+fun Modifier.bouncyPress(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.96f,
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = MiuixNavSpecs.pressSpring,
+        label = "miuixPressScale",
     )
-    val bouncySpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.60f,
-        stiffness = 480f,
+    graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/**
+ * 老虎机滚轮式数字跳变组件（合并无障碍语义为完整文本，保证 TalkBack 与 Compose 测试精确匹配）。
+ */
+@Composable
+fun RollingCounterText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight? = null,
+    maxLines: Int = 1,
+) {
+    val numeric = remember(text) {
+        text.filter { it.isDigit() || it == '.' || it == '-' }.toDoubleOrNull()
+    }
+    val previousRef = remember { mutableStateOf(numeric) }
+    val rollingUp = (numeric ?: 0.0) >= (previousRef.value ?: numeric ?: 0.0)
+    SideEffect {
+        previousRef.value = numeric
+    }
+    val mergedStyle = style.copy(
+        fontFeatureSettings = "tnum",
+        fontWeight = fontWeight ?: style.fontWeight,
     )
-    val morphSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.82f,
-        stiffness = 420f,
-    )
+    Row(
+        modifier = modifier.clearAndSetSemantics {
+            this.text = AnnotatedString(text)
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        text.forEachIndexed { index, ch ->
+            if (ch in '0'..'9') {
+                androidx.compose.runtime.key(index) {
+                    AnimatedContent(
+                        targetState = ch,
+                        transitionSpec = {
+                            val inDir = if (rollingUp) 1 else -1
+                            (slideInVertically(MiuixNavSpecs.counterSpring) { it * inDir } + fadeIn(tween(240))) togetherWith
+                                (slideOutVertically(MiuixNavSpecs.counterSpring) { -it * inDir } + fadeOut(tween(180))) using
+                                SizeTransform(clip = false)
+                        },
+                        label = "rollingDigit",
+                    ) { digit ->
+                        Text(
+                            text = digit.toString(),
+                            style = mergedStyle,
+                            color = color,
+                            maxLines = maxLines,
+                            softWrap = false,
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = ch.toString(),
+                    style = mergedStyle,
+                    color = color,
+                    maxLines = maxLines,
+                    softWrap = false,
+                )
+            }
+        }
+    }
 }
 
 private const val FOLLOW_LIGHT_AGSL = """
@@ -166,9 +456,7 @@ half4 main(float2 coord) {
 """
 
 /**
- * 对标 SleepDown-Schedule `NativeFollowLightRenderer.kt`：
- * Android 13+ 原生 AGSL RuntimeShader 凝光追光效果，按压/轻扫时在触点绽放镜面光晕，松手弹簧消散。
- * Android 12 及以下自动安全降级为径向渐变高光，零崩溃。
+ * Android 13+ 原生 AGSL RuntimeShader 凝光追光效果，低版本自动降级径向渐变高光。
  */
 fun Modifier.followLightSurface(enabled: Boolean = true): Modifier = if (!enabled) this else composed {
     val press = rememberOpticalPress()
@@ -266,7 +554,6 @@ internal fun Modifier.followLightSurface(
 }
 
 /**
- * 对标 SleepDown-Schedule `HapticOverscroll.kt`：
  * 列表与短页面越界橡皮筋阻尼 + 原生线性马达微震 + 松手物理弹簧回弹。
  */
 fun Modifier.hapticOverscroll(
@@ -316,7 +603,7 @@ fun Modifier.hapticOverscroll(
 }
 
 /**
- * 通用预测性返回容器（Android 14–16 系统级边缘返回 1:1 跟手缩回 + 线性马达触觉）。
+ * 弹窗/课程详情卡片的预测性返回容器：温和的纵向跟手下拉 + 微缩 + 透明渐隐，取消时使用 Miuix 临界阻尼弹簧复原。
  */
 @Composable
 fun PredictiveBackContainer(
@@ -326,72 +613,80 @@ fun PredictiveBackContainer(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val nativeHaptics = rememberNativeHaptics()
-    var rawProgress by remember { mutableFloatStateOf(0f) }
-    var swipeEdge by remember { mutableStateOf(BackEventCompat.EDGE_LEFT) }
+    val density = LocalDensity.current
+    val uiScope = rememberCoroutineScope()
+    val progressAnim = remember { Animatable(0f) }
     var thresholdTicked by remember { mutableStateOf(false) }
-    val smoothProgress by animateFloatAsState(
-        targetValue = rawProgress,
-        animationSpec = if (rawProgress > 0f) {
-            spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh)
-        } else {
-            SleepDownMotionSpecs.spatialSpring
-        },
-        label = "Predictive back progress",
-    )
+    var recoveryJob by remember { mutableStateOf<Job?>(null) }
+    val maxPullPx = with(density) { 96.dp.toPx() }
+    val latestOnBack by rememberUpdatedState(onBack)
+
+    DisposableEffect(Unit) {
+        onDispose { recoveryJob?.cancel() }
+    }
 
     PredictiveBackHandler(enabled = enabled) { progressFlow ->
+        recoveryJob?.cancel()
+        progressAnim.stop()
         thresholdTicked = false
         try {
             progressFlow.collect { event ->
-                swipeEdge = event.swipeEdge
-                rawProgress = event.progress.coerceIn(0f, 1f)
-                if (!thresholdTicked && rawProgress >= 0.25f) {
+                val raw = event.progress.coerceIn(0f, 1f)
+                progressAnim.snapTo(raw)
+                if (!thresholdTicked && raw >= 0.25f) {
                     thresholdTicked = true
-                    nativeHaptics.perform(HapticKind.TICK)
+                    nativeHaptics.perform(HapticKind.GESTURE_THRESHOLD)
+                } else if (thresholdTicked && raw < 0.16f) {
+                    thresholdTicked = false
                 }
             }
-            rawProgress = 0f
             thresholdTicked = false
             nativeHaptics.perform(HapticKind.CLICK)
-            onBack()
+            latestOnBack()
+            recoveryJob = uiScope.launch {
+                val scale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+                if (scale > 0f) delay((SharedDetailMotion.Close.duration * scale).toLong())
+                progressAnim.snapTo(0f)
+            }
         } catch (_: CancellationException) {
-            rawProgress = 0f
             thresholdTicked = false
+            recoveryJob = uiScope.launch {
+                progressAnim.animateTo(0f, MiuixNavSpecs.settleSpring)
+            }
         }
     }
 
-    val lowPower = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
     Box(
-        modifier = modifier
-            .graphicsLayer {
-                val p = smoothProgress.coerceIn(0f, 1f)
-                if (p > 0.001f) {
-                    val scale = 1f - p * 0.085f
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = if (swipeEdge == BackEventCompat.EDGE_RIGHT) {
-                        -p * size.width * 0.10f
-                    } else {
-                        p * size.width * 0.14f
-                    }
-                    if (!lowPower) {
-                        shadowElevation = 24.dp.toPx()
-                        shape = RoundedCornerShape((p * 28f).dp)
-                        clip = true
-                    }
-                }
-            },
+        modifier = modifier.graphicsLayer {
+            val raw = progressAnim.value.coerceIn(0f, 1f)
+            if (raw > 0.001f) {
+                transformOrigin = TransformOrigin(0.5f, 0.85f)
+                translationY = raw * maxPullPx
+                val s = 1f - raw * 0.045f
+                scaleX = s
+                scaleY = s
+                alpha = 1f - raw * 0.22f
+            } else {
+                translationY = 0f
+                scaleX = 1f
+                scaleY = 1f
+                alpha = 1f
+            }
+        },
     ) {
         content()
     }
 }
 
+// Same smoothing time constant on 60, 90 and 120 Hz touch streams.
+private fun velocityWeight(dtSeconds: Float) = 1f - exp(-dtSeconds / 0.024f)
+
 /**
- * 对标 SleepDown-Schedule `PaneTransitions.kt` + `SoftBlurEnter.kt`：
- * 取代生硬直出的 Dialog，提供：
- * - 右侧物理弹簧推入 + 微缩放 + 柔光淡入；
- * - 左侧边缘 1:1 跟手右滑返回手势（含快滑惯性与橡皮筋回弹）；
- * - Android 预测性返回手势（PredictiveBackHandler）实时缩回预览与触觉反馈。
+ * 1:1 复刻 `SukiSU-Nova` (`compose-miuix-ui/miuix` `miuix-nav`) 的全宽二级页容器：
+ * - 单连续深度轴 `depth ∈ [0f, 1f]`（`1f` 完全落位，`0f` 滑出尾缘）
+ * - 无缩放、无纵移、无描边：像素对齐全宽平移 + 仅移动时裁剪前导边物理圆角
+ * - 底层同步驱动 `-25%` 视差与 `0.90f` 淡出 + 独立 `0.5f` 全屏暗遮罩
+ * - 原子抓取锚点：动画途中再次边缘返回从当前位置无缝接管，防过冲速度下界零回弹
  */
 @Composable
 fun FluidSubpageOverlay(
@@ -402,91 +697,171 @@ fun FluidSubpageOverlay(
     tabletFullWidth: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val view = LocalView.current
     val nativeHaptics = rememberNativeHaptics()
     val adaptive = LocalAdaptiveLayout.current
-    val useTabletModal = adaptive.isTablet && !tabletFullWidth
+    val backdrop = LocalMiuixNavBackdrop.current
     val lowPower = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
+    val displayCornerDp = if (lowPower) 0.dp else rememberDisplayCornerRadiusDp()
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val uiScope = rememberCoroutineScope()
+    val useTabletModal = adaptive.isTablet && !tabletFullWidth
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestVisible by rememberUpdatedState(visible)
+    val ownerId = remember { Any() }
 
-    val dragOffsetState = remember { mutableFloatStateOf(0f) }
-    val isDraggingState = remember { mutableStateOf(false) }
-    val predictiveProgressState = remember { mutableFloatStateOf(0f) }
-    val predictiveEdgeState = remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
-    var predictiveTicked by remember { mutableStateOf(false) }
-    val animatedDragState = animateFloatAsState(
-        targetValue = if (isDraggingState.value) dragOffsetState.floatValue else 0f,
-        animationSpec = SleepDownMotionSpecs.spatialSpring,
-        label = "Subpage edge swipe",
-    )
-    val animatedPredictiveState = animateFloatAsState(
-        targetValue = predictiveProgressState.floatValue,
-        animationSpec = if (predictiveProgressState.floatValue > 0f) {
-            spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh)
+    val animatedDepth = remember { Animatable(if (visible) 1f else 0f) }
+    var mounted by remember { mutableStateOf(visible) }
+    var isGestureDismissing by remember { mutableStateOf(false) }
+    var lastWidthPx by remember { mutableFloatStateOf(1080f) }
+    var legacyDepth by remember { mutableStateOf<Float?>(null) }
+    var transitionJob by remember { mutableStateOf<Job?>(null) }
+
+    val leadingRoundedShape = remember(displayCornerDp, isRtl) {
+        if (displayCornerDp > 0.5.dp) {
+            RoundedCornerShape(
+                topStart = displayCornerDp,
+                bottomStart = displayCornerDp,
+                topEnd = 0.dp,
+                bottomEnd = 0.dp,
+            )
         } else {
-            SleepDownMotionSpecs.spatialSpring
-        },
-        label = "Subpage predictive back",
-    )
-
-    PredictiveBackHandler(enabled = backEnabled) { progressFlow ->
-        predictiveTicked = false
-        isDraggingState.value = false
-        dragOffsetState.floatValue = 0f
-        try {
-            progressFlow.collect { event ->
-                predictiveEdgeState.intValue = event.swipeEdge
-                val p = event.progress.coerceIn(0f, 1f)
-                predictiveProgressState.floatValue = p
-                if (!predictiveTicked && p >= 0.25f) {
-                    predictiveTicked = true
-                    nativeHaptics.perform(HapticKind.TICK)
-                }
-            }
-            predictiveProgressState.floatValue = 0f
-            predictiveTicked = false
-            nativeHaptics.perform(HapticKind.CLICK)
-            onDismiss()
-        } catch (_: CancellationException) {
-            predictiveProgressState.floatValue = 0f
-            predictiveTicked = false
+            RectangleShape
         }
     }
 
-    val enterSpec = if (useTabletModal) {
-        fadeIn(spring(stiffness = Spring.StiffnessMedium)) + scaleIn(
-            initialScale = 0.94f,
-            animationSpec = SleepDownMotionSpecs.detailFloatSpec,
-        )
-    } else {
-        slideInHorizontally(
-            animationSpec = SleepDownMotionSpecs.detailSlideSpec,
-            initialOffsetX = { fullWidth -> fullWidth },
-        )
-    }
-    val exitSpec = if (useTabletModal) {
-        fadeOut(spring(stiffness = Spring.StiffnessMedium)) + scaleOut(
-            targetScale = 0.95f,
-            animationSpec = SleepDownMotionSpecs.detailFloatSpec,
-        )
-    } else {
-        slideOutHorizontally(
-            animationSpec = SleepDownMotionSpecs.detailExitSpec,
-            targetOffsetX = { fullWidth -> fullWidth },
-        )
-    }
-    val roundedModalShape = remember { RoundedCornerShape(28.dp) }
-
-    AnimatedVisibility(
-        visible = visible,
-        enter = enterSpec,
-        exit = exitSpec,
-        modifier = Modifier.fillMaxSize(),
-    ) {
+    LaunchedEffect(visible, useTabletModal) {
+        legacyDepth = null
         if (useTabletModal) {
+            backdrop?.clear(ownerId)
+            return@LaunchedEffect
+        }
+        if (visible) {
+            transitionJob?.cancel()
+            isGestureDismissing = false
+            mounted = true
+            animatedDepth.animateTo(1f, MiuixNavSpecs.programmaticTween) {
+                backdrop?.update(ownerId, value)
+            }
+            backdrop?.update(ownerId, 1f)
+        } else if (mounted && !isGestureDismissing) {
+            transitionJob?.cancel()
+            animatedDepth.animateTo(0f, MiuixNavSpecs.closeTween) {
+                backdrop?.update(ownerId, value)
+            }
+            backdrop?.clear(ownerId)
+            mounted = false
+        }
+    }
+
+    DisposableEffect(backdrop, ownerId) {
+        onDispose {
+            transitionJob?.cancel()
+            backdrop?.clear(ownerId)
+        }
+    }
+
+    PredictiveBackHandler(enabled = backEnabled) { progressFlow ->
+        transitionJob?.cancel()
+        legacyDepth = null
+        isGestureDismissing = false
+        animatedDepth.stop()
+        val anchor = (1f - animatedDepth.value).coerceIn(0f, MiuixNavSpecs.MAX_FINGER_PROGRESS)
+        var lastTotalProgress = anchor
+        var lastEventNanos = 0L
+        var velocityPerSec = 0f
+        var thresholdTicked = false
+
+        try {
+            progressFlow.collect { event ->
+                val totalProgress = miuixAnchoredProgress(anchor, event.progress)
+                val depth = (1f - totalProgress).coerceIn(0f, 1f)
+                val nowNanos = System.nanoTime()
+                if (lastEventNanos > 0L) {
+                    val dt = (nowNanos - lastEventNanos) / 1_000_000_000f
+                    if (dt > 0.001f) {
+                        val instVel = (totalProgress - lastTotalProgress) / dt
+                        velocityPerSec = if (velocityPerSec == 0f) instVel else lerp(velocityPerSec, instVel, velocityWeight(dt))
+                    }
+                }
+                lastEventNanos = nowNanos
+                lastTotalProgress = totalProgress
+                animatedDepth.snapTo(depth)
+                backdrop?.update(ownerId, depth)
+                if (!thresholdTicked && event.progress >= 0.25f) {
+                    thresholdTicked = true
+                    nativeHaptics.perform(HapticKind.GESTURE_THRESHOLD)
+                } else if (thresholdTicked && event.progress < 0.16f) {
+                    thresholdTicked = false
+                }
+            }
+            thresholdTicked = false
+            nativeHaptics.perform(HapticKind.CLICK)
+            // Three-button / keyboard back has no progress samples. Let visible drive the normal exit.
+            if (lastEventNanos == 0L) {
+                latestOnDismiss()
+                return@PredictiveBackHandler
+            }
+            if (useTabletModal) {
+                latestOnDismiss()
+                animatedDepth.snapTo(0f)
+                backdrop?.clear(ownerId)
+            } else {
+                isGestureDismissing = true
+                val remaining = animatedDepth.value.coerceAtLeast(0f)
+                val initialVelocity = (-velocityPerSec).coerceAtLeast(miuixCommitVelocityFloor(remaining))
+                latestOnDismiss()
+                transitionJob = uiScope.launch {
+                    animatedDepth.animateTo(
+                        targetValue = 0f,
+                        animationSpec = MiuixNavSpecs.settleSpring,
+                        initialVelocity = initialVelocity,
+                    ) {
+                        backdrop?.update(ownerId, value)
+                    }
+                    isGestureDismissing = false
+                    if (latestVisible) {
+                        animatedDepth.animateTo(1f, MiuixNavSpecs.programmaticTween) {
+                            backdrop?.update(ownerId, value)
+                        }
+                    } else {
+                        backdrop?.clear(ownerId)
+                        mounted = false
+                    }
+                }
+            }
+        } catch (_: CancellationException) {
+            thresholdTicked = false
+            isGestureDismissing = false
+            transitionJob = uiScope.launch {
+                animatedDepth.animateTo(1f, MiuixNavSpecs.settleSpring) {
+                    backdrop?.update(ownerId, value)
+                }
+            }
+        }
+    }
+
+    val roundedModalShape = remember { RoundedCornerShape(28.dp) }
+    val legacyEdgeSwipeEnabled = enableEdgeSwipeBack && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+
+    if (useTabletModal) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(220)) + scaleIn(
+                initialScale = 0.94f,
+                animationSpec = folmeSpring(damping = 0.8f, response = 0.3f),
+            ),
+            exit = fadeOut(tween(200)) + scaleOut(
+                targetScale = 0.92f,
+                animationSpec = tween(200),
+            ),
+            modifier = Modifier.fillMaxSize(),
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.34f))
+                    .drawBehind {
+                        drawRect(Color.Black, alpha = 0.38f * animatedDepth.value.coerceIn(0.75f, 1f))
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -501,10 +876,6 @@ fun FluidSubpageOverlay(
                         .widthIn(max = 760.dp)
                         .fillMaxHeight(0.94f)
                         .graphicsLayer {
-                            val pBack = animatedPredictiveState.value.coerceIn(0f, 1f)
-                            val scale = 1f - pBack * 0.06f
-                            scaleX = scale
-                            scaleY = scale
                             shape = roundedModalShape
                             clip = !lowPower
                             shadowElevation = if (lowPower) 0f else 28.dp.toPx()
@@ -517,78 +888,106 @@ fun FluidSubpageOverlay(
                     content = content,
                 )
             }
-        } else {
+        }
+    } else if (mounted) {
+        // Read motion only while drawing. Rebuilding the page tree on every sample drops frames.
+        Box(Modifier.fillMaxSize().drawBehind {
+            val depth = legacyDepth ?: animatedDepth.value
+            drawRect(Color.Black, alpha = MiuixNavSpecs.DIM_AMOUNT * depth.coerceIn(0f, 1f))
+        }) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val currentOffset = if (isDraggingState.value) dragOffsetState.floatValue else animatedDragState.value
-                        val pBack = animatedPredictiveState.value.coerceIn(0f, 1f)
-                        val usePredictive = pBack > 0.002f
-                        if (usePredictive) {
-                            val scale = 1f - pBack * 0.085f
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = if (predictiveEdgeState.intValue == BackEventCompat.EDGE_RIGHT) {
-                                -pBack * size.width * 0.10f
-                            } else {
-                                pBack * size.width * 0.14f
-                            }
-                            shape = roundedModalShape
-                            clip = !lowPower
-                            shadowElevation = if (lowPower) 0f else 24.dp.toPx()
+                        val w = size.width.coerceAtLeast(1f)
+                        lastWidthPx = w
+                        val liveFrame = computeMiuixSlideFrame(
+                            depth = legacyDepth ?: animatedDepth.value,
+                            widthPx = w,
+                            rtl = isRtl,
+                            dimAmount = MiuixNavSpecs.DIM_AMOUNT,
+                        )
+                        translationX = liveFrame.topTranslationX
+                        translationY = 0f
+                        scaleX = 1f
+                        scaleY = 1f
+                        alpha = 1f
+                        if (liveFrame.clipLeadingCorners && displayCornerDp > 0.5.dp) {
+                            shape = leadingRoundedShape
+                            clip = true
                         } else {
-                            translationX = currentOffset.coerceAtLeast(0f)
-                            val progress = (currentOffset / (size.width.coerceAtLeast(1f))).coerceIn(0f, 1f)
-                            val scale = 1f - progress * 0.035f
-                            scaleX = scale
-                            scaleY = scale
-                            if (!lowPower && currentOffset > 2f) {
-                                shape = roundedModalShape
-                                clip = true
-                                shadowElevation = 24.dp.toPx()
-                            } else {
-                                clip = false
-                                shadowElevation = 0f
-                            }
+                            clip = false
                         }
+                        shadowElevation = 0f
                     },
             ) {
                 content()
-                if (enableEdgeSwipeBack) {
+                if (legacyEdgeSwipeEnabled && backEnabled) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .fillMaxHeight()
                             .width(24.dp)
-                            .pointerInput(onDismiss, nativeHaptics) {
+                            .pointerInput(onDismiss, nativeHaptics, isRtl) {
+                                var dragVel = 0f
+                                var lastTime = 0L
                                 detectHorizontalDragGestures(
                                     onDragStart = {
-                                        if (predictiveProgressState.floatValue <= 0.001f) {
-                                            isDraggingState.value = true
-                                            dragOffsetState.floatValue = 0f
-                                        }
+                                        transitionJob?.cancel()
+                                        legacyDepth = animatedDepth.value
+                                        transitionJob = uiScope.launch { animatedDepth.stop() }
+                                        dragVel = 0f
+                                        lastTime = System.nanoTime()
                                     },
                                     onHorizontalDrag = { _, dragAmount ->
-                                        if (predictiveProgressState.floatValue <= 0.001f) {
-                                            dragOffsetState.floatValue = (dragOffsetState.floatValue + dragAmount).coerceAtLeast(0f)
+                                        val w = lastWidthPx.coerceAtLeast(1f)
+                                        val signed = if (isRtl) -dragAmount else dragAmount
+                                        val deltaDepth = -signed / w
+                                        val next = ((legacyDepth ?: animatedDepth.value) + deltaDepth).coerceIn(0f, 1f)
+                                        val now = System.nanoTime()
+                                        val dt = (now - lastTime) / 1_000_000_000f
+                                        if (dt > 0.001f) {
+                                            dragVel = lerp(dragVel, -deltaDepth / dt, velocityWeight(dt))
                                         }
+                                        lastTime = now
+                                        legacyDepth = next
+                                        backdrop?.update(ownerId, next)
                                     },
                                     onDragEnd = {
-                                        val threshold = view.width * 0.26f
-                                        if (dragOffsetState.floatValue > threshold) {
-                                            nativeHaptics.perform(HapticKind.CLICK)
-                                            isDraggingState.value = false
-                                            dragOffsetState.floatValue = 0f
-                                            onDismiss()
-                                        } else {
-                                            isDraggingState.value = false
-                                            dragOffsetState.floatValue = 0f
+                                        val depth = legacyDepth ?: animatedDepth.value
+                                        val progress = 1f - depth
+                                        val shouldPop = progress >= MiuixNavSpecs.COMMIT_POSITION_THRESHOLD ||
+                                            dragVel >= MiuixNavSpecs.COMMIT_VELOCITY_THRESHOLD
+                                        transitionJob = uiScope.launch {
+                                            animatedDepth.snapTo(depth)
+                                            legacyDepth = null
+                                            if (shouldPop) {
+                                                nativeHaptics.perform(HapticKind.CLICK)
+                                                isGestureDismissing = true
+                                                val rem = animatedDepth.value.coerceAtLeast(0f)
+                                                val v0 = (-dragVel).coerceAtLeast(miuixCommitVelocityFloor(rem))
+                                                latestOnDismiss()
+                                                animatedDepth.animateTo(0f, MiuixNavSpecs.settleSpring, initialVelocity = v0) {
+                                                    backdrop?.update(ownerId, value)
+                                                }
+                                                isGestureDismissing = false
+                                                backdrop?.clear(ownerId)
+                                                mounted = false
+                                            } else {
+                                                animatedDepth.animateTo(1f, MiuixNavSpecs.settleSpring) {
+                                                    backdrop?.update(ownerId, value)
+                                                }
+                                            }
                                         }
                                     },
                                     onDragCancel = {
-                                        isDraggingState.value = false
-                                        dragOffsetState.floatValue = 0f
+                                        transitionJob = uiScope.launch {
+                                            legacyDepth?.let { animatedDepth.snapTo(it) }
+                                            legacyDepth = null
+                                            animatedDepth.animateTo(1f, MiuixNavSpecs.settleSpring) {
+                                                backdrop?.update(ownerId, value)
+                                            }
+                                        }
                                     },
                                 )
                             },

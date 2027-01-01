@@ -16,7 +16,13 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -448,7 +454,21 @@ fun CampusMapScreen(
         focusManager.clearFocus()
         focusSeq++
     }
-    BackHandler(enabled = selectedPoi != null && !searchExpanded) { select(null) }
+    val poiBackScope = rememberCoroutineScope()
+    val poiBackProgress = remember { Animatable(0f) }
+    PredictiveBackHandler(enabled = selectedPoi != null && !searchExpanded) { progressFlow ->
+        try {
+            progressFlow.collect { event ->
+                poiBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+            }
+            select(null)
+            poiBackScope.launch { poiBackProgress.snapTo(0f) }
+        } catch (_: CancellationException) {
+            poiBackScope.launch {
+                poiBackProgress.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 560f))
+            }
+        }
+    }
     val searchMatches = remember(loaded, searchQuery, campusId) {
         val pois = loaded?.pois.orEmpty()
         val q = searchQuery.trim()
@@ -542,18 +562,26 @@ fun CampusMapScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                if (searchMatches.isNotEmpty() && searchQuery.isNotBlank()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(searchMatches, key = { it.id }, contentType = { "place" }) { poi ->
-                            LiquidChip(
-                                text = poi.name,
-                                selected = selectedPoi?.id == poi.id,
-                                onClick = { select(poi) },
-                            )
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = searchExpanded && searchQuery.isNotBlank() && (searchMatches.isNotEmpty() || loaded != null),
+                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200)) +
+                        androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(220)),
+                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) +
+                        androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(180)),
+                ) {
+                    if (searchMatches.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(searchMatches, key = { it.id }, contentType = { "place" }) { poi ->
+                                LiquidChip(
+                                    text = poi.name,
+                                    selected = selectedPoi?.id == poi.id,
+                                    onClick = { select(poi) },
+                                )
+                            }
                         }
+                    } else if (loaded != null) {
+                        IrisCard { Text("当前校区没有匹配的地点", Modifier.padding(12.dp), color = iris.body) }
                     }
-                } else if (searchQuery.isNotBlank() && loaded != null) {
-                    IrisCard { Text("当前校区没有匹配的地点", Modifier.padding(12.dp), color = iris.body) }
                 }
             }
             if (!searchExpanded && selectedPoi == null) Column(
@@ -580,7 +608,20 @@ fun CampusMapScreen(
                 onClassrooms = onOpenClassroomsForBuilding,
                 maxHeight = maxHeight * 0.5f,
                 onHeight = { panelHeight = it },
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(14.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(14.dp)
+                    .graphicsLayer {
+                        val p = poiBackProgress.value.coerceIn(0f, 1f)
+                        if (p > 0.001f) {
+                            val s = 1f - p * 0.10f
+                            scaleX = s
+                            scaleY = s
+                            translationY = p * 20.dp.toPx()
+                            alpha = 1f - p * 0.28f
+                        }
+                    },
             )
         }
     }

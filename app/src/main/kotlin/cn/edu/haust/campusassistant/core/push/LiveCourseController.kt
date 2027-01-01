@@ -38,6 +38,7 @@ data class LiveCourseStatus(
     val dndOn: Boolean,
     val bedtimeEnabled: Boolean,
     val bedtimeTrigger: Long,
+    val lastPromotableCharacteristics: Boolean? = null,
 )
 
 enum class LivePreviewResult { FOREGROUND_REQUESTED, NOTIFICATION_FALLBACK, UNAVAILABLE }
@@ -114,6 +115,11 @@ internal class LiveCourseController @Inject constructor(
         val active = LiveCourseLogic.activeSession(sessions, config, preview(now), now)
         val promoted = Build.VERSION.SDK_INT >= 36 &&
             context.getSystemService(NotificationManager::class.java)?.canPostPromotedNotifications() == true
+        val lastPromotable = if (Build.VERSION.SDK_INT >= 36 && prefs.contains(LAST_PROMOTABLE)) {
+            prefs.getBoolean(LAST_PROMOTABLE, false)
+        } else {
+            null
+        }
         return LiveCourseStatus(
             enabled = config.enabled,
             sessionCount = if (config.enabled) stored.orEmpty().count { it.endAt > now } else 0,
@@ -128,6 +134,7 @@ internal class LiveCourseController @Inject constructor(
             dndOn = quiet.isDndOn(),
             bedtimeEnabled = prefs.getBoolean(BEDTIME_ENABLED, false),
             bedtimeTrigger = prefs.getLong(PushContract.BEDTIME_TRIGGER, 0),
+            lastPromotableCharacteristics = lastPromotable,
         )
     }
 
@@ -141,15 +148,20 @@ internal class LiveCourseController @Inject constructor(
         notifications.ensureChannels()
         if (!notifications.canPost(PushContract.CHANNEL_COURSE)) return LivePreviewResult.UNAVAILABLE
         val now = System.currentTimeMillis()
+        // 直接从进行中的两段课程 + 课间分段开始，便于立即在 Android 16 / HyperOS 验证原生 ProgressStyle 与实时胶囊
         val session = LiveCourseSession(
             name = "高等数学（实况预览）",
             room = "开元公教1-201",
             timeText = "08:00-09:40",
-            remindAt = now - 1_000,
-            startAt = now + 20_000,
-            endAt = now + 60_000,
+            remindAt = now - 60_000L,
+            startAt = now - 30_000L,
+            endAt = now + 150_000L,
             muteKey = "preview:$now",
             preview = true,
+            segments = listOf(
+                CourseSegment(now - 30_000L, now + 50_000L),
+                CourseSegment(now + 70_000L, now + 150_000L),
+            ),
         )
         prefs.edit().putString(PREVIEW, session.toJson().toString()).apply()
         return refresh()
@@ -337,22 +349,29 @@ internal class LiveCourseController @Inject constructor(
         }
 
         if (config.showActions) addActions(builder, mute)
+        val promotedAllowed = modern &&
+            context.getSystemService(NotificationManager::class.java)?.canPostPromotedNotifications() == true
         if (modern) {
             builder.setShortCriticalText(chip)
             builder.extras.putBoolean("android.requestPromotedOngoing", true)
-        } else {
-            XiaomiFocusIslandHelper.attachFocusParams(
-                ctx = context,
-                builder = builder,
-                business = "kexiaomiao_course",
-                title = session.name,
-                content = if (session.preview && beforeClass) "还有 $chip 上课" else subtitle,
-                shortChip = chip,
-                progress = if (beforeClass) progressPercent(now, session.remindAt, target) else currentIntervalProgress,
-                accentColorHex = if (inBreak) "#34C759" else "#5560F5",
-            )
         }
-        return builder.build()
+        XiaomiFocusIslandHelper.attachFocusParams(
+            ctx = context,
+            builder = builder,
+            business = "kexiaomiao_course",
+            title = session.name,
+            content = if (session.preview && beforeClass) "还有 $chip 上课" else subtitle,
+            shortChip = chip,
+            progress = if (beforeClass) progressPercent(now, session.remindAt, target) else currentIntervalProgress,
+            accentColorHex = if (inBreak) "#34C759" else "#5560F5",
+            promotedAllowed = promotedAllowed,
+        )
+        val built = builder.build()
+        if (modern) {
+            val promotable = runCatching { built.hasPromotableCharacteristics() }.getOrDefault(false)
+            prefs.edit().putBoolean(LAST_PROMOTABLE, promotable).apply()
+        }
+        return built
     }
 
     private fun addActions(builder: Notification.Builder, mute: PendingIntent) {
@@ -393,6 +412,7 @@ internal class LiveCourseController @Inject constructor(
         const val PREVIEW = "live_preview_session_json"
         const val BEDTIME_ENABLED = "bedtime_enabled"
         const val BEDTIME_TIME = "bedtime_time"
+        const val LAST_PROMOTABLE = "live_last_promotable_characteristics"
     }
 }
 

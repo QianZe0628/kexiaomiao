@@ -1,5 +1,9 @@
 package cn.edu.haust.campusassistant.ui
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.getValue
@@ -160,6 +164,57 @@ class ScheduleVisualTest {
         rule.mainClock.autoAdvance = true
         rule.onNodeWithText("流体力学").assertIsDisplayed()
         assertEquals(before, next.fetchSemanticsNode().boundsInRoot.top, 1f)
+    }
+
+    @Test fun movingACourseAnimatesFromItsOriginalGridCell() {
+        val first = course("moved", 1, 1, "调课样例", "工科1-101")
+        var row by mutableStateOf(first)
+        rule.setContent {
+            TestPage(false) {
+                WeekTimetableCard(
+                    listOf(row), assignCourseColors(listOf(first)), today, start, 1, 5, LocalTime.of(8, 48),
+                    placementKey = { it.id }, onCourse = {},
+                )
+            }
+        }
+        val courseNode = rule.onNodeWithText("调课样例")
+        val origin = courseNode.fetchSemanticsNode().boundsInRoot.center
+        rule.mainClock.autoAdvance = false
+        rule.runOnUiThread { row = first.copy(dayOfWeek = 4, startPeriod = 3, endPeriod = 4) }
+        repeat(7) {
+            rule.mainClock.advanceTimeByFrame()
+            rule.waitForIdle()
+        }
+        val midway = courseNode.fetchSemanticsNode().boundsInRoot.center
+        rule.mainClock.autoAdvance = true
+        val destination = courseNode.fetchSemanticsNode().boundsInRoot.center
+        assertTrue("Expected intermediate course coordinates", origin.x < midway.x && midway.x < destination.x)
+        assertTrue(origin.y < midway.y && midway.y < destination.y)
+    }
+
+    @Test fun draggingWeekMovesDateAndCoursesTogether() {
+        val first = course("first", 3, 1, "第一周课程", "工科1-101").copy(weeks = listOf(1))
+        val second = course("second", 3, 1, "第二周课程", "工科2-202").copy(weeks = listOf(2))
+        rule.setContent {
+            TestPage(false) {
+                ScheduleScreen(
+                    CampusData(listOf(first, second), DataTrustLevel.TRUSTED_LIVE, 1L),
+                    "fixture", today, start, 1, false, 16.dp, {}, {}, onBack = {},
+                )
+            }
+        }
+        val pager = rule.onNodeWithTag("schedule-week-pager")
+        rule.onNodeWithText("第一周课程").assertIsDisplayed()
+        pager.performTouchInput { swipe(Offset(right * .83f, height * .27f), Offset(right * .16f, height * .27f)) }
+        rule.onNodeWithText("第二周课程").assertIsDisplayed()
+        rule.onNodeWithText("第一周课程").assertDoesNotExist()
+        rule.onNodeWithText("回本周").assertIsDisplayed()
+        rule.capturePage("schedule_week_swipe")
+        rule.onNodeWithText("回本周").performClick()
+        rule.onNodeWithText("第一周课程").assertIsDisplayed()
+        pager.performTouchInput { swipe(Offset(right * .17f, height * .27f), Offset(right * .83f, height * .27f)) }
+        rule.onNodeWithText("第一周课程").assertIsDisplayed()
+        rule.onNodeWithText("回本周").assertDoesNotExist()
     }
 
     @Test fun switchWeekOpenConflictAndLocate() {

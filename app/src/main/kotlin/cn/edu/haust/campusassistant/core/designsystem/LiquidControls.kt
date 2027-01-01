@@ -1,7 +1,19 @@
 package cn.edu.haust.campusassistant.core.designsystem
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,10 +50,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
@@ -49,6 +64,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -59,8 +75,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import com.itos.coui.shape.CouiShape
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
@@ -69,6 +87,16 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 
+/**
+ * 按钮连续形变反馈态：支持闲置、加载、成功与失败间平滑过渡。
+ */
+enum class LiquidButtonFeedback {
+    IDLE,
+    LOADING,
+    SUCCESS,
+    FAILURE,
+}
+
 @Composable
 fun LiquidButton(
     text: String,
@@ -76,6 +104,7 @@ fun LiquidButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     loading: Boolean = false,
+    feedback: LiquidButtonFeedback = if (loading) LiquidButtonFeedback.LOADING else LiquidButtonFeedback.IDLE,
     primary: Boolean = true,
     accentColor: Color = Color.Unspecified,
     leadingIcon: ImageVector? = null,
@@ -85,29 +114,73 @@ fun LiquidButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp),
     floating: Boolean = false,
 ) {
+    val iris = IrisKeepsake.palette
+    val lowPower = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
+    val effectiveFeedback = if (loading && feedback == LiquidButtonFeedback.IDLE) LiquidButtonFeedback.LOADING else feedback
+    val targetAccent = when {
+        accentColor.isSpecified -> accentColor
+        effectiveFeedback == LiquidButtonFeedback.SUCCESS -> iris.hueTeal
+        effectiveFeedback == LiquidButtonFeedback.FAILURE -> Color(0xFFC93C46)
+        else -> Color.Unspecified
+    }
+    val animatedAccent by animateColorAsState(
+        targetValue = if (targetAccent.isSpecified) targetAccent else iris.iris,
+        animationSpec = if (lowPower) snap() else tween(MotionDurations.Color),
+        label = "liquidButtonAccent",
+    )
+    val resolvedAccent = if (targetAccent.isSpecified || accentColor.isSpecified) animatedAccent else Color.Unspecified
+    val isLoading = effectiveFeedback == LiquidButtonFeedback.LOADING
+    val sizeSpec = if (lowPower) snap<androidx.compose.ui.unit.IntSize>() else spring(dampingRatio = 0.86f, stiffness = 460f)
+
     LiquidControl(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.animateContentSize(animationSpec = sizeSpec),
         enabled = enabled,
-        loading = loading,
-        emphasized = primary,
-        accentColor = accentColor,
+        loading = isLoading,
+        emphasized = primary || effectiveFeedback == LiquidButtonFeedback.SUCCESS || effectiveFeedback == LiquidButtonFeedback.FAILURE,
+        accentColor = resolvedAccent,
         height = height,
         shape = shape,
         contentPadding = contentPadding,
         floating = floating,
     ) {
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                color = LocalContentColor.current,
-                strokeWidth = 2.dp,
-            )
-        } else if (leadingIcon != null) {
-            Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+        if (effectiveFeedback != LiquidButtonFeedback.IDLE || leadingIcon != null) {
+            AnimatedContent(
+                targetState = effectiveFeedback,
+                transitionSpec = {
+                    if (lowPower) {
+                        fadeIn(snap()) togetherWith fadeOut(snap())
+                    } else {
+                        (fadeIn(tween(150)) + scaleIn(initialScale = 0.72f, animationSpec = tween(180))) togetherWith
+                            (fadeOut(tween(110)) + scaleOut(targetScale = 0.72f, animationSpec = tween(120)))
+                    }
+                },
+                label = "liquidButtonMorphIcon",
+            ) { state ->
+                when (state) {
+                    LiquidButtonFeedback.LOADING -> CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = LocalContentColor.current,
+                        strokeWidth = 2.dp,
+                    )
+                    LiquidButtonFeedback.SUCCESS -> Icon(
+                        Icons.Rounded.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    LiquidButtonFeedback.FAILURE -> Icon(
+                        Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    LiquidButtonFeedback.IDLE -> if (leadingIcon != null) {
+                        Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
         }
         Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (trailingIcon != null) {
+        if (trailingIcon != null && effectiveFeedback == LiquidButtonFeedback.IDLE) {
             Icon(trailingIcon, contentDescription = null, modifier = Modifier.size(18.dp))
         }
     }
@@ -322,10 +395,15 @@ fun LiquidDetailScaffold(
     headerExtra: (@Composable ColumnScope.() -> Unit)? = null,
     floatingBottom: (@Composable BoxScope.() -> Unit)? = null,
     titleStyle: TextStyle? = null,
+    scrollCollapseProgress: (() -> Float)? = null,
     content: @Composable BoxScope.(PaddingValues) -> Unit,
 ) {
     val iris = IrisKeepsake.palette
     val adaptive = LocalAdaptiveLayout.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    if (scrollCollapseProgress != null) {
+        BindNavChromeCollapse(scrollCollapseProgress)
+    }
     // 一级主 Tab 在平板下平滑过渡左右手悬浮液态玻璃侧边栏安全宽度，背景本身始终 100% 铺满全屏实现真正沉浸折射
     val railStartInset by animateDpAsState(
         targetValue = if (onBack == null && adaptive.isTablet) adaptive.contentStartInset else 0.dp,
@@ -379,7 +457,18 @@ fun LiquidDetailScaffold(
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(
                                 text = title,
-                                modifier = Modifier.semantics { heading() },
+                                modifier = Modifier
+                                    .semantics { heading() }
+                                    .graphicsLayer {
+                                        val p = scrollCollapseProgress?.invoke()?.coerceIn(0f, 1f) ?: 0f
+                                        if (p > 0.001f) {
+                                            val s = lerp(1f, 0.82f, p)
+                                            transformOrigin = TransformOrigin(if (isRtl) 1f else 0f, 0.5f)
+                                            scaleX = s
+                                            scaleY = s
+                                            translationY = if (subtitle != null) p * 7.dp.toPx() else 0f
+                                        }
+                                    },
                                 style = titleStyle ?: if (onBack == null) {
                                     MaterialTheme.typography.headlineMedium.copy(
                                         fontWeight = FontWeight.Bold,
@@ -398,6 +487,11 @@ fun LiquidDetailScaffold(
                             if (subtitle != null) {
                                 Text(
                                     text = subtitle,
+                                    modifier = Modifier.graphicsLayer {
+                                        val p = scrollCollapseProgress?.invoke()?.coerceIn(0f, 1f) ?: 0f
+                                        alpha = (1f - p * 1.45f).coerceIn(0f, 1f)
+                                        translationY = -4.dp.toPx() * p
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = iris.grey,
                                     maxLines = 1,
@@ -448,7 +542,25 @@ fun LiquidDetailScaffold(
             }
         }.single().measure(constraints)
         val fade = subcompose(DetailSlot.Fade) {
-            Box(Modifier.couiProgressiveTopFade(backdrop, iris.ground.copy(alpha = 0.96f)))
+            Box(
+                Modifier
+                    .couiProgressiveTopFade(backdrop, iris.ground.copy(alpha = 0.96f))
+                    .drawBehind {
+                        val p = scrollCollapseProgress?.invoke()?.coerceIn(0f, 1f) ?: 0f
+                        if (p > 0.01f) {
+                            drawRect(iris.ground.copy(alpha = 0.42f * p))
+                            val dividerY = size.height - 28.dp.toPx()
+                            if (dividerY > 0f) {
+                                drawLine(
+                                    color = iris.hairline.copy(alpha = (p * 0.9f).coerceIn(0f, 0.9f)),
+                                    start = Offset(0f, dividerY),
+                                    end = Offset(size.width, dividerY),
+                                    strokeWidth = 0.6.dp.toPx().coerceAtLeast(1f),
+                                )
+                            }
+                        }
+                    },
+            )
         }.single().measure(Constraints.fixed(body.width, (header.height + 28.dp.roundToPx()).coerceAtMost(body.height)))
 
         layout(body.width, body.height) {

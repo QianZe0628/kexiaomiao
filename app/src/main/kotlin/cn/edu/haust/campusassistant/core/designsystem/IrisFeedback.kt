@@ -21,8 +21,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
@@ -43,9 +41,9 @@ internal fun Modifier.irisPress(onClick: (() -> Unit)?, enabled: Boolean = true)
         animationSpec = if (pressed) SleepDownMotionSpecs.press else SleepDownMotionSpecs.release,
         label = "Card press",
     )
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberNativeHaptics()
     return clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button) {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        haptics.perform(HapticKind.TICK)
         onClick()
     }.graphicsLayer { pressScale(fraction.value, 0.018f) }
 }
@@ -75,14 +73,14 @@ fun LiquidSwitch(
     val palette = IrisKeepsake.palette
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val haptic = LocalHapticFeedback.current
+    val nativeHaptics = rememberNativeHaptics()
     val motion = animateFloatAsState(if (checked) 1f else 0f, SleepDownMotionSpecs.morphSpring, label = "Switch")
     val press = animateFloatAsState(if (pressed) 1f else 0f, SleepDownMotionSpecs.press, label = "Thumb")
     Box(
         modifier.defaultMinSize(52.dp, 48.dp).toggleable(
             value = checked, role = Role.Switch, enabled = enabled, interactionSource = source, indication = null,
         ) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            nativeHaptics.perform(if (it) HapticKind.TOGGLE_ON else HapticKind.TOGGLE_OFF)
             onCheckedChange(it)
         },
         contentAlignment = Alignment.Center,

@@ -1,0 +1,20 @@
+# 科小喵交互反馈 + 猫咪下拉刷新 + 深浅色主题圆形扩散契约
+appId: ${APP_ID}
+---
+- tapOn: "首页"
+- waitForAnimationToEnd
+- assertVisible: "河南科技大学"
+- swipe:
+    start: 50%, 35%
+    end: 50%, 72%
+    duration: 500
+- waitForAnimationToEnd
+- tapOn: "我的"
+- waitForAnimationToEnd
+- tapOn: "外观主题"
+- waitForAnimationToEnd
+- tapOn: "深色"
+- waitForAnimationToEnd
+- tapOn: "浅色"
+- waitForAnimationToEnd
+- assertVisible: "外观主题"
