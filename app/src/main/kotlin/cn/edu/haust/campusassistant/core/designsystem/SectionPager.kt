@@ -19,7 +19,7 @@ internal fun rememberSectionPager(
     val onSelection by rememberUpdatedState(onSettled)
     val reduced = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
     LaunchedEffect(selection, reduced) {
-        if (selection != state.settledPage) {
+        if (selection != state.currentPage || state.currentPageOffsetFraction != 0f) {
             if (reduced) state.scrollToPage(selection)
             else state.animateScrollToPage(selection, animationSpec = MiuixNavSpecs.tabPagerSpring)
         }
