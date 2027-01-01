@@ -1,5 +1,30 @@
 package cn.edu.haust.campusassistant.feature.schedule
 
+import cn.edu.haust.campusassistant.core.designsystem.MotionDurations
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatusBar
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatus
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.AnimatedContent
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.Job
+import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
+import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
+import cn.edu.haust.campusassistant.core.designsystem.LocalVisualEffectMode
+import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.key
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.Crossfade
 import androidx.compose.ui.graphics.Shape
 import cn.edu.haust.campusassistant.core.designsystem.LocalDetailMotion
@@ -381,7 +406,7 @@ fun ScheduleScreen(
     var weeksOpen by rememberSaveable { mutableStateOf(false) }
     val schedulePrefs = remember(context) { context.getSharedPreferences("haust_schedule_ui_v1", Context.MODE_PRIVATE) }
     var weekView by rememberSaveable { mutableStateOf(schedulePrefs.getBoolean("week_view", true)) }
-    var selectedWeek by rememberSaveable(username) { mutableStateOf<Int?>(null) }
+    var followCurrentWeek by rememberSaveable(username) { mutableStateOf(true) }
     var selectedDay by rememberSaveable(username) { mutableStateOf<Int?>(null) }
     var forceSevenDays by rememberSaveable {
         mutableStateOf(
@@ -395,7 +420,40 @@ fun ScheduleScreen(
     var detail by remember(username, owner) { mutableStateOf<CourseItem?>(null) }
 
     val referenceWeek = (currentWeek ?: 1).coerceIn(1, 20)
-    val week = selectedWeek ?: referenceWeek
+    val weekScope = rememberCoroutineScope()
+    val weekPager = key(username) { rememberPagerState(initialPage = referenceWeek - 1) { 20 } }
+    var weekNavigation by remember(weekPager) { mutableStateOf<Job?>(null) }
+    var currentWeekPulse by remember(weekPager) { mutableStateOf(0) }
+    val latestReferenceWeek by rememberUpdatedState(referenceWeek)
+    val latestCalendarWeekView by rememberUpdatedState(weekView)
+    val latestFollowCurrentWeek by rememberUpdatedState(followCurrentWeek)
+    val week = weekPager.currentPage + 1
+    LaunchedEffect(referenceWeek, weekPager) {
+        if (latestFollowCurrentWeek && weekPager.settledPage != referenceWeek - 1) {
+            weekPager.scrollToPage(referenceWeek - 1)
+        }
+    }
+    LaunchedEffect(weekPager) {
+        snapshotFlow { weekPager.settledPage }.drop(1).collect { page ->
+            followCurrentWeek = page + 1 == latestReferenceWeek
+        }
+    }
+    val reducedMotion = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
+    fun showWeek(target: Int, resetDay: Boolean = false) {
+        val page = target.coerceIn(1, 20) - 1
+        weekNavigation?.cancel()
+        followCurrentWeek = page == referenceWeek - 1
+        if (resetDay) selectedDay = null
+        weeksOpen = false
+        weekNavigation = weekScope.launch {
+            if (latestCalendarWeekView && !reducedMotion) {
+                weekPager.animateScrollToPage(page, animationSpec = SleepDownMotionSpecs.spatialSpring)
+            } else {
+                weekPager.scrollToPage(page)
+            }
+            if (resetDay && latestCalendarWeekView) currentWeekPulse++
+        }
+    }
     val day = selectedDay ?: today.dayOfWeek.value
     val isCurrentWeek = week == referenceWeek
     val calendarStart = termStart ?: today.minusDays((today.dayOfWeek.value - 1).toLong())
@@ -419,9 +477,19 @@ fun ScheduleScreen(
         regular.sortedWith(compareBy(CourseItem::dayOfWeek, CourseItem::startPeriod)) to other
     }
     val timetableCourses = remember(scheduled, dayCount) { scheduled.filter { it.dayOfWeek <= dayCount } }
+    val coursesByWeek = remember(allCourses) {
+        allCourses.flatMap { course -> course.weeks.map { it to course } }
+            .groupBy({ it.first }, { it.second })
+    }
     val dayCourses = remember(scheduled, day) { scheduled.filter { it.dayOfWeek == day } }
     val calendarCourses = remember(weekView, timetableCourses, dayCourses) {
         (if (weekView) timetableCourses else dayCourses).filter(CourseItem::hasBellTimes)
+    }
+    val dayListState = rememberLazyListState()
+    val weekListState = rememberLazyListState()
+    // A local override keeps its original identity while the scheduled coordinates change.
+    val placementKey: (CourseItem) -> String = remember(originals) {
+        { course -> originals[course]?.rowKey() ?: course.id.ifBlank { course.rowKey() } }
     }
     val alarmCourses = remember(scheduled) { scheduled.filter(CourseItem::hasBellTimes) }
     val exportCourses = remember(allCourses) { allCourses.filter(CourseItem::hasBellTimes) }
@@ -536,207 +604,237 @@ fun ScheduleScreen(
         },
         headerExtra = navigation,
     ) { insets ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 12.dp,
-                top = insets.calculateTopPadding() + 8.dp,
-                end = 12.dp,
-                bottom = bottomPadding + 16.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item(key = "controls", contentType = "controls") {
-                ScheduleControlCard(
-                    week = week,
-                    referenceWeek = referenceWeek,
-                    isCurrentWeek = isCurrentWeek,
-                    weeksOpen = weeksOpen,
-                    weekView = weekView,
-                    showSevenDays = showSevenDays,
-                    hasWeekendCourses = hasWeekendCourses,
-                    onToggleWeeks = { weeksOpen = !weeksOpen },
-                    onSelectWeek = { target ->
-                        haptics.perform(HapticKind.TICK)
-                        selectedWeek = target.coerceIn(1, 20)
-                        weeksOpen = false
-                    },
-                    onResetWeek = {
-                        haptics.perform(HapticKind.TICK)
-                        selectedWeek = null
-                        selectedDay = null
-                        weeksOpen = false
-                    },
-                    onToggleSevenDays = {
-                        haptics.perform(HapticKind.CLICK)
-                        val next = !showSevenDays
-                        forceSevenDays = next
-                        schedulePrefs.edit().putInt("week_days_pref", if (next) 7 else 5).apply()
-                    },
-                    onSelectView = { isWeek ->
-                        haptics.perform(HapticKind.CLICK)
-                        weekView = isWeek
-                        schedulePrefs.edit().putBoolean("week_view", isWeek).apply()
-                    },
-                )
-            }
-
-            if (!weekView) {
-                item(key = "days", contentType = "days") {
-                    DaySelectorRow(
-                        week = week,
-                        selectedDay = day,
-                        today = today,
-                        calendarStart = calendarStart,
-                        scheduled = scheduled,
-                        onSelectDay = { selectedDay = it },
-                    )
-                }
-
-                item(key = "date", contentType = "date") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 ${fullWeekdays[day - 1]}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = iris.ink,
+        AnimatedContent(
+            targetState = weekView,
+            label = "Schedule day or week",
+            transitionSpec = {
+                val duration = if (reducedMotion) 0 else MotionDurations.Layout
+                fadeIn(tween(duration)) togetherWith fadeOut(tween(duration))
+            },
+        ) { showWeekGrid ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = if (showWeekGrid) weekListState else dayListState,
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    top = insets.calculateTopPadding() + 8.dp,
+                    end = 12.dp,
+                    bottom = bottomPadding + 16.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "controls", contentType = "controls") {
+                    Column(verticalArrangement = Arrangement.spacedBy(if (busy && hasScheduleContent) 6.dp else 0.dp)) {
+                        IrisRefreshStatusBar(
+                            if (busy && hasScheduleContent) IrisRefreshStatus.Syncing else IrisRefreshStatus.Hidden,
+                            noticeColor = iris.hueRose,
                         )
-                        if (dayCourses.isNotEmpty()) {
-                            Text(
-                                text = "${dayCourses.size} 门课程",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = iris.grey,
-                            )
-                        }
-                    }
-                }
-
-            }
-
-            when {
-                !loggedIn -> item(key = "login", contentType = "state") {
-                    IrisRetryCard("登录后查看课表", onLogin, detail = "同步教务课程，也能自行调课。", action = "登录教务", icon = Icons.Outlined.Event)
-                }
-                !hasScheduleContent && busy -> item(key = "loading", contentType = "state") {
-                    IrisLoadingState("正在同步课表…")
-                }
-                data.trust != DataTrustLevel.TRUSTED_LIVE && data.trust != DataTrustLevel.TRUSTED_EMPTY ->
-                    item(key = "status", contentType = "state") { DataStatus(data, true, busy, onLogin, onRefresh) }
-            }
-
-            if (!weekView) {
-                if (hasScheduleContent && dayCourses.isEmpty()) {
-                    item(key = "day-empty", contentType = "state") {
-                        IrisEmptyState("${fullWeekdays[day - 1]}没有固定课程", icon = Icons.Outlined.Event)
-                    }
-                } else {
-                    val isSelectedToday = selectedDate == today
-                    items(dayCourses, key = CourseItem::rowKey, contentType = { "day-course" }) { course ->
-                        val name = remember(course.name) { cleanCourseName(course.name) }
-                        val seed = courseColors[name] ?: courseSeeds[seedIndex(name)]
-                        val startClock = PeriodSchedule.timesFor(course.startPeriod, selectedDate)?.first
-                        val endClock = PeriodSchedule.timesFor(course.endPeriod, selectedDate)?.second
-                        val isLive = isSelectedToday && startClock != null && endClock != null &&
-                            !nowTime.isBefore(startClock) && nowTime.isBefore(endClock)
-                        val isEnded = selectedDate < today || (isSelectedToday && endClock != null && nowTime >= endClock)
-                        val isNext = !isLive && course == nextCourse
-                        val overlapCount = remember(dayCourses, course) { dayCourses.count(course::overlaps) }
-
-                        CourseRowSource(this@SharedDetailLayout, detailTransition, course, false, dayCardShape) { shared ->
-                            DayCourseCard(
-                                modifier = Modifier.fillMaxWidth().then(shared),
-                                course = course,
-                                cleanName = name,
-                                seedColor = seed,
-                                startText = startClock?.toString() ?: "第${course.startPeriod}节",
-                                endText = endClock?.toString() ?: "第${course.endPeriod}节",
-                                isLive = isLive,
-                                isNext = isNext,
-                                isEnded = isEnded,
-                                overlapCount = overlapCount,
-                                dark = dark,
-                                onClick = {
-                                    haptics.perform(HapticKind.CLICK)
-                                    detail = course
-                                },
-                            )
-                        }
-                    }
-                }
-            } else if (hasScheduleContent) {
-                if (timetableCourses.isEmpty()) {
-                    item(key = "week-empty", contentType = "state") {
-                        if (scheduled.isEmpty()) {
-                            IrisEmptyState("这一周没有固定课程", icon = Icons.Outlined.Event)
-                        } else {
-                            IrisRetryCard("课程安排在周末", {
-                                forceSevenDays = true
-                                schedulePrefs.edit().putInt("week_days_pref", 7).apply()
-                            }, action = "显示 7 天", icon = Icons.Outlined.CalendarViewWeek)
-                        }
-                    }
-                } else {
-                    item(key = "grid", contentType = "grid") {
-                        WeekTimetableCard(
-                            nowTime = nowTime,
-                            courses = timetableCourses,
-                            courseColors = courseColors,
-                            today = today,
-                            termStart = calendarStart,
+                        ScheduleControlCard(
                             week = week,
-                            dayCount = dayCount,
-                            notedCourseNames = courseNotes.keys,
-                            sharedTransitionScope = this@SharedDetailLayout,
-                            detailTransition = detailTransition,
-                            onCourse = {
+                            referenceWeek = referenceWeek,
+                            isCurrentWeek = isCurrentWeek,
+                            weeksOpen = weeksOpen,
+                            weekView = showWeekGrid,
+                            showSevenDays = showSevenDays,
+                            hasWeekendCourses = hasWeekendCourses,
+                            onToggleWeeks = { weeksOpen = !weeksOpen },
+                            onSelectWeek = { target ->
+                                haptics.perform(HapticKind.TICK)
+                                showWeek(target)
+                            },
+                            onResetWeek = {
+                                haptics.perform(HapticKind.TICK)
+                                showWeek(referenceWeek, resetDay = true)
+                            },
+                            onToggleSevenDays = {
                                 haptics.perform(HapticKind.CLICK)
-                                detail = it
+                                val next = !showSevenDays
+                                forceSevenDays = next
+                                schedulePrefs.edit().putInt("week_days_pref", if (next) 7 else 5).apply()
+                            },
+                            onSelectView = { isWeek ->
+                                haptics.perform(HapticKind.CLICK)
+                                weekView = isWeek
+                                schedulePrefs.edit().putBoolean("week_view", isWeek).apply()
                             },
                         )
                     }
                 }
-            }
 
-            if (unscheduled.isNotEmpty()) {
-                item(key = "other-title", contentType = "heading") {
-                    Text(
-                        text = "本周实践 / 无固定节次实验",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = iris.ink,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-                }
-                items(unscheduled, key = CourseItem::rowKey, contentType = { "other-course" }) { course ->
-                    CourseRowSource(this@SharedDetailLayout, detailTransition, course, weekView, courseShape) { shared ->
-                        IrisCard(Modifier.fillMaxWidth().then(shared), shape = courseShape, onClick = { detail = course }) {
+                if (!showWeekGrid) {
+                    item(key = "days", contentType = "days") {
+                        DaySelectorRow(
+                            week = week,
+                            selectedDay = day,
+                            today = today,
+                            calendarStart = calendarStart,
+                            scheduled = scheduled,
+                            onSelectDay = { selectedDay = it },
+                        )
+                    }
+
+                    item(key = "date", contentType = "date") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                text = cleanCourseName(course.name),
-                                modifier = Modifier.padding(14.dp),
-                                style = MaterialTheme.typography.titleSmall,
+                                text = "${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 ${fullWeekdays[day - 1]}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
                                 color = iris.ink,
                             )
+                            if (dayCourses.isNotEmpty()) {
+                                Text(
+                                    text = "${dayCourses.size} 门课程",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = iris.grey,
+                                )
+                            }
+                        }
+                    }
+
+                }
+
+                when {
+                    !loggedIn -> item(key = "login", contentType = "state") {
+                        IrisRetryCard("登录后查看课表", onLogin, detail = "同步教务课程，也能自行调课。", action = "登录教务", icon = Icons.Outlined.Event)
+                    }
+                    !hasScheduleContent && busy -> item(key = "loading", contentType = "state") {
+                        IrisLoadingState("正在同步课表…")
+                    }
+                    data.trust != DataTrustLevel.TRUSTED_LIVE && data.trust != DataTrustLevel.TRUSTED_EMPTY ->
+                        item(key = "status", contentType = "state") { DataStatus(data, true, busy, onLogin, onRefresh) }
+                }
+
+                if (!showWeekGrid) {
+                    if (hasScheduleContent && dayCourses.isEmpty()) {
+                        item(key = "day-empty", contentType = "state") {
+                            IrisEmptyState("${fullWeekdays[day - 1]}没有固定课程", icon = Icons.Outlined.Event)
+                        }
+                    } else {
+                        val isSelectedToday = selectedDate == today
+                        items(dayCourses, key = placementKey, contentType = { "day-course" }) { course ->
+                            val name = remember(course.name) { cleanCourseName(course.name) }
+                            val seed = courseColors[name] ?: courseSeeds[seedIndex(name)]
+                            val startClock = PeriodSchedule.timesFor(course.startPeriod, selectedDate)?.first
+                            val endClock = PeriodSchedule.timesFor(course.endPeriod, selectedDate)?.second
+                            val isLive = isSelectedToday && startClock != null && endClock != null &&
+                                !nowTime.isBefore(startClock) && nowTime.isBefore(endClock)
+                            val isEnded = selectedDate < today || (isSelectedToday && endClock != null && nowTime >= endClock)
+                            val isNext = !isLive && course == nextCourse
+                            val overlapCount = remember(dayCourses, course) { dayCourses.count(course::overlaps) }
+
+                            CourseRowSource(
+                                this@SharedDetailLayout, detailTransition, course, false, dayCardShape,
+                                Modifier.animateItem(placementSpec = SleepDownMotionSpecs.spatialIntOffsetSpring),
+                            ) { shared ->
+                                DayCourseCard(
+                                    modifier = Modifier.fillMaxWidth().modeCourseBounds(this@SharedDetailLayout, this@AnimatedContent, course)
+                                        .then(shared),
+                                    course = course,
+                                    cleanName = name,
+                                    seedColor = seed,
+                                    startText = startClock?.toString() ?: "第${course.startPeriod}节",
+                                    endText = endClock?.toString() ?: "第${course.endPeriod}节",
+                                    isLive = isLive,
+                                    isNext = isNext,
+                                    isEnded = isEnded,
+                                    overlapCount = overlapCount,
+                                    dark = dark,
+                                    onClick = { detail = course },
+                                )
+                            }
+                        }
+                    }
+                } else if (hasScheduleContent) {
+                    item(key = "grid", contentType = "grid") {
+                        HorizontalPager(
+                            state = weekPager,
+                            modifier = Modifier.fillMaxWidth().testTag("schedule-week-pager"),
+                            verticalAlignment = Alignment.Top,
+                            userScrollEnabled = detailTransition.currentState == null &&
+                                detailTransition.targetState == null && detail == null,
+                            key = { it + 1 },
+                        ) { index ->
+                            val pageWeek = index + 1
+                            val all = coursesByWeek[pageWeek].orEmpty()
+                            val regular = remember(all) { all.filter(CourseItem::hasPeriods) }
+                            val days = if (forceSevenDays ?: all.any { it.dayOfWeek in 6..7 }) 7 else 5
+                            val visible = remember(regular, days) { regular.filter { it.dayOfWeek <= days } }
+                            if (visible.isEmpty()) {
+                                if (regular.isEmpty()) {
+                                    IrisEmptyState("这一周没有固定课程", icon = Icons.Outlined.Event)
+                                } else {
+                                    IrisRetryCard("课程安排在周末", {
+                                        forceSevenDays = true
+                                        schedulePrefs.edit().putInt("week_days_pref", 7).apply()
+                                    }, action = "显示 7 天", icon = Icons.Outlined.CalendarViewWeek)
+                                }
+                            } else {
+                                val active = index == weekPager.currentPage
+                                WeekTimetableCard(
+                                    nowTime = nowTime,
+                                    courses = visible,
+                                    courseColors = courseColors,
+                                    today = today,
+                                    termStart = calendarStart,
+                                    week = pageWeek,
+                                    dayCount = days,
+                                    modeVisibility = if (active) this@AnimatedContent else null,
+                                    placementKey = placementKey,
+                                    morphDay = day,
+                                    todayPulse = if (active && pageWeek == referenceWeek) currentWeekPulse else 0,
+                                    notedCourseNames = courseNotes.keys,
+                                    sharedTransitionScope = if (active) this@SharedDetailLayout else null,
+                                    detailTransition = if (active) detailTransition else null,
+                                    onCourse = {
+                                        if (!weekPager.isScrollInProgress && active) detail = it
+                                    },
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            if (hasScheduleContent) item(key = "hours", contentType = "hours") {
-                Text(
-                    text = if (weekView && bellTableFooterLabel(weekMonday) != bellTableFooterLabel(weekSunday)) {
-                        "本周切换作息，时间轴按${if (displayDate == today) "今天" else "周一"}显示。点击课程查看当日时间。"
-                    } else {
-                        "${bellTableFooterLabel(displayDate)} · 作息时间仅供参考"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = iris.grey,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp),
-                )
+                if (unscheduled.isNotEmpty()) {
+                    item(key = "other-title", contentType = "heading") {
+                        Text(
+                            text = "本周实践 / 无固定节次实验",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = iris.ink,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                    items(unscheduled, key = CourseItem::rowKey, contentType = { "other-course" }) { course ->
+                        CourseRowSource(this@SharedDetailLayout, detailTransition, course, showWeekGrid, courseShape) { shared ->
+                            IrisCard(Modifier.fillMaxWidth().then(shared), shape = courseShape, onClick = { detail = course }) {
+                                Text(
+                                    text = cleanCourseName(course.name),
+                                    modifier = Modifier.padding(14.dp),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = iris.ink,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (hasScheduleContent) item(key = "hours", contentType = "hours") {
+                    Text(
+                        text = if (showWeekGrid && bellTableFooterLabel(weekMonday) != bellTableFooterLabel(weekSunday)) {
+                            "本周切换作息，时间轴按${if (displayDate == today) "今天" else "周一"}显示。点击课程查看当日时间。"
+                        } else {
+                            "${bellTableFooterLabel(displayDate)} · 作息时间仅供参考"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = iris.grey,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp),
+                    )
+                }
             }
         }
     }
@@ -1723,13 +1821,14 @@ private fun CourseRowSource(
     course: CourseItem,
     weekView: Boolean,
     shape: Shape,
+    modifier: Modifier = Modifier,
     content: @Composable (Modifier) -> Unit,
 ) {
     val key = remember(course, weekView) { course.motionKey(weekView) }
     var height by remember(key) { mutableStateOf(0.dp) }
     val density = LocalDensity.current
     val inTransition = transition.currentState == key || transition.targetState == key
-    Box(Modifier.fillMaxWidth().heightIn(min = if (inTransition) height else 0.dp)) {
+    Box(modifier.fillMaxWidth().heightIn(min = if (inTransition) height else 0.dp)) {
         CourseSource(scope, transition, key, shape) { shared ->
             Box(Modifier.onSizeChanged {
                 if (!inTransition && it.height > 0) height = with(density) { it.height.toDp() }
@@ -1763,6 +1862,26 @@ private fun CourseSource(
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
+private fun Modifier.modeCourseBounds(
+    scope: SharedTransitionScope?,
+    visibility: AnimatedVisibilityScope?,
+    course: CourseItem,
+): Modifier {
+    if (scope == null || visibility == null || LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER) return this
+    return with(scope) {
+        this@modeCourseBounds.sharedBounds(
+            sharedContentState = rememberSharedContentState("schedule_mode_${course.rowKey()}"),
+            animatedVisibilityScope = visibility,
+            boundsTransform = { _, _ -> tween(MotionDurations.Bounds) },
+            enter = fadeIn(tween(MotionDurations.Layout)),
+            exit = fadeOut(tween(MotionDurations.Color)),
+            clipInOverlayDuringTransition = OverlayClip(courseShape),
+        )
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
 internal fun WeekTimetableCard(
     courses: List<CourseItem>,
     courseColors: Map<String, Color>,
@@ -1772,17 +1891,36 @@ internal fun WeekTimetableCard(
     dayCount: Int,
     nowTime: LocalTime,
     notedCourseNames: Set<String> = emptySet(),
+    todayPulse: Int = 0,
+    modeVisibility: AnimatedVisibilityScope? = null,
+    placementKey: (CourseItem) -> String = CourseItem::rowKey,
+    morphDay: Int = 0,
     sharedTransitionScope: SharedTransitionScope? = null,
     detailTransition: Transition<String?>? = null,
     onCourse: (CourseItem) -> Unit,
 ) {
     val iris = IrisKeepsake.palette
     val dark = LocalIsDarkTheme.current
-    val positioned = remember(courses) { courses.groupBy(CourseItem::dayOfWeek).mapValues { positionCourses(it.value) } }
+    val positioned = remember(courses) {
+        courses.groupBy(CourseItem::dayOfWeek).values.flatMap(::positionCourses)
+    }
     val swatches = remember(iris.card, dark) { courseSeeds.associateWith { courseSwatch(it, dark, iris.card) } }
     val dates = remember(termStart, today, week, dayCount) { (1..dayCount).map { today.weekDate(termStart, week, it) } }
     val shownDate = if (today in dates) today else dates.first()
     val todayColumn = dates.indexOf(today)
+    val highlight = remember { Animatable(0f) }
+    val lowPower = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
+    // Remember the last played event so scrolling a page offscreen cannot replay it.
+    var playedPulse by rememberSaveable(week) { mutableStateOf(todayPulse) }
+    LaunchedEffect(todayPulse, todayColumn, lowPower) {
+        if (todayPulse > 0 && todayPulse != playedPulse && todayColumn >= 0 && !lowPower) {
+            playedPulse = todayPulse
+            highlight.snapTo(0.16f)
+            highlight.animateTo(0f, tween(620))
+        } else {
+            highlight.snapTo(0f)
+        }
+    }
     val count = remember(courses) {
         maxOf(PeriodSchedule.periodCount, courses.maxOfOrNull(CourseItem::endPeriod) ?: 0)
     }
@@ -1828,7 +1966,7 @@ internal fun WeekTimetableCard(
                         val x0 = gutter.toPx()
                         val cell = columnWidth.toPx()
                         if (todayColumn >= 0) {
-                            drawRect(iris.iris.copy(alpha = if (dark) 0.075f else 0.035f),
+                            drawRect(iris.iris.copy(alpha = (if (dark) 0.075f else 0.035f) + highlight.value),
                                 Offset(x0 + cell * todayColumn, 0f), Size(cell, size.height))
                         }
                         for (period in 0 until count) {
@@ -1862,20 +2000,25 @@ internal fun WeekTimetableCard(
                             }
                         }
                     }
-                    for (index in dates.indices) {
-                        val columnX = gutter + columnWidth * index
-                        positioned[index + 1].orEmpty().forEach { (course, lane, lanes, conflicts) ->
-                            val stacked = lanes > 1 && columnWidth / lanes < 45.dp * scale
-                            if (stacked && lane > 0) return@forEach
+                    for ((course, lane, lanes, conflicts) in positioned) {
+                        val stacked = lanes > 1 && columnWidth / lanes < 45.dp * scale
+                        if (stacked && lane > 0) continue
+                        key(placementKey(course)) {
+                            val columnX = gutter + columnWidth * (course.dayOfWeek - 1)
                             val laneWidth = if (stacked) columnWidth else columnWidth / lanes
                             val span = course.endPeriod - course.startPeriod + 1
                             val name = remember(course.name) { cleanCourseName(course.name) }
                             val seed = courseColors[name] ?: courseSeeds[seedIndex(name)]
+                            val spec = if (lowPower) snap() else tween<Dp>(MotionDurations.Data)
+                            val x = animateDpAsState(columnX + laneWidth * lane, spec, label = "Course day")
+                            val y = animateDpAsState(periodHeight * (course.startPeriod - 1), spec, label = "Course period")
+                            val w = animateDpAsState(laneWidth, spec, label = "Course width")
+                            val h = animateDpAsState(periodHeight * span, spec, label = "Course span")
                             Box(
                                 modifier = Modifier
-                                    .offset(columnX + laneWidth * lane, periodHeight * (course.startPeriod - 1))
-                                    .width(laneWidth)
-                                    .height(periodHeight * span)
+                                    .offset { IntOffset(x.value.roundToPx(), y.value.roundToPx()) }
+                                    .width(w.value)
+                                    .height(h.value)
                                     .padding(1.5.dp),
                             ) {
                                 CourseSource(
@@ -1884,7 +2027,13 @@ internal fun WeekTimetableCard(
                                     WeekCourseBlock(
                                         course, name, swatches.getValue(seed), span, if (stacked) conflicts else 0,
                                         name in notedCourseNames,
-                                        onCourse, Modifier.fillMaxSize().then(cellSharedMod),
+                                        onCourse, Modifier.fillMaxSize()
+                                            .modeCourseBounds(
+                                                sharedTransitionScope,
+                                                modeVisibility.takeIf { course.dayOfWeek == morphDay },
+                                                course,
+                                            )
+                                            .then(cellSharedMod),
                                     )
                                 }
                             }

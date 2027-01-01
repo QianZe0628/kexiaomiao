@@ -1,5 +1,7 @@
 package cn.edu.haust.campusassistant.ui
 
+import cn.edu.haust.campusassistant.feature.home.offsetAfterDrawerDrag
+import cn.edu.haust.campusassistant.feature.home.drawerPreviewOffset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -83,6 +85,17 @@ class CampusMapTest {
             assertFalse(shouldOpenDrawer(true, 30*scale, 800*scale, 590*scale, scale))
             assertTrue(shouldOpenDrawer(true, 180*scale, 800*scale, -600*scale, scale))
         }
+    }
+
+    @Test fun drawerOvershootCompressesAndReversesImmediately() {
+        val first = offsetAfterDrawerDrag(4f, -14f, 800f, 24f)
+        val deeper = offsetAfterDrawerDrag(first, -35f, 800f, 24f)
+        assertTrue(first in -10f..0f)
+        assertTrue(deeper > -24f && deeper < first)
+        assertTrue(offsetAfterDrawerDrag(deeper, 5f, 800f, 24f) > deeper)
+        assertEquals(0f, offsetAfterDrawerDrag(4f, -14f, 800f, 0f), 0f)
+        assertEquals(800f, offsetAfterDrawerDrag(790f, 35f, 800f, 24f), 0f)
+        assertEquals(112f, drawerPreviewOffset(0f, 800f, .5f), .001f)
     }
 
     @Test fun largeTextDetailAndNavigation() {

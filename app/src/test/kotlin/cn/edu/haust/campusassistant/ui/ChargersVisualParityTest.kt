@@ -213,6 +213,29 @@ class ChargersVisualParityTest {
     }
 
     @Test
+    fun stationRefreshFailureKeepsCachedRows() {
+        val ready = sampleState()
+        var state by mutableStateOf(ready)
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = false) {
+                ChargersContent(state = state)
+            }
+        }
+        composeRule.onNodeWithText("乾园8号楼").assertIsDisplayed()
+        composeRule.runOnIdle { state = ready.copy(refreshing = true) }
+        composeRule.onNodeWithText("乾园8号楼").assertExists()
+        composeRule.runOnIdle {
+            state = ready.copy(snapshot = ready.snapshot.copy(error = "测试刷新失败", localCache = true))
+        }
+        composeRule.onNodeWithText("测试刷新失败，当前显示本机离线缓存。").assertIsDisplayed()
+        composeRule.onNodeWithText("乾园8号楼").assertExists()
+        composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chargers_refresh_cached.png")
+        composeRule.runOnIdle { state = ready }
+        composeRule.onNodeWithText("测试刷新失败，当前显示本机离线缓存。").assertDoesNotExist()
+        composeRule.onNodeWithText("乾园8号楼").assertIsDisplayed()
+    }
+
+    @Test
     fun switchingSitesKeepsEachStationsDevicesUntilExitCompletes() {
         val first = sampleState(withDetail = true)
         val detail = checkNotNull(first.siteDetail)

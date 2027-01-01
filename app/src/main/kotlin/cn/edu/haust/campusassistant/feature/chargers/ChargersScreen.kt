@@ -1,5 +1,20 @@
 package cn.edu.haust.campusassistant.feature.chargers
 
+import cn.edu.haust.campusassistant.core.designsystem.MotionDurations
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatusBar
+import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatus
+import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
+import cn.edu.haust.campusassistant.core.designsystem.LocalVisualEffectMode
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
@@ -72,7 +87,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -409,7 +423,7 @@ fun ChargersScreen(
         state = state,
         bottomPadding = bottomPadding,
         onRefresh = {
-            viewModel.refresh(poll = false)
+            viewModel.refresh(userInitiated = true)
             scope.launch { viewModel.pollWatches() }
         },
         onRefreshSite = viewModel::refreshSiteDetail,
@@ -880,54 +894,39 @@ private fun ChargersPage(
             }
 
             item(key = "campus_filter") {
-                LiquidSegmentedControl(
-                    items = ChargerCampus.entries.map { it.label },
-                    selectedIndex = campus.ordinal,
-                    onSelect = { index ->
-                        val next = ChargerCampus.entries[index]
-                        campus = next
-                        next.mapCampus?.let { onSelectCampus?.invoke(it) }
-                        preferences.edit().putString("campus", campus.name).apply()
-                        val campusKey = when (next) {
-                            ChargerCampus.KAIYUAN -> "kaiyuan"
-                            ChargerCampus.XIYUAN -> "xiyuan"
-                            ChargerCampus.ALL -> "all"
-                        }
-                        onTrackCampusSwitch?.invoke(campusKey)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            if (state.refreshing) {
-                item(key = "loading_bar") {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
-                        color = iris.iris,
-                        trackColor = iris.chip,
-                    )
-                }
-            }
-
-            if (snap.error != null || snap.stale) {
-                item(key = "cache_notice") {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = busy.copy(alpha = 0.14f),
-                        border = BorderStroke(0.8.dp, busy.copy(alpha = 0.3f)),
+                Column {
+                    LiquidSegmentedControl(
+                        items = ChargerCampus.entries.map { it.label },
+                        selectedIndex = campus.ordinal,
+                        onSelect = { index ->
+                            val next = ChargerCampus.entries[index]
+                            campus = next
+                            next.mapCampus?.let { onSelectCampus?.invoke(it) }
+                            preferences.edit().putString("campus", campus.name).apply()
+                            val campusKey = when (next) {
+                                ChargerCampus.KAIYUAN -> "kaiyuan"
+                                ChargerCampus.XIYUAN -> "xiyuan"
+                                ChargerCampus.ALL -> "all"
+                            }
+                            onTrackCampusSwitch?.invoke(campusKey)
+                        },
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = when {
-                                snap.localCache && snap.rows.isNotEmpty() -> "${snap.error ?: "刷新失败"}，当前显示本机离线缓存。"
-                                snap.error != null -> snap.error
+                    )
+                    val unavailable = snap.error
+                    val status = when {
+                        state.refreshing -> IrisRefreshStatus.Syncing
+                        unavailable != null || snap.stale -> IrisRefreshStatus.Notice(
+                            when {
+                                snap.localCache && snap.rows.isNotEmpty() ->
+                                    "${unavailable ?: "刷新失败"}，当前显示本机离线缓存。"
+                                unavailable != null -> unavailable
                                 else -> "部分平台采集延迟，当前显示服务端上次同步数据。"
                             },
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = iris.body,
                         )
+                        state.refreshSucceeded -> IrisRefreshStatus.Success("充电桩数据已更新")
+                        else -> IrisRefreshStatus.Hidden
                     }
+                    IrisRefreshStatusBar(status, noticeColor = busy, topPadding = 11.dp)
                 }
             }
 
@@ -1627,6 +1626,24 @@ private fun StationCard(
         occupancy >= 90 -> busy
         else -> idle
     }
+    val reduceMotion = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
+    val occupancyFill = animateFloatAsState(
+        occupancy / 100f, if (reduceMotion) snap() else tween(MotionDurations.Data), label = "Station occupancy",
+    )
+    val meterColor = animateColorAsState(
+        occupancyColor, if (reduceMotion) snap() else tween(MotionDurations.Color), label = "Station meter color",
+    )
+    val favoriteScale = remember(row.key) { Animatable(1f) }
+    var previousFavorite by remember(row.key) { mutableStateOf(favorited) }
+    LaunchedEffect(favorited, reduceMotion) {
+        val changed = previousFavorite != favorited
+        previousFavorite = favorited
+        if (reduceMotion) favoriteScale.snapTo(1f)
+        else if (changed) {
+            favoriteScale.animateTo(if (favorited) 1.25f else 0.84f, tween(75))
+            favoriteScale.animateTo(1f, SleepDownMotionSpecs.release)
+        }
+    }
     val orange = Color(0xFFFF9500)
     val shape = CouiShape(20.dp, 2.5f)
     val watchLoading = watchBusyKey == row.key
@@ -1744,16 +1761,17 @@ private fun StationCard(
 
                 // Occupancy progress bar + meta row
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Box(Modifier.fillMaxWidth().height(6.dp).background(iris.chip, CircleShape)) {
-                        if (occupancy > 0) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth(occupancy / 100f)
-                                    .fillMaxHeight()
-                                    .background(occupancyColor, CircleShape),
-                            )
-                        }
-                    }
+                    Box(
+                        Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(iris.chip)
+                            .drawBehind {
+                                val width = size.width * occupancyFill.value.coerceIn(0f, 1f)
+                                if (width > 0f) drawRoundRect(
+                                    color = meterColor.value,
+                                    size = Size(width, size.height),
+                                    cornerRadius = CornerRadius(size.height / 2f),
+                                )
+                            },
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1804,7 +1822,10 @@ private fun StationCard(
                         imageVector = if (favorited) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = null,
                         tint = if (favorited) orange else iris.slate,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(14.dp).graphicsLayer {
+                            scaleX = favoriteScale.value
+                            scaleY = favoriteScale.value
+                        },
                     )
                     Text(
                         text = if (favorited) "已收藏" else "收藏站点",
@@ -1933,6 +1954,7 @@ internal fun DevicePortCard(
     val fault = chargerFaultInk()
     val muted = Color(0xFF8E8E93)
     val connectors = device.connectors.orEmpty()
+    val reduceMotion = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
     val free = device.freePorts ?: connectors.count { it.status == "AVAILABLE" }
     val total = device.totalPorts ?: connectors.size
     val rec = remember(connectors) { ChargerCore.recommendPort(connectors) }
@@ -2032,6 +2054,20 @@ internal fun DevicePortCard(
                                     val fillRatio = if (isCharging) {
                                         (ChargerCore.capProgress(c.elapsedMinutes) / 100f).coerceIn(0.15f, 1f)
                                     } else 1f
+                                    val paintedColor = animateColorAsState(
+                                        barColor, if (reduceMotion) snap() else tween(MotionDurations.Color), label = "Connector state",
+                                    )
+                                    val paintedFill = animateFloatAsState(
+                                        fillRatio, if (reduceMotion) snap() else tween(MotionDurations.Data), label = "Connector duration",
+                                    )
+                                    val releaseHalo = remember(siteKey, device.stationId, c.connectorId) { Animatable(0f) }
+                                    var wasFree by remember(siteKey, device.stationId, c.connectorId) { mutableStateOf(isFree) }
+                                    LaunchedEffect(isFree, reduceMotion) {
+                                        val becameFree = isFree && !wasFree
+                                        wasFree = isFree
+                                        releaseHalo.snapTo(if (becameFree && !reduceMotion) 1f else 0f)
+                                        if (becameFree && !reduceMotion) releaseHalo.animateTo(0f, tween(420))
+                                    }
                                     val statusText = when (statusUpper) {
                                         "AVAILABLE" -> "空闲"
                                         "CHARGING" -> "充电中"
@@ -2069,9 +2105,21 @@ internal fun DevicePortCard(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .fillMaxHeight(fillRatio)
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(barColor),
+                                                    .fillMaxHeight()
+                                                    .drawBehind {
+                                                        val h = size.height * paintedFill.value.coerceIn(0f, 1f)
+                                                        drawRoundRect(
+                                                            color = paintedColor.value,
+                                                            topLeft = Offset(0f, size.height - h),
+                                                            size = Size(size.width, h),
+                                                            cornerRadius = CornerRadius(4.dp.toPx()),
+                                                        )
+                                                        val halo = releaseHalo.value
+                                                        if (halo > 0f) drawCircle(
+                                                            color = Color.White.copy(alpha = 0.36f * halo),
+                                                            radius = size.height * (0.12f + (1f - halo) * 0.6f),
+                                                        )
+                                                    },
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 if (isFault || isOffline) {
