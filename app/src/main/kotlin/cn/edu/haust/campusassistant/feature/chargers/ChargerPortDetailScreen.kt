@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -168,13 +167,6 @@ internal fun ChargerPortDetailScreen(
     var showPromotedGuide by remember { mutableStateOf(false) }
 
     val modalOpen = showPermissionGuide || showSubscribedGuide || showPromotedGuide
-    BackHandler(enabled = modalOpen) {
-        when {
-            showPermissionGuide -> showPermissionGuide = false
-            showSubscribedGuide -> showSubscribedGuide = false
-            showPromotedGuide -> showPromotedGuide = false
-        }
-    }
 
     val cid = connector.connectorId.trim()
     val statusUpper = connector.status.uppercase(Locale.ROOT)
@@ -236,14 +228,14 @@ internal fun ChargerPortDetailScreen(
     }
 
     val heroSharedMod = Modifier.sharedDetailBounds(
-        sharedTransitionScope, animatedVisibilityScope, "charger_port_${device.stationId}_$cid",
+        sharedTransitionScope, animatedVisibilityScope, "charger_port_${row.key}_${device.stationId}_$cid",
     )
 
     PredictiveBackContainer(
         enabled = predictiveBackEnabled && !modalOpen,
         onBack = onBack,
         modifier = Modifier.fillMaxSize().background(iris.ground),
-    ) { _ ->
+    ) {
         LiquidDetailScaffold(
             title = pageTitle,
             subtitle = "${device.stationId} · ${cid.ifBlank { "?" }} 号口",

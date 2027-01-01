@@ -156,6 +156,19 @@ import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Off-screen pager entries stay composed. Only the visible, uncovered tab can own back. */
+internal class TabBackPolicy(
+    tab: AppTab,
+    covered: Boolean,
+    chargerDetailOpen: Boolean,
+    profileDetailOpen: Boolean,
+) {
+    val chargerBackEnabled = tab == AppTab.CHARGERS && !covered
+    val profileBackEnabled = tab == AppTab.PROFILE && !covered
+    val detailVisible = (tab == AppTab.CHARGERS && chargerDetailOpen) || (tab == AppTab.PROFILE && profileDetailOpen)
+    val returnHomeEnabled = tab != AppTab.HOME && !covered && !detailVisible
+}
+
 internal enum class ShellRouteTarget {
     HOME,
     STUDY,
@@ -232,6 +245,7 @@ fun MainShellScreen(
             AppShortcutsManager.reportUsed(dauContext, AppShortcutsManager.ROUTE_CHARGERS)
         }
     }
+    var chargerDetailOpen by remember { mutableStateOf(false) }
     var profileDetailOpen by remember { mutableStateOf(false) }
     val profileDetailVisible = profileDetailOpen && pager.currentPage == AppTab.PROFILE.ordinal
     val hardwareAccelerated = LocalView.current.isHardwareAccelerated
@@ -431,6 +445,12 @@ fun MainShellScreen(
     val anySubpageOpen = showMap || showClassrooms || showNotices || showElectricity ||
         showSchedule || showAcademics || showFitness || showFood || showParcels || showMentors ||
         showFocus || showAssistant || showElectives || showEvaluation || showGuide || showDiagnostics
+    val tabBack = TabBackPolicy(
+        tab = tabs[pager.currentPage],
+        covered = anySubpageOpen || showOnboarding || login.visible || showNewYearSplash || webAuth != null || update.promptVisible,
+        chargerDetailOpen = chargerDetailOpen,
+        profileDetailOpen = profileDetailOpen,
+    )
     val homeTabActive = pager.currentPage == AppTab.HOME.ordinal
     LaunchedEffect(winter, homeTabActive, anySubpageOpen, showOnboarding, login.visible) {
         onWinterHeroVisibilityChange(winter && homeTabActive && !anySubpageOpen && !showOnboarding && !login.visible)
@@ -526,7 +546,7 @@ fun MainShellScreen(
                     modifier = Modifier.fillMaxSize().then(if (useSideRail) Modifier.nestedScroll(autoHideRailConnection) else Modifier),
                     beyondViewportPageCount = tabs.size - 1,
                     key = { tabs[it].name },
-                    userScrollEnabled = (winter || pager.currentPage != AppTab.HOME.ordinal) && !profileDetailVisible,
+                    userScrollEnabled = (winter || pager.currentPage != AppTab.HOME.ordinal) && !tabBack.detailVisible,
                 ) { page ->
                     Box(
                         Modifier
@@ -733,6 +753,8 @@ fun MainShellScreen(
                         )
                     }
                     AppTab.CHARGERS -> ChargersScreen(
+                        onDetailVisibilityChange = { chargerDetailOpen = it },
+                        detailBackEnabled = tabBack.chargerBackEnabled,
                         selectedCampus = selectedCampus,
                         onSelectCampus = viewModel::setSelectedCampus,
                         bottomPadding = bottomPadding,
@@ -817,7 +839,7 @@ fun MainShellScreen(
                             onRefreshData = viewModel::refresh,
                             onDiagnostics = { showDiagnostics = true },
                             onDetailVisibilityChange = { profileDetailOpen = it },
-                            detailBackEnabled = pager.currentPage == AppTab.PROFILE.ordinal && !anySubpageOpen && !showOnboarding,
+                            detailBackEnabled = tabBack.profileBackEnabled,
                         )
                     }
                 }
@@ -827,9 +849,7 @@ fun MainShellScreen(
             }
         }
         // 在非首页 Tab 按返回键时平滑回到首页（若从校园工具箱进入则保留工具箱展开状态），而不是直接退出应用
-        BackHandler(
-            enabled = pager.currentPage != AppTab.HOME.ordinal && !anySubpageOpen && !profileDetailVisible && !showOnboarding && !login.visible,
-        ) {
+        BackHandler(enabled = tabBack.returnHomeEnabled) {
             programmaticTabTarget = AppTab.HOME.ordinal
             tabWaveJob?.cancel()
             tabWaveJob = scope.launch { tabWaveMotion.animateTo(AppTab.HOME.ordinal) }

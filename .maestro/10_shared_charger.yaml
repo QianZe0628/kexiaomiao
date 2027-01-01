@@ -12,7 +12,7 @@ appId: ${APP_ID}
 - tapOn: "${PORT} 号口，.*"
 - waitForAnimationToEnd
 - assertVisible: "刷新插口详情"
-- tapOn: "返回"
+- back
 - waitForAnimationToEnd
 - assertNotVisible: "刷新插口详情"
 - assertVisible: "刷新站点"
@@ -20,3 +20,4 @@ appId: ${APP_ID}
 - waitForAnimationToEnd
 - assertNotVisible: "刷新站点"
 - assertVisible: "充电桩"
+- assertVisible: "${SITE}"

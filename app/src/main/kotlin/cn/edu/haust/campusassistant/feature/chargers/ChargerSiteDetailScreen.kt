@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -128,7 +127,6 @@ internal fun ChargerSiteDetailScreen(
     val activeLive by ChargeLiveIslandController.activeTarget.collectAsStateWithLifecycle()
     LaunchedEffect(context) { ChargeLiveIslandController.loadTarget(context) }
 
-    BackHandler(enabled = zoomedNoticeImage != null) { zoomedNoticeImage = null }
 
     val allConnectors = remember(detail) { detail?.devices?.flatMap { it.connectors.orEmpty() }.orEmpty() }
     val totalCount = detail?.totalPorts ?: row.totalPorts
@@ -186,7 +184,7 @@ internal fun ChargerSiteDetailScreen(
         enabled = predictiveBackEnabled && zoomedNoticeImage == null,
         onBack = onBack,
         modifier = Modifier.fillMaxSize().background(iris.ground),
-    ) { _ ->
+    ) {
         LiquidDetailScaffold(
             title = row.name,
             subtitle = subtitleText,
@@ -553,6 +551,7 @@ internal fun ChargerSiteDetailScreen(
                         } else {
                             items(visibleDevices, key = { "${it.provider}|${it.stationId}" }) { device ->
                                 DevicePortCard(
+                                    siteKey = row.key,
                                     device = device,
                                     activeLive = activeLive,
                                     sharedTransitionScope = sharedTransitionScope,

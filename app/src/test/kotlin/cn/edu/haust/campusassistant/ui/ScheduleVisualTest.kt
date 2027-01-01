@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -144,11 +145,19 @@ class ScheduleVisualTest {
             }
         }
         rule.onNode(hasText("日") and hasClickAction()).performClick()
-        val next = rule.onNodeWithText("化学实验")
+        val next = rule.onNode(hasText("化学实验") and hasAnyAncestor(hasScrollToIndexAction()))
         val before = next.fetchSemanticsNode().boundsInRoot.top
         rule.onNodeWithText("流体力学").performClick()
         rule.onNodeWithText("同一时段还有 1 门课").assertIsDisplayed()
-        rule.onNodeWithText("定位楼栋").performScrollTo().performClick()
+        val locate = rule.onNodeWithText("定位楼栋").performScrollTo()
+        rule.mainClock.autoAdvance = false
+        locate.performClick()
+        repeat(10) {
+            rule.mainClock.advanceTimeByFrame()
+            rule.waitForIdle()
+        }
+        assertEquals(before, next.fetchSemanticsNode().boundsInRoot.top, 1f)
+        rule.mainClock.autoAdvance = true
         rule.onNodeWithText("流体力学").assertIsDisplayed()
         assertEquals(before, next.fetchSemanticsNode().boundsInRoot.top, 1f)
     }
