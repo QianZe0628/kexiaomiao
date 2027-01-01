@@ -35,6 +35,7 @@ import cn.edu.haust.campusassistant.core.designsystem.LocalVisualEffectMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
@@ -463,6 +464,7 @@ fun ScheduleScreen(
     val weekPager = key(username) { rememberPagerState(initialPage = referenceWeek - 1) { 20 } }
     var weekNavigation by remember(weekPager) { mutableStateOf<Job?>(null) }
     var currentWeekPulse by remember(weekPager) { mutableStateOf(0) }
+    var weekGridMounted by remember(weekPager) { mutableStateOf(false) }
     val latestReferenceWeek by rememberUpdatedState(referenceWeek)
     val latestCalendarWeekView by rememberUpdatedState(weekView)
     val latestFollowCurrentWeek by rememberUpdatedState(followCurrentWeek)
@@ -485,13 +487,16 @@ fun ScheduleScreen(
         followCurrentWeek = page == referenceWeek - 1
         if (resetDay) selectedDay = null
         weeksOpen = false
-        weekNavigation = if (latestCalendarWeekView && !reducedMotion) {
+        val canAnimateWeek = latestCalendarWeekView && weekGridMounted &&
+            weekPager.layoutInfo.visiblePagesInfo.isNotEmpty() && !reducedMotion
+        weekNavigation = if (canAnimateWeek) {
             weekScope.launch {
                 weekPager.animateScrollToPage(page, animationSpec = SleepDownMotionSpecs.spatialSpring)
                 if (resetDay) currentWeekPulse++
             }
         } else {
-            // Day view has no measured HorizontalPager. Update its selection without waiting for layout.
+            // The week grid is absent in day view, on an empty account, or outside the lazy list viewport.
+            // Update its selected page without waiting for a pager layout.
             weekPager.requestScrollToPage(page)
             null
         }
@@ -803,6 +808,10 @@ fun ScheduleScreen(
                     }
                 } else if (hasScheduleContent) {
                     item(key = "grid", contentType = "grid") {
+                        DisposableEffect(weekPager) {
+                            weekGridMounted = true
+                            onDispose { weekGridMounted = false }
+                        }
                         HorizontalPager(
                             state = weekPager,
                             modifier = Modifier.fillMaxWidth().testTag("schedule-week-pager"),
