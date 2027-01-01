@@ -1,5 +1,9 @@
 package cn.edu.haust.campusassistant.feature.chargers
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
+import cn.edu.haust.campusassistant.core.designsystem.LocalDetailMotion
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -19,11 +23,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -128,6 +129,8 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
+import cn.edu.haust.campusassistant.core.designsystem.SharedDetailLayout
+import cn.edu.haust.campusassistant.core.designsystem.sharedDetailBounds
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.data.ChargeAdStage
 import cn.edu.haust.campusassistant.data.ChargeTrackEventName
@@ -317,6 +320,8 @@ fun ChargersScreen(
     onOpenMap: (MapCampusId) -> Unit,
     onLocateStation: (campus: MapCampusId, buildingName: String) -> Unit = { campus, _ -> onOpenMap(campus) },
     viewModel: ChargersViewModel = hiltViewModel(),
+    onDetailVisibilityChange: (Boolean) -> Unit = {},
+    detailBackEnabled: Boolean = true,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -397,6 +402,8 @@ fun ChargersScreen(
     }
 
     ChargersPage(
+        onDetailVisibilityChange = onDetailVisibilityChange,
+        detailBackEnabled = detailBackEnabled,
         selectedCampus = selectedCampus,
         onSelectCampus = onSelectCampus,
         state = state,
@@ -508,8 +515,12 @@ fun ChargersContent(
     onOpenMap: () -> Unit = {},
     onAnnouncementExposed: ((ChargerAnnouncement, Int) -> Unit)? = null,
     onAnnouncementClick: ((ChargerAnnouncement, Int) -> Unit)? = null,
+    onDetailVisibilityChange: (Boolean) -> Unit = {},
+    detailBackEnabled: Boolean = true,
 ) {
     ChargersPage(
+        onDetailVisibilityChange = onDetailVisibilityChange,
+        detailBackEnabled = detailBackEnabled,
         selectedCampus = selectedCampus,
         onSelectCampus = onSelectCampus,
         state = state,
@@ -531,6 +542,15 @@ fun ChargersContent(
         onAnnouncementExposed = onAnnouncementExposed,
         onAnnouncementClick = onAnnouncementClick,
     )
+}
+
+// Owned by the AnimatedContent entry. A closing entry keeps its last committed data,
+// and Compose releases it when the exit finishes, even after a rapid station switch.
+@Composable
+private fun <T : Any> retainDetail(key: ChargerNavKey, matching: T?): T? {
+    var previous by remember(key) { mutableStateOf(matching) }
+    if (matching != null) SideEffect { previous = matching }
+    return matching ?: previous
 }
 
 private sealed interface ChargerNavKey {
@@ -571,6 +591,8 @@ private fun ChargersPage(
     onTrackProviderJump: ((ChargerSiteRow, String?) -> Unit)? = null,
     onAnnouncementExposed: ((ChargerAnnouncement, Int) -> Unit)? = null,
     onAnnouncementClick: ((ChargerAnnouncement, Int) -> Unit)? = null,
+    onDetailVisibilityChange: (Boolean) -> Unit = {},
+    detailBackEnabled: Boolean = true,
 ) {
     val iris = IrisKeepsake.palette
     val idle = chargerIdleInk()
@@ -658,32 +680,55 @@ private fun ChargersPage(
         else -> ChargerNavKey.List
     }
 
-    SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = navKey,
+    val reportVisibility by rememberUpdatedState(onDetailVisibilityChange)
+    if (activeSite != null) DisposableEffect(Unit) {
+        reportVisibility(true)
+        onDispose { reportVisibility(false) }
+    }
+    val backTarget = if (navKey is ChargerNavKey.Port) ChargerNavKey.Site(navKey.siteKey) else ChargerNavKey.List
+    SharedDetailLayout(
+        target = navKey,
+        backEnabled = detailBackEnabled,
+        backTarget = backTarget,
+        depth = { key ->
+            when (key) {
+                ChargerNavKey.List -> 0
+                is ChargerNavKey.Site -> 1
+                is ChargerNavKey.Port -> 2
+            }
+        },
+        onBack = {
+            selectedPort = null
+            if (navKey is ChargerNavKey.Site) onCloseSite()
+        },
+    ) { navTransition ->
+        val motion = LocalDetailMotion.current
+        navTransition.AnimatedContent(
             contentKey = { it.key },
             transitionSpec = {
-                fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+                motion.pageEnter togetherWith motion.pageExit
             },
-            label = "Chargers shared transition",
         ) { currentKey ->
             when (currentKey) {
                 is ChargerNavKey.Port -> {
-                    if (activeSite != null && activePortSnapshot != null) {
+                    val site = retainDetail(currentKey, activeSite?.takeIf { it.key == currentKey.siteKey })
+                    val port = retainDetail(currentKey, activePortSnapshot?.takeIf { currentKey == navKey })
+                    if (site != null && port != null) {
                         val portKey = ChargerCore.notifyPortKeyOf(
-                            activeSite.provider,
-                            activePortSnapshot.first.stationId,
-                            activePortSnapshot.second.connectorId,
+                            site.provider,
+                            port.first.stationId,
+                            port.second.connectorId,
                         )
                         ChargerPortDetailScreen(
-                            row = activeSite,
-                            device = activePortSnapshot.first,
-                            connector = activePortSnapshot.second,
+                            row = site,
+                            device = port.first,
+                            connector = port.second,
                             portWatched = portKey in state.watched,
                             watchBusy = state.watchBusyKey == portKey,
                             bottomPadding = bottomPadding,
-                            sharedTransitionScope = this@SharedTransitionLayout,
+                            sharedTransitionScope = this@SharedDetailLayout,
                             animatedVisibilityScope = this@AnimatedContent,
+                            predictiveBackEnabled = false,
                             onRefresh = {
                                 haptics.perform(HapticKind.TICK)
                                 onRefreshSite()
@@ -691,55 +736,58 @@ private fun ChargersPage(
                             onTogglePortWatch = onTogglePortWatch?.let { toggle ->
                                 {
                                     haptics.perform(HapticKind.CONFIRM)
-                                    toggle(activeSite, activePortSnapshot.first.stationId, activePortSnapshot.second.connectorId)
+                                    toggle(site, port.first.stationId, port.second.connectorId)
                                 }
                             },
-                            onJumpMiniProgram = { onTrackProviderJump?.invoke(activeSite, activePortSnapshot.first.stationId) },
+                            onJumpMiniProgram = { onTrackProviderJump?.invoke(site, port.first.stationId) },
                             onBack = { selectedPort = null },
                         )
                     }
                 }
                 is ChargerNavKey.Site -> {
-                    if (activeSite != null) {
+                    val snapshot = retainDetail(currentKey, state.takeIf { activeSite?.key == currentKey.siteKey })
+                    val site = snapshot?.selectedSite
+                    if (site != null) {
                         ChargerSiteDetailScreen(
-                            row = activeSite,
-                            detail = state.siteDetail,
-                            loading = state.siteDetailLoading,
-                            error = state.siteDetailError,
-                            favorited = activeSite.key in favKeys,
-                            watched = activeSite.key in state.watched,
-                            watchBusy = state.watchBusyKey != null,
-                            watchLoading = state.watchBusyKey == activeSite.key,
+                            row = site,
+                            detail = snapshot.siteDetail,
+                            loading = snapshot.siteDetailLoading,
+                            error = snapshot.siteDetailError,
+                            favorited = site.key in favKeys,
+                            watched = site.key in snapshot.watched,
+                            watchBusy = snapshot.watchBusyKey != null,
+                            watchLoading = snapshot.watchBusyKey == site.key,
                             siteNoticeText = siteNoticeText,
-                            siteContent = state.appConfig?.siteContentFor(activeSite.provider),
+                            siteContent = snapshot.appConfig?.siteContentFor(site.provider),
                             bottomPadding = bottomPadding,
-                            sharedTransitionScope = this@SharedTransitionLayout,
+                            sharedTransitionScope = this@SharedDetailLayout,
                             animatedVisibilityScope = this@AnimatedContent,
+                            predictiveBackEnabled = false,
                             onToggleFavorite = {
                                 haptics.perform(HapticKind.CONFIRM)
-                                onToggleFavorite(activeSite.key)
+                                onToggleFavorite(site.key)
                             },
                             onToggleWatch = {
                                 haptics.perform(HapticKind.CONFIRM)
-                                onToggleWatch(activeSite)
+                                onToggleWatch(site)
                             },
                             onLocateMap = {
                                 selectedPort = null
                                 onCloseSite()
-                                onLocateStation(activeSite)
+                                onLocateStation(site)
                             },
-                            onShare = { shareStation(context, activeSite, snap.localCache || snap.stale) },
+                            onShare = { shareStation(context, site, snap.localCache || snap.stale) },
                             onRetry = {
                                 haptics.perform(HapticKind.TICK)
                                 onRefreshSite()
                             },
                             onOpenPort = { device, connector ->
                                 haptics.perform(HapticKind.CLICK)
-                                onTrackPortView?.invoke(activeSite, device, connector)
+                                onTrackPortView?.invoke(site, device, connector)
                                 selectedPort = device to connector
                             },
                             onJumpMiniProgram = {
-                                onTrackProviderJump?.invoke(activeSite, state.siteDetail?.devices?.firstOrNull()?.stationId)
+                                onTrackProviderJump?.invoke(site, snapshot.siteDetail?.devices?.firstOrNull()?.stationId)
                             },
                             onBack = {
                                 selectedPort = null
@@ -1164,7 +1212,7 @@ private fun ChargersPage(
                         favorited = row.key in favKeys,
                         watched = row.key in state.watched,
                         watchBusyKey = state.watchBusyKey,
-                        sharedTransitionScope = this@SharedTransitionLayout,
+                        sharedTransitionScope = this@SharedDetailLayout,
                         animatedVisibilityScope = this@AnimatedContent,
                         onClick = {
                             haptics.perform(HapticKind.CLICK)
@@ -1525,7 +1573,11 @@ internal fun chargerProviderColor(provider: String): Color {
 }
 
 @Composable
-internal fun ProviderTag(provider: String, providerName: String) {
+internal fun ProviderTag(
+    provider: String,
+    providerName: String,
+    modifier: Modifier = Modifier,
+) {
     val iris = IrisKeepsake.palette
     val (bg, fg) = when (provider) {
         "zzsx" -> chargerIdleInk().copy(alpha = 0.14f) to chargerIdleInk()
@@ -1535,7 +1587,7 @@ internal fun ProviderTag(provider: String, providerName: String) {
         else -> iris.chip to iris.slate
     }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .background(bg)
             .padding(horizontal = 8.dp, vertical = 2.dp),
@@ -1578,14 +1630,12 @@ private fun StationCard(
     val orange = Color(0xFFFF9500)
     val shape = CouiShape(20.dp, 2.5f)
     val watchLoading = watchBusyKey == row.key
-    val sharedMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
-        with(sharedTransitionScope) {
-            Modifier.sharedBounds(
-                sharedContentState = rememberSharedContentState(key = "charger_site_card_${row.key}"),
-                animatedVisibilityScope = animatedVisibilityScope,
-            )
-        }
-    } else Modifier
+    val sharedMod = Modifier.sharedDetailBounds(
+        sharedTransitionScope, animatedVisibilityScope, "charger_site_card_${row.key}",
+    )
+    val providerSharedMod = Modifier.sharedDetailBounds(
+        sharedTransitionScope, animatedVisibilityScope, "charger_provider_${row.key}", badge = true,
+    )
 
     IrisCard(modifier = Modifier.fillMaxWidth().then(sharedMod), shape = shape) {
         Column(Modifier.fillMaxWidth().clip(shape)) {
@@ -1603,7 +1653,7 @@ private fun StationCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ProviderTag(row.provider, row.providerName)
+                    ProviderTag(row.provider, row.providerName, modifier = providerSharedMod)
                     Text(
                         text = row.name,
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
@@ -1870,6 +1920,7 @@ internal fun shareStation(context: Context, row: ChargerSiteRow, cached: Boolean
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun DevicePortCard(
+    siteKey: String,
     device: ChargerStationItem,
     activeLive: ChargeLiveIslandController.LiveTarget? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -1988,16 +2039,11 @@ internal fun DevicePortCard(
                                         "OFFLINE" -> "离线"
                                         else -> "状态未知"
                                     }
-                                    val portSharedMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
-                                        with(sharedTransitionScope) {
-                                            Modifier.sharedBounds(
-                                                sharedContentState = rememberSharedContentState(
-                                                    key = "charger_port_${device.stationId}_${c.connectorId.trim()}",
-                                                ),
-                                                animatedVisibilityScope = animatedVisibilityScope,
-                                            )
-                                        }
-                                    } else Modifier
+                                    val portSharedMod = Modifier.sharedDetailBounds(
+                                        sharedTransitionScope, animatedVisibilityScope,
+                                        "charger_port_${siteKey}_${device.stationId}_${c.connectorId.trim()}",
+                                        clipShape = RoundedCornerShape(6.dp),
+                                    )
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)

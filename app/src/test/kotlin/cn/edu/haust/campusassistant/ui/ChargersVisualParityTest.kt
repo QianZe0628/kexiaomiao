@@ -1,20 +1,33 @@
 package cn.edu.haust.campusassistant.ui
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import cn.edu.haust.campusassistant.core.designsystem.AppTab
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.KeXiaoMiaoTheme
 import cn.edu.haust.campusassistant.data.ChargerSnapshot
 import cn.edu.haust.campusassistant.feature.chargers.ChargersContent
 import cn.edu.haust.campusassistant.feature.chargers.ChargersUiState
+import cn.edu.haust.campusassistant.feature.main.TabBackPolicy
 import cn.edu.haust.scraper.chargers.ChargerAppConfig
 import cn.edu.haust.scraper.chargers.ChargerConnector
 import cn.edu.haust.scraper.chargers.ChargerJump
@@ -23,6 +36,9 @@ import cn.edu.haust.scraper.chargers.ChargerSiteDetailResponse
 import cn.edu.haust.scraper.chargers.ChargerSiteRow
 import cn.edu.haust.scraper.chargers.ChargerStationItem
 import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -172,6 +188,113 @@ class ChargersVisualParityTest {
         composeRule.onNodeWithText("北侧区").assertIsDisplayed()
         composeRule.onNodeWithText("推荐 01 号").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("src/test/snapshots/images/chargers_detail_dark.png")
+    }
+
+    @Test
+    fun visitSiteAndPortThenReturnOneLevelAtATime() {
+        val list = sampleState()
+        val site = sampleState(withDetail = true)
+        var state by mutableStateOf(list)
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = false) {
+                ChargersContent(state = state, onOpenSite = { state = site }, onCloseSite = { state = list })
+            }
+        }
+        composeRule.onNodeWithText("乾园8号楼").performClick()
+        composeRule.onNodeWithText("QY8-01").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("03 号口，充电中", substring = true)
+            .performScrollTo().performClick()
+        composeRule.onNodeWithText("充电详情").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("返回").performClick()
+        composeRule.onNodeWithText("QY8-01").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("返回").performClick()
+        composeRule.onNodeWithText("乾园8号楼").assertIsDisplayed()
+        composeRule.onNodeWithText("充电详情").assertDoesNotExist()
+    }
+
+    @Test
+    fun switchingSitesKeepsEachStationsDevicesUntilExitCompletes() {
+        val first = sampleState(withDetail = true)
+        val detail = checkNotNull(first.siteDetail)
+        val other = first.copy(
+            selectedSite = checkNotNull(first.selectedSite).copy(key = "fixture-b", name = "乾园9号楼"),
+            siteDetail = detail.copy(devices = listOf(detail.devices.single().copy(stationId = "QY9-01"))),
+        )
+        var state by mutableStateOf(first)
+        composeRule.setContent {
+            KeXiaoMiaoTheme(darkTheme = false) { ChargersContent(state = state) }
+        }
+        composeRule.onNodeWithText("QY8-01").assertIsDisplayed()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnUiThread { state = other }
+        repeat(9) {
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithText("QY8-01").assertExists()
+        composeRule.onNodeWithText("QY9-01").assertExists()
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithText("QY8-01").assertDoesNotExist()
+        composeRule.onNodeWithText("QY9-01").assertIsDisplayed()
+    }
+
+    @Test
+    fun hiddenOrCoveredChargerPageCannotClaimBack() {
+        val hidden = TabBackPolicy(AppTab.RESOURCES, covered = false, chargerDetailOpen = true, profileDetailOpen = false)
+        assertFalse(hidden.chargerBackEnabled)
+        assertFalse(hidden.detailVisible)
+        assertTrue(hidden.returnHomeEnabled)
+        val covered = TabBackPolicy(AppTab.CHARGERS, covered = true, chargerDetailOpen = true, profileDetailOpen = false)
+        assertFalse(covered.chargerBackEnabled)
+        assertFalse(covered.returnHomeEnabled)
+    }
+
+    @Test
+    fun pagerBackClosesPortThenSiteBeforeHomeAndRetainsTheExitingDevice() {
+        val list = sampleState()
+        val site = sampleState(withDetail = true)
+        var state by mutableStateOf(site)
+        var homeRequests = 0
+        lateinit var dispatcher: OnBackPressedDispatcher
+        composeRule.setContent {
+            dispatcher = checkNotNull(LocalOnBackPressedDispatcherOwner.current).onBackPressedDispatcher
+            KeXiaoMiaoTheme(darkTheme = false) {
+                val tabs = AppTab.entries
+                val pager = rememberPagerState(initialPage = AppTab.CHARGERS.ordinal) { tabs.size }
+                var open by remember { mutableStateOf(false) }
+                val policy = TabBackPolicy(tabs[pager.currentPage], false, open, false)
+                HorizontalPager(pager, userScrollEnabled = !policy.detailVisible, beyondViewportPageCount = tabs.lastIndex) { page ->
+                    if (tabs[page] == AppTab.CHARGERS) ChargersContent(
+                        state = state,
+                        onCloseSite = { state = list },
+                        detailBackEnabled = policy.chargerBackEnabled,
+                        onDetailVisibilityChange = { open = it },
+                    )
+                }
+                // Same registration order as MainShellScreen, where the parent is registered last.
+                BackHandler(enabled = policy.returnHomeEnabled) { homeRequests++ }
+            }
+        }
+        composeRule.onNodeWithContentDescription("03 号口，充电中", substring = true).performScrollTo().performClick()
+        composeRule.onNodeWithText("充电详情").assertIsDisplayed()
+        composeRule.runOnIdle { dispatcher.onBackPressed() }
+        composeRule.onNodeWithText("QY8-01").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(0, homeRequests) }
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnUiThread { dispatcher.onBackPressed() }
+        repeat(10) {
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.waitForIdle()
+        }
+        composeRule.runOnUiThread {
+            assertEquals(list, state)
+            assertEquals(0, homeRequests)
+        }
+        composeRule.onNodeWithText("QY8-01").assertIsDisplayed()
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithText("QY8-01").assertDoesNotExist()
+        composeRule.runOnIdle { dispatcher.onBackPressed() }
+        composeRule.runOnIdle { assertEquals(1, homeRequests) }
     }
 
     @Test

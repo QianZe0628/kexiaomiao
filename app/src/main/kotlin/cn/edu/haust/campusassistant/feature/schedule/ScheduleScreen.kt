@@ -1,19 +1,19 @@
 package cn.edu.haust.campusassistant.feature.schedule
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.ui.graphics.Shape
+import cn.edu.haust.campusassistant.core.designsystem.LocalDetailMotion
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.Transition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
@@ -86,6 +86,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -115,7 +116,8 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuItem
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
-import cn.edu.haust.campusassistant.core.designsystem.PredictiveBackContainer
+import cn.edu.haust.campusassistant.core.designsystem.SharedDetailLayout
+import cn.edu.haust.campusassistant.core.designsystem.sharedDetailBounds
 import cn.edu.haust.campusassistant.core.designsystem.irisPress
 import cn.edu.haust.campusassistant.core.designsystem.readableInk
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
@@ -334,6 +336,9 @@ private fun CourseItem.slotKey(): String = Json.encodeToString(
     listOf(id, dayOfWeek.toString(), startPeriod.toString(), endPeriod.toString(), room, weeks.sorted().joinToString(",")),
 )
 
+private fun CourseItem.motionKey(weekView: Boolean) =
+    "schedule_${if (weekView) "grid" else "day"}_${rowKey()}"
+
 private fun readScheduleEdits(raw: String): ScheduleEdits = runCatching {
     if (raw.trimStart().startsWith("[")) ScheduleEdits(custom = Json.decodeFromString<List<CourseItem>>(raw))
     else Json.decodeFromString<ScheduleEdits>(raw)
@@ -449,7 +454,13 @@ fun ScheduleScreen(
         openSystemCalendar(context, course, today.weekDate(calendarStart, week, course.dayOfWeek))
     }
 
-    SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+    val selectedKey = remember(detail, weekView) { detail?.motionKey(weekView) }
+    SharedDetailLayout(
+        target = selectedKey,
+        backTarget = null,
+        depth = { if (it == null) 0 else 1 },
+        onBack = { detail = null },
+    ) { detailTransition ->
         Box(modifier = Modifier.fillMaxSize()) {
     LiquidDetailScaffold(
         title = "课表",
@@ -635,22 +646,25 @@ fun ScheduleScreen(
                         val isNext = !isLive && course == nextCourse
                         val overlapCount = remember(dayCourses, course) { dayCourses.count(course::overlaps) }
 
-                        DayCourseCard(
-                            course = course,
-                            cleanName = name,
-                            seedColor = seed,
-                            startText = startClock?.toString() ?: "第${course.startPeriod}节",
-                            endText = endClock?.toString() ?: "第${course.endPeriod}节",
-                            isLive = isLive,
-                            isNext = isNext,
-                            isEnded = isEnded,
-                            overlapCount = overlapCount,
-                            dark = dark,
-                            onClick = {
-                                haptics.perform(HapticKind.CLICK)
-                                detail = course
-                            },
-                        )
+                        CourseRowSource(this@SharedDetailLayout, detailTransition, course, false, dayCardShape) { shared ->
+                            DayCourseCard(
+                                modifier = Modifier.fillMaxWidth().then(shared),
+                                course = course,
+                                cleanName = name,
+                                seedColor = seed,
+                                startText = startClock?.toString() ?: "第${course.startPeriod}节",
+                                endText = endClock?.toString() ?: "第${course.endPeriod}节",
+                                isLive = isLive,
+                                isNext = isNext,
+                                isEnded = isEnded,
+                                overlapCount = overlapCount,
+                                dark = dark,
+                                onClick = {
+                                    haptics.perform(HapticKind.CLICK)
+                                    detail = course
+                                },
+                            )
+                        }
                     }
                 }
             } else if (hasScheduleContent) {
@@ -676,8 +690,8 @@ fun ScheduleScreen(
                             week = week,
                             dayCount = dayCount,
                             notedCourseNames = courseNotes.keys,
-                            sharedTransitionScope = this@SharedTransitionLayout,
-                            detailSlotKey = detail?.slotKey(),
+                            sharedTransitionScope = this@SharedDetailLayout,
+                            detailTransition = detailTransition,
                             onCourse = {
                                 haptics.perform(HapticKind.CLICK)
                                 detail = it
@@ -698,13 +712,15 @@ fun ScheduleScreen(
                     )
                 }
                 items(unscheduled, key = CourseItem::rowKey, contentType = { "other-course" }) { course ->
-                    IrisCard(Modifier.fillMaxWidth(), shape = courseShape, onClick = { detail = course }) {
-                        Text(
-                            text = cleanCourseName(course.name),
-                            modifier = Modifier.padding(14.dp),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = iris.ink,
-                        )
+                    CourseRowSource(this@SharedDetailLayout, detailTransition, course, weekView, courseShape) { shared ->
+                        IrisCard(Modifier.fillMaxWidth().then(shared), shape = courseShape, onClick = { detail = course }) {
+                            Text(
+                                text = cleanCourseName(course.name),
+                                modifier = Modifier.padding(14.dp),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = iris.ink,
+                            )
+                        }
                     }
                 }
             }
@@ -768,13 +784,15 @@ fun ScheduleScreen(
     }
 
     val activeDetail = detail
-    val activeDetailKey = remember(activeDetail, weekView) {
-        activeDetail?.let { "schedule_${if (weekView) "grid" else "day"}_${it.slotKey()}" }
-    }
-    AnimatedVisibility(
-        visible = activeDetail != null,
-        enter = fadeIn(tween(180)),
-        exit = fadeOut(tween(150)),
+    var lastDetail by remember(username, owner) { mutableStateOf(activeDetail) }
+    if (activeDetail != null) lastDetail = activeDetail
+    val renderedDetail = activeDetail ?: lastDetail
+    val renderedDetailKey = remember(renderedDetail, weekView) { renderedDetail?.motionKey(weekView) }
+    val motion = LocalDetailMotion.current
+    detailTransition.AnimatedVisibility(
+        visible = { it != null },
+        enter = motion.pageEnter,
+        exit = motion.pageExit,
         modifier = Modifier.fillMaxSize(),
     ) {
         Box(
@@ -784,41 +802,12 @@ fun ScheduleScreen(
                 .clickable(onClick = { detail = null }),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            if (activeDetail != null) {
-                val course = activeDetail
-                val conflicts = scheduled.filter { other ->
-                    other != course && course.startPeriod > 0 && other.dayOfWeek == course.dayOfWeek &&
-                        other.startPeriod <= course.endPeriod && other.endPeriod >= course.startPeriod
-                }
-                val detailCourse = course.copy(
-                    teacher = sanitizeTeacherText(course.teacher).ifBlank { "未标注" },
-                    weeksText = formatWeeksRange(course.weeks, course.weeksText),
-                )
-                val date = today.weekDate(calendarStart, week, course.dayOfWeek)
-                val start = PeriodSchedule.timesFor(detailCourse.startPeriod, date)?.first
-                val end = PeriodSchedule.timesFor(detailCourse.endPeriod, date)?.second
-                val hasTime = start != null && end != null && end > start
-                val weekday = fullWeekdays.getOrNull(detailCourse.dayOfWeek - 1)?.let { " · $it" }.orEmpty()
-                val detailSharedMod = if (activeDetailKey != null) {
-                    with(this@SharedTransitionLayout) {
-                        Modifier.sharedBounds(
-                            sharedContentState = rememberSharedContentState(key = activeDetailKey),
-                            animatedVisibilityScope = this@AnimatedVisibility,
-                        )
-                    }
+            if (renderedDetail != null) {
+                val detailSharedMod = if (renderedDetailKey != null) {
+                    Modifier.sharedDetailBounds(this@SharedDetailLayout, this@AnimatedVisibility, renderedDetailKey, clipShape = CouiShape(28.dp, 2.5f))
                 } else Modifier
 
-                PredictiveBackContainer(
-                    enabled = true,
-                    onBack = { detail = null },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 12.dp)
-                        .animateEnterExit(
-                            enter = slideInVertically(tween(240)) { it / 2 },
-                            exit = slideOutVertically(tween(190)) { it / 2 },
-                        ),
-                ) { _ ->
+                Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp)) {
                     IrisCard(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -826,198 +815,213 @@ fun ScheduleScreen(
                             .clickable(enabled = true, onClick = {}),
                         shape = CouiShape(28.dp, 2.5f),
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp, vertical = 18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterHorizontally)
-                                    .size(width = 36.dp, height = 4.dp)
-                                    .clip(CircleShape)
-                                    .background(iris.hairline),
-                            )
-                            val kind = when {
-                                detailCourse.isExperiment -> "实验课"
-                                course !in originals -> "自定义日程"
-                                else -> "课程详情"
+                        Crossfade(renderedDetail, animationSpec = tween(160), label = "CourseConflict") { course ->
+                            val conflicts = scheduled.filter { other ->
+                                other != course && course.startPeriod > 0 && other.dayOfWeek == course.dayOfWeek &&
+                                    other.startPeriod <= course.endPeriod && other.endPeriod >= course.startPeriod
                             }
-                            Text("$kind · 第 $week 周$weekday", style = MaterialTheme.typography.labelLarge, color = iris.iris)
-                            Text(
-                                text = cleanCourseName(detailCourse.name),
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = iris.ink,
+                            val detailCourse = course.copy(
+                                teacher = sanitizeTeacherText(course.teacher).ifBlank { "未标注" },
+                                weeksText = formatWeeksRange(course.weeks, course.weeksText),
                             )
-                            ScheduleDetailInfoRow(
-                                label = "上课时间",
-                                value = if (hasTime) "第 ${detailCourse.startPeriod}–${detailCourse.endPeriod} 节 · $start–$end" else "待定",
-                            )
-                            if (detailCourse.room.isNotBlank()) ScheduleDetailInfoRow("地点", detailCourse.room)
-                            if (detailCourse.teacher.isNotBlank()) {
-                                ScheduleDetailInfoRow(if (course !in originals) "教师 / 备注" else "教师", detailCourse.teacher)
-                            }
-                            if (detailCourse.weeksText.isNotBlank()) ScheduleDetailInfoRow("周次", detailCourse.weeksText)
-                            val noteKey = CourseNotesCodec.noteKey(detailCourse.name)
-                            val savedNote = courseNotes[noteKey].orEmpty()
-                            var noteDraft by remember(noteKey, savedNote) { mutableStateOf(savedNote) }
-                            var editingNote by remember(noteKey) { mutableStateOf(false) }
+                            val date = today.weekDate(calendarStart, week, course.dayOfWeek)
+                            val start = PeriodSchedule.timesFor(detailCourse.startPeriod, date)?.first
+                            val end = PeriodSchedule.timesFor(detailCourse.endPeriod, date)?.second
+                            val hasTime = start != null && end != null && end > start
+                            val weekday = fullWeekdays.getOrNull(detailCourse.dayOfWeek - 1)?.let { " · $it" }.orEmpty()
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(iris.ground)
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterHorizontally)
+                                        .size(width = 36.dp, height = 4.dp)
+                                        .clip(CircleShape)
+                                        .background(iris.hairline),
+                                )
+                                val kind = when {
+                                    detailCourse.isExperiment -> "实验课"
+                                    course !in originals -> "自定义日程"
+                                    else -> "课程详情"
+                                }
+                                Text("$kind · 第 $week 周$weekday", style = MaterialTheme.typography.labelLarge, color = iris.iris)
+                                Text(
+                                    text = cleanCourseName(detailCourse.name),
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = iris.ink,
+                                )
+                                ScheduleDetailInfoRow(
+                                    label = "上课时间",
+                                    value = if (hasTime) "第 ${detailCourse.startPeriod}–${detailCourse.endPeriod} 节 · $start–$end" else "待定",
+                                )
+                                if (detailCourse.room.isNotBlank()) ScheduleDetailInfoRow("地点", detailCourse.room)
+                                if (detailCourse.teacher.isNotBlank()) {
+                                    ScheduleDetailInfoRow(if (course !in originals) "教师 / 备注" else "教师", detailCourse.teacher)
+                                }
+                                if (detailCourse.weeksText.isNotBlank()) ScheduleDetailInfoRow("周次", detailCourse.weeksText)
+                                val noteKey = CourseNotesCodec.noteKey(detailCourse.name)
+                                val savedNote = courseNotes[noteKey].orEmpty()
+                                var noteDraft by remember(noteKey, savedNote) { mutableStateOf(savedNote) }
+                                var editingNote by remember(noteKey) { mutableStateOf(false) }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(iris.ground)
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Icon(Icons.Outlined.EditNote, null, tint = iris.iris, modifier = Modifier.size(16.dp))
-                                        Text(
-                                            text = "单科课程笔记（本机私有）",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = iris.ink,
-                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Outlined.EditNote, null, tint = iris.iris, modifier = Modifier.size(16.dp))
+                                            Text(
+                                                text = "单科课程笔记（本机私有）",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = iris.ink,
+                                            )
+                                        }
+                                        if (!editingNote && owner != null) {
+                                            Text(
+                                                text = if (savedNote.isBlank()) "添加笔记" else "编辑",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = iris.iris,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .clickable { editingNote = true }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
                                     }
-                                    if (!editingNote && owner != null) {
-                                        Text(
-                                            text = if (savedNote.isBlank()) "添加笔记" else "编辑",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = iris.iris,
+                                    if (editingNote) {
+                                        Box(
                                             modifier = Modifier
-                                                .clip(CircleShape)
-                                                .clickable { editingNote = true }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(iris.card)
+                                                .border(0.75.dp, iris.hairline, RoundedCornerShape(10.dp))
+                                                .padding(10.dp),
+                                        ) {
+                                            BasicTextField(
+                                                value = noteDraft,
+                                                onValueChange = { noteDraft = it.take(500) },
+                                                textStyle = MaterialTheme.typography.bodySmall.copy(color = iris.ink, lineHeight = 19.sp),
+                                                cursorBrush = SolidColor(iris.iris),
+                                                modifier = Modifier.fillMaxWidth(),
+                                                decorationBox = { inner ->
+                                                    if (noteDraft.isEmpty()) {
+                                                        Text(
+                                                            "记录老师点名规律、平时分占比、QQ 群号或考试重点…",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = iris.grey,
+                                                        )
+                                                    }
+                                                    inner()
+                                                },
+                                            )
+                                        }
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            LiquidButton(
+                                                text = "取消",
+                                                onClick = { noteDraft = savedNote; editingNote = false },
+                                                primary = false,
+                                                height = 34.dp,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            LiquidButton(
+                                                text = "保存笔记",
+                                                onClick = {
+                                                    val updated = if (noteDraft.isBlank()) {
+                                                        courseNotes - noteKey
+                                                    } else {
+                                                        courseNotes + (noteKey to noteDraft.trim())
+                                                    }
+                                                    if (CourseNotesCodec.writeAll(storage, owner, updated)) {
+                                                        courseNotes = updated
+                                                        editingNote = false
+                                                        haptics.perform(HapticKind.CONFIRM)
+                                                    }
+                                                },
+                                                height = 34.dp,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = savedNote.ifBlank {
+                                                if (owner != null) "暂无笔记 · 点击右上角记录老师要求、QQ 群或重点"
+                                                else "登录教务后可为本课程添加私有笔记"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (savedNote.isBlank()) iris.grey else iris.body,
+                                            lineHeight = 19.sp,
                                         )
                                     }
                                 }
-                                if (editingNote) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(iris.card)
-                                            .border(0.75.dp, iris.hairline, RoundedCornerShape(10.dp))
-                                            .padding(10.dp),
-                                    ) {
-                                        BasicTextField(
-                                            value = noteDraft,
-                                            onValueChange = { noteDraft = it.take(500) },
-                                            textStyle = MaterialTheme.typography.bodySmall.copy(color = iris.ink, lineHeight = 19.sp),
-                                            cursorBrush = SolidColor(iris.iris),
-                                            modifier = Modifier.fillMaxWidth(),
-                                            decorationBox = { inner ->
-                                                if (noteDraft.isEmpty()) {
-                                                    Text(
-                                                        "记录老师点名规律、平时分占比、QQ 群号或考试重点…",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = iris.grey,
-                                                    )
-                                                }
-                                                inner()
+                                if (conflicts.isNotEmpty()) {
+                                    Text("同一时段还有 ${conflicts.size} 门课", style = MaterialTheme.typography.labelLarge, color = iris.hueRose)
+                                    conflicts.forEach { conflict ->
+                                        LiquidButton(
+                                            cleanCourseName(conflict.name),
+                                            {
+                                                haptics.perform(HapticKind.CLICK)
+                                                detail = conflict
                                             },
+                                            Modifier.fillMaxWidth(),
+                                            primary = false,
                                         )
                                     }
+                                }
+                                onLocateRoom?.takeIf { detailCourse.room.isNotBlank() }?.let { locate ->
+                                    LiquidButton("定位楼栋", { detail = null; locate(detailCourse.room) }, Modifier.fillMaxWidth())
+                                }
+                                if (hasTime) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         LiquidButton(
-                                            text = "取消",
-                                            onClick = { noteDraft = savedNote; editingNote = false },
+                                            "设为系统闹钟",
+                                            {
+                                                haptics.perform(HapticKind.CONFIRM)
+                                                openSystemCourseAlarm(context, detailCourse, date)
+                                            },
+                                            Modifier.weight(1f),
                                             primary = false,
-                                            height = 34.dp,
-                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 8.dp),
                                         )
                                         LiquidButton(
-                                            text = "保存笔记",
-                                            onClick = {
-                                                val updated = if (noteDraft.isBlank()) {
-                                                    courseNotes - noteKey
-                                                } else {
-                                                    courseNotes + (noteKey to noteDraft.trim())
-                                                }
-                                                if (CourseNotesCodec.writeAll(storage, owner, updated)) {
-                                                    courseNotes = updated
-                                                    editingNote = false
-                                                    haptics.perform(HapticKind.CONFIRM)
-                                                }
-                                            },
-                                            height = 34.dp,
-                                            modifier = Modifier.weight(1f),
+                                            "同步日历",
+                                            { syncToCalendar(detailCourse) },
+                                            Modifier.weight(1f),
+                                            primary = false,
+                                            contentPadding = PaddingValues(horizontal = 8.dp),
                                         )
                                     }
-                                } else {
-                                    Text(
-                                        text = savedNote.ifBlank {
-                                            if (owner != null) "暂无笔记 · 点击右上角记录老师要求、QQ 群或重点"
-                                            else "登录教务后可为本课程添加私有笔记"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (savedNote.isBlank()) iris.grey else iris.body,
-                                        lineHeight = 19.sp,
-                                    )
                                 }
-                            }
-                            if (conflicts.isNotEmpty()) {
-                                Text("同一时段还有 ${conflicts.size} 门课", style = MaterialTheme.typography.labelLarge, color = iris.hueRose)
-                                conflicts.forEach { conflict ->
+                                if (owner != null && !course.isExperiment && course in scheduled) {
                                     LiquidButton(
-                                        cleanCourseName(conflict.name),
+                                        if (course !in originals) "编辑自定义日程" else "编辑 / 调课",
                                         {
                                             haptics.perform(HapticKind.CLICK)
-                                            detail = conflict
+                                            detail = null
+                                            originalEdit = originals[course]
+                                            edit = course
                                         },
                                         Modifier.fillMaxWidth(),
                                         primary = false,
                                     )
                                 }
-                            }
-                            onLocateRoom?.takeIf { detailCourse.room.isNotBlank() }?.let { locate ->
-                                LiquidButton("定位楼栋", { detail = null; locate(detailCourse.room) }, Modifier.fillMaxWidth())
-                            }
-                            if (hasTime) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    LiquidButton(
-                                        "设为系统闹钟",
-                                        {
-                                            haptics.perform(HapticKind.CONFIRM)
-                                            openSystemCourseAlarm(context, detailCourse, date)
-                                        },
-                                        Modifier.weight(1f),
-                                        primary = false,
-                                        contentPadding = PaddingValues(horizontal = 8.dp),
-                                    )
-                                    LiquidButton(
-                                        "同步日历",
-                                        { syncToCalendar(detailCourse) },
-                                        Modifier.weight(1f),
-                                        primary = false,
-                                        contentPadding = PaddingValues(horizontal = 8.dp),
-                                    )
-                                }
-                            }
-                            if (owner != null && !course.isExperiment && course in scheduled) {
-                                LiquidButton(
-                                    if (course !in originals) "编辑自定义日程" else "编辑 / 调课",
-                                    {
-                                        haptics.perform(HapticKind.CLICK)
-                                        detail = null
-                                        originalEdit = originals[course]
-                                        edit = course
-                                    },
-                                    Modifier.fillMaxWidth(),
-                                    primary = false,
-                                )
                             }
                         }
                     }
@@ -1350,6 +1354,7 @@ private fun DaySelectorRow(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DayCourseCard(
+    modifier: Modifier,
     course: CourseItem,
     cleanName: String,
     seedColor: Color,
@@ -1372,7 +1377,7 @@ private fun DayCourseCard(
         "第 ${course.startPeriod} 节"
     }
 
-    IrisCard(modifier = Modifier.fillMaxWidth(), shape = dayCardShape, onClick = onClick) {
+    IrisCard(modifier = modifier, shape = dayCardShape, onClick = onClick) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1712,6 +1717,52 @@ private fun positionCourses(courses: List<CourseItem>): List<PositionedCourse> {
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
+private fun CourseRowSource(
+    scope: SharedTransitionScope,
+    transition: Transition<String?>,
+    course: CourseItem,
+    weekView: Boolean,
+    shape: Shape,
+    content: @Composable (Modifier) -> Unit,
+) {
+    val key = remember(course, weekView) { course.motionKey(weekView) }
+    var height by remember(key) { mutableStateOf(0.dp) }
+    val density = LocalDensity.current
+    val inTransition = transition.currentState == key || transition.targetState == key
+    Box(Modifier.fillMaxWidth().heightIn(min = if (inTransition) height else 0.dp)) {
+        CourseSource(scope, transition, key, shape) { shared ->
+            Box(Modifier.onSizeChanged {
+                if (!inTransition && it.height > 0) height = with(density) { it.height.toDp() }
+            }) { content(shared) }
+        }
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun CourseSource(
+    scope: SharedTransitionScope?,
+    transition: Transition<String?>?,
+    key: String,
+    shape: Shape = courseShape,
+    content: @Composable (Modifier) -> Unit,
+) {
+    if (transition == null || scope == null) {
+        content(Modifier)
+        return
+    }
+    val motion = LocalDetailMotion.current
+    transition.AnimatedVisibility(
+        visible = { it != key },
+        enter = motion.pageEnter,
+        exit = motion.pageExit,
+    ) {
+        content(Modifier.sharedDetailBounds(scope, this, key, clipShape = shape))
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
 internal fun WeekTimetableCard(
     courses: List<CourseItem>,
     courseColors: Map<String, Color>,
@@ -1722,7 +1773,7 @@ internal fun WeekTimetableCard(
     nowTime: LocalTime,
     notedCourseNames: Set<String> = emptySet(),
     sharedTransitionScope: SharedTransitionScope? = null,
-    detailSlotKey: String? = null,
+    detailTransition: Transition<String?>? = null,
     onCourse: (CourseItem) -> Unit,
 ) {
     val iris = IrisKeepsake.palette
@@ -1820,12 +1871,23 @@ internal fun WeekTimetableCard(
                             val span = course.endPeriod - course.startPeriod + 1
                             val name = remember(course.name) { cleanCourseName(course.name) }
                             val seed = courseColors[name] ?: courseSeeds[seedIndex(name)]
-                            WeekCourseBlock(
-                                course, name, swatches.getValue(seed), span, if (stacked) conflicts else 0,
-                                name in notedCourseNames,
-                                onCourse, Modifier.offset(columnX + laneWidth * lane, periodHeight * (course.startPeriod - 1))
-                                    .width(laneWidth).height(periodHeight * span).padding(1.5.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .offset(columnX + laneWidth * lane, periodHeight * (course.startPeriod - 1))
+                                    .width(laneWidth)
+                                    .height(periodHeight * span)
+                                    .padding(1.5.dp),
+                            ) {
+                                CourseSource(
+                                    sharedTransitionScope, detailTransition, remember(course) { course.motionKey(weekView = true) },
+                                ) { cellSharedMod ->
+                                    WeekCourseBlock(
+                                        course, name, swatches.getValue(seed), span, if (stacked) conflicts else 0,
+                                        name in notedCourseNames,
+                                        onCourse, Modifier.fillMaxSize().then(cellSharedMod),
+                                    )
+                                }
+                            }
                         }
                     }
                     if (position != null) {

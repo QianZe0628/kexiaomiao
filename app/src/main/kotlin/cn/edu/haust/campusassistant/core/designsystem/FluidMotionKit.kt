@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
 import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -121,7 +120,9 @@ object SleepDownMotionSpecs {
     val pageSettle = spring<Float>(dampingRatio = 1f, stiffness = 470f, visibilityThreshold = 0.0005f)
     val homeReveal = tween<Float>(520, easing = CubicBezierEasing(0.24f, 0.48f, 0.20f, 1f))
     val detailEasing = SleepDownDetailEasing(response = 0.72f, damping = 0.95f)
-    val detailSlideSpec = tween<IntOffset>(durationMillis = 360, easing = detailEasing)
+    private val pageEasing = CubicBezierEasing(0.22f, 0f, 0.18f, 1f)
+    val detailSlideSpec = tween<IntOffset>(durationMillis = 460, easing = pageEasing)
+    val detailExitSpec = tween<IntOffset>(durationMillis = 380, easing = pageEasing)
     val detailFloatSpec = tween<Float>(durationMillis = 360, easing = detailEasing)
 
     val spatialSpring: SpringSpec<Float> = spring(
@@ -322,7 +323,7 @@ fun PredictiveBackContainer(
     enabled: Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    content: @Composable BoxScope.(progress: Float) -> Unit,
+    content: @Composable BoxScope.() -> Unit,
 ) {
     val nativeHaptics = rememberNativeHaptics()
     var rawProgress by remember { mutableFloatStateOf(0f) }
@@ -359,10 +360,11 @@ fun PredictiveBackContainer(
         }
     }
 
-    val p = smoothProgress.coerceIn(0f, 1f)
+    val lowPower = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
     Box(
         modifier = modifier
             .graphicsLayer {
+                val p = smoothProgress.coerceIn(0f, 1f)
                 if (p > 0.001f) {
                     val scale = 1f - p * 0.085f
                     scaleX = scale
@@ -372,14 +374,15 @@ fun PredictiveBackContainer(
                     } else {
                         p * size.width * 0.14f
                     }
-                    shadowElevation = 24.dp.toPx()
+                    if (!lowPower) {
+                        shadowElevation = 24.dp.toPx()
+                        shape = RoundedCornerShape((p * 28f).dp)
+                        clip = true
+                    }
                 }
-            }
-            .let { mod ->
-                if (p > 0.005f) mod.clip(RoundedCornerShape((p * 28f).dp)) else mod
             },
     ) {
-        content(p)
+        content()
     }
 }
 
@@ -403,6 +406,7 @@ fun FluidSubpageOverlay(
     val nativeHaptics = rememberNativeHaptics()
     val adaptive = LocalAdaptiveLayout.current
     val useTabletModal = adaptive.isTablet && !tabletFullWidth
+    val lowPower = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
 
     val dragOffsetState = remember { mutableFloatStateOf(0f) }
     val isDraggingState = remember { mutableStateOf(false) }
@@ -466,7 +470,7 @@ fun FluidSubpageOverlay(
         )
     } else {
         slideOutHorizontally(
-            animationSpec = SleepDownMotionSpecs.detailSlideSpec,
+            animationSpec = SleepDownMotionSpecs.detailExitSpec,
             targetOffsetX = { fullWidth -> fullWidth },
         )
     }
@@ -502,8 +506,8 @@ fun FluidSubpageOverlay(
                             scaleX = scale
                             scaleY = scale
                             shape = roundedModalShape
-                            clip = true
-                            shadowElevation = 28.dp.toPx()
+                            clip = !lowPower
+                            shadowElevation = if (lowPower) 0f else 28.dp.toPx()
                         }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -531,15 +535,15 @@ fun FluidSubpageOverlay(
                                 pBack * size.width * 0.14f
                             }
                             shape = roundedModalShape
-                            clip = true
-                            shadowElevation = 24.dp.toPx()
+                            clip = !lowPower
+                            shadowElevation = if (lowPower) 0f else 24.dp.toPx()
                         } else {
                             translationX = currentOffset.coerceAtLeast(0f)
                             val progress = (currentOffset / (size.width.coerceAtLeast(1f))).coerceIn(0f, 1f)
                             val scale = 1f - progress * 0.035f
                             scaleX = scale
                             scaleY = scale
-                            if (currentOffset > 2f) {
+                            if (!lowPower && currentOffset > 2f) {
                                 shape = roundedModalShape
                                 clip = true
                                 shadowElevation = 24.dp.toPx()
