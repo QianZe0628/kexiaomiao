@@ -1,5 +1,9 @@
 package cn.edu.haust.campusassistant.feature.main
 
+import cn.edu.haust.campusassistant.core.designsystem.LocalNavChromeCollapse
+import cn.edu.haust.campusassistant.core.designsystem.NavChromeCollapseState
+import cn.edu.haust.campusassistant.core.designsystem.TrustedAmbientWeather
+import cn.edu.haust.campusassistant.data.CampusWeatherRepository
 import cn.edu.haust.campusassistant.feature.chaoxing.ChaoxingSection
 import cn.edu.haust.campusassistant.data.CampusDirectory
 import cn.edu.haust.campusassistant.feature.assistant.FloatingKxmCatOverlay
@@ -11,6 +15,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
@@ -61,6 +66,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -87,8 +94,12 @@ import cn.edu.haust.campusassistant.core.designsystem.LocalAdaptiveLayout
 import cn.edu.haust.campusassistant.core.designsystem.LocalAmbientHaze
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
 import cn.edu.haust.campusassistant.core.designsystem.LocalLiquidBackdrop
+import cn.edu.haust.campusassistant.core.designsystem.LocalMiuixNavBackdrop
 import cn.edu.haust.campusassistant.core.designsystem.LocalNativeHaptics
+import cn.edu.haust.campusassistant.core.designsystem.MiuixNavBackdropState
+import cn.edu.haust.campusassistant.core.designsystem.MiuixNavSpecs
 import cn.edu.haust.campusassistant.core.designsystem.SideRailPosition
+import cn.edu.haust.campusassistant.core.designsystem.computeMiuixSlideFrame
 import cn.edu.haust.campusassistant.core.designsystem.rememberAdaptiveLayoutSpec
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.core.designsystem.LocalTabSwitchPageIndex
@@ -320,6 +331,7 @@ fun MainShellScreen(
         sideRailCollapsed = railCollapsed,
     )
     val useSideRail = adaptive.isTablet
+    val tabChromeStates = remember { AppTab.entries.associateWith { NavChromeCollapseState() } }
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomPadding = navBarBottom + if (useSideRail) 16.dp else 82.dp
     // 列表向下滑动超过阈值时自动收起平板侧边栏贴边防遮挡，向上轻滑立即弹簧呼出
@@ -455,32 +467,19 @@ fun MainShellScreen(
     LaunchedEffect(winter, homeTabActive, anySubpageOpen, showOnboarding, login.visible) {
         onWinterHeroVisibilityChange(winter && homeTabActive && !anySubpageOpen && !showOnboarding && !login.visible)
     }
-    val shellParallaxEnabled = anySubpageOpen && !homeTabActive && !useSideRail
-    val shellScaleState = animateFloatAsState(
-        targetValue = if (shellParallaxEnabled) 0.955f else 1f,
-        animationSpec = SleepDownMotionSpecs.detailFloatSpec,
-        label = "Shell depth scale",
-    )
-    val shellParallaxState = animateFloatAsState(
-        targetValue = if (shellParallaxEnabled) -0.22f else 0f,
-        animationSpec = SleepDownMotionSpecs.detailFloatSpec,
-        label = "Shell parallax",
-    )
-    val shellDimAlphaState = animateFloatAsState(
-        targetValue = if (anySubpageOpen && !useSideRail) 0.24f else 0f,
-        animationSpec = SleepDownMotionSpecs.detailFloatSpec,
-        label = "Shell depth dim",
-    )
-    val shellCornerShape = remember { RoundedCornerShape(26.dp) }
+    val navBackdropState = remember { MiuixNavBackdropState() }
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val allowParallax = !homeTabActive || winter
     val rootGround = if (LocalIsDarkTheme.current) Color.Black else IrisKeepsake.palette.ground
     val shellHaptics = rememberNativeHaptics()
 
     CompositionLocalProvider(
         LocalNativeHaptics provides shellHaptics,
         LocalAdaptiveLayout provides adaptive,
+        LocalMiuixNavBackdrop provides navBackdropState,
     ) {
     Box(Modifier.fillMaxSize().background(rootGround)) {
-        // 主容器随二级页弹出同步 SleepDown 视差退让 + 景深微缩（全绘制期零重组）
+        // 1:1 复刻 SukiSU-Nova (miuix-nav NavTransitions.MiuixDefault)：底层仅做 -25% 视差平移 + 0.90f 淡出，无缩放、无模糊、无圆角
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -495,16 +494,20 @@ fun MainShellScreen(
                     } else Modifier,
                 )
                 .graphicsLayer {
-                    val s = shellScaleState.value
-                    scaleX = s
-                    scaleY = s
-                    translationX = size.width * shellParallaxState.value
-                    if (s < 0.999f) {
-                        shape = shellCornerShape
-                        clip = true
-                    } else {
-                        clip = false
-                    }
+                    val coverage = if (useSideRail) 0f else navBackdropState.coverage
+                    val frame = computeMiuixSlideFrame(
+                        depth = coverage,
+                        widthPx = size.width,
+                        rtl = isRtl,
+                        dimAmount = MiuixNavSpecs.DIM_AMOUNT,
+                    )
+                    translationX = if (allowParallax) frame.coveredTranslationX else 0f
+                    translationY = 0f
+                    scaleX = 1f
+                    scaleY = 1f
+                    alpha = frame.coveredAlpha
+                    clip = false
+                    renderEffect = null
                 },
         ) {
         // Page controls sample the ambient layer. The floating bar samples the full page beneath it.
@@ -561,7 +564,10 @@ fun MainShellScreen(
                             }
                             .tabSwitchPaneSeam({ pager.currentPage + pager.currentPageOffsetFraction }, page),
                     ) {
-                        CompositionLocalProvider(LocalTabSwitchPageIndex provides page) {
+                        CompositionLocalProvider(
+                            LocalTabSwitchPageIndex provides page,
+                            LocalNavChromeCollapse provides tabChromeStates[tabs[page]].takeIf { tabs[page] != AppTab.HOME },
+                        ) {
                         when (tabs[page]) {
                     AppTab.HOME -> if (winter) WinterHomeTabHost(
                         data = data, settings = settings, chaoxingSummary = chaoxingSummary,
@@ -848,21 +854,18 @@ fun MainShellScreen(
                 }
             }
         }
-        // 在非首页 Tab 按返回键时平滑回到首页（若从校园工具箱进入则保留工具箱展开状态），而不是直接退出应用
+        // 对标 SukiSU-Nova MainScreenBackHandler：在非首页 Tab 按返回平滑切回首页，不做缩放预览
         BackHandler(enabled = tabBack.returnHomeEnabled) {
+            shellHaptics.perform(cn.edu.haust.campusassistant.core.designsystem.HapticKind.CLICK)
             programmaticTabTarget = AppTab.HOME.ordinal
             tabWaveJob?.cancel()
             tabWaveJob = scope.launch { tabWaveMotion.animateTo(AppTab.HOME.ordinal) }
             pagerScrollJob?.cancel()
             pagerScrollJob = scope.launch {
-                if (pager.currentPage == 1) {
-                    pager.animateScrollToPage(
-                        page = AppTab.HOME.ordinal,
-                        animationSpec = SleepDownTabMotionSpec.pageTween,
-                    )
-                } else {
-                    pager.scrollToPage(AppTab.HOME.ordinal)
-                }
+                pager.animateScrollToPage(
+                    page = AppTab.HOME.ordinal,
+                    animationSpec = MiuixNavSpecs.tabPagerSpring,
+                )
             }
         }
         if (!profileDetailVisible) CompositionLocalProvider(LocalLiquidBackdrop provides backdrop, LocalAmbientHaze provides haze) {
@@ -912,6 +915,14 @@ fun MainShellScreen(
                     modifier = Modifier
                         .align(railAlign)
                         .navigationBarsPadding()
+                        .graphicsLayer {
+                            val activeTab = tabs.getOrNull(pager.currentPage)
+                            val progress = if (!anySubpageOpen && !railCollapsed && activeTab != null && activeTab != AppTab.HOME) {
+                                tabChromeStates[activeTab]?.progress ?: 0f
+                            } else 0f
+                            val direction = if (sideRailPosition == SideRailPosition.RIGHT) 1f else -1f
+                            translationX = 5.dp.toPx() * progress * direction
+                        }
                         .padding(
                             start = if (sideRailPosition == SideRailPosition.LEFT) safeEdgePad else 0.dp,
                             end = if (sideRailPosition == SideRailPosition.RIGHT) safeEdgePad else 0.dp,
@@ -924,6 +935,13 @@ fun MainShellScreen(
                     pager = pager,
                     onSelect = onSelectTab,
                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                        .graphicsLayer {
+                            val activeTab = tabs.getOrNull(pager.currentPage)
+                            val progress = if (!anySubpageOpen && activeTab != null && activeTab != AppTab.HOME) {
+                                tabChromeStates[activeTab]?.progress ?: 0f
+                            } else 0f
+                            translationY = 6.dp.toPx() * progress
+                        }
                         .padding(horizontal = 16.dp, vertical = 10.dp).widthIn(max = 420.dp),
                 )
             }
@@ -948,14 +966,6 @@ fun MainShellScreen(
             extraBottomClearance = if (winter) 0.dp else 56.dp,
         )
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottomPadding))
-        Box(
-            Modifier
-                .fillMaxSize()
-                .drawBehind {
-                    val a = shellDimAlphaState.value
-                    if (a > 0.005f) drawRect(Color.Black.copy(alpha = a))
-                },
-        )
         }
 
         FluidSubpageOverlay(visible = showMap, onDismiss = { showMap = false }, enableEdgeSwipeBack = false, tabletFullWidth = true) {
@@ -1424,6 +1434,10 @@ private fun WinterHomeTabHost(
     val noticeUnreadCount = remember(noticesState.notices, noticeReadRevision) {
         computeNoticeUnreadCount(appContext, noticesState.notices)
     }
+    var ambientWeather by remember { mutableStateOf<TrustedAmbientWeather?>(null) }
+    LaunchedEffect(selectedCampus) {
+        ambientWeather = CampusWeatherRepository.fetchCampusWeather(selectedCampus)
+    }
     WinterHomeDashboardScreen(
         data = data,
         settings = settings,
@@ -1435,6 +1449,7 @@ private fun WinterHomeTabHost(
         week = week,
         busy = busy,
         refreshing = refreshing,
+        ambientWeather = ambientWeather,
         bottomPadding = bottomPadding,
         onToggleCampus = onToggleCampus,
         onRefresh = onRefresh,

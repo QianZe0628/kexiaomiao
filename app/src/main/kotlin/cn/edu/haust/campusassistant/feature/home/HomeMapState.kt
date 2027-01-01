@@ -1,14 +1,14 @@
 package cn.edu.haust.campusassistant.feature.home
 
+import kotlin.math.abs
+import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
 import android.annotation.SuppressLint
 import android.content.Context
 import android.location.Location
 import android.location.LocationManager
 import android.os.Looper
 import android.os.SystemClock
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -26,17 +26,28 @@ internal class HomeSheetMotion(
     private val height: Float,
     private val scope: CoroutineScope,
     initiallyOpen: Boolean,
+    private val overshootLimit: Float = 0f,
 ) {
     var offset by mutableFloatStateOf(if (initiallyOpen) 0f else height)
         private set
     private var settling: Job? = null
 
-    fun drag(delta: Float): Float {
+    fun stop() {
         settling?.cancel()
         settling = null
-        val before = offset
-        offset = (offset + delta).coerceIn(0f, height)
-        return offset - before
+    }
+
+    fun drag(delta: Float): Float {
+        stop()
+        val previous = offset
+        offset = offsetAfterDrawerDrag(previous, delta, height, overshootLimit)
+        // The rubber band compresses the display. Consume the whole gesture at its top edge.
+        return if (overshootLimit > 0f && delta < 0f && offset <= 0f) delta else offset - previous
+    }
+
+    fun adoptPreview(previewOffset: Float) {
+        stop()
+        offset = previewOffset.coerceIn(-overshootLimit, height)
     }
 
     fun settle(open: Boolean, velocity: Float) {
@@ -45,11 +56,23 @@ internal class HomeSheetMotion(
         if (target == offset) return
         settling = scope.launch {
             animate(offset, target, velocity.coerceIn(-height * 4f, height * 4f),
-                spring(dampingRatio = 0.91f, stiffness = Spring.StiffnessMediumLow),
-            ) { value, _ -> offset = value.coerceIn(0f, height) }
+                SleepDownMotionSpecs.pageSettle,
+            ) { value, _ -> offset = value.coerceIn(-overshootLimit, height) }
         }
     }
 }
+
+internal fun offsetAfterDrawerDrag(offset: Float, delta: Float, height: Float, limit: Float): Float {
+    val linear = offset + delta
+    if (limit <= 0f || delta >= 0f || linear >= 0f) return linear.coerceIn(-limit, height)
+    val travelPastTop = if (offset > 0f) abs(linear) else abs(delta)
+    val remaining = (limit + offset.coerceAtMost(0f)).coerceAtLeast(0f)
+    // Saturates smoothly even if one pointer sample crosses the entire open boundary.
+    return -limit + remaining / (1f + travelPastTop / limit)
+}
+
+internal fun drawerPreviewOffset(offset: Float, height: Float, progress: Float): Float =
+    offset + (height - offset) * 0.28f * progress.coerceIn(0f, 1f)
 
 internal fun shouldOpenDrawer(
     wasOpen: Boolean,

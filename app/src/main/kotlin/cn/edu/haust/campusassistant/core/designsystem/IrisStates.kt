@@ -1,6 +1,9 @@
 package cn.edu.haust.campusassistant.core.designsystem
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -23,11 +26,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -38,6 +47,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Use for confirmed empty results. Keep auth prompts and stale results separate. */
@@ -124,4 +134,61 @@ fun IrisPanelTransition(visible: Boolean, modifier: Modifier = Modifier, content
         enter = fadeIn(tween(155)) + slideInVertically(SleepDownMotionSpecs.spatialIntOffsetSpring) { it / 5 },
         exit = fadeOut(tween(140)) + slideOutVertically(tween(185, easing = SleepDownMotionSpecs.detailEasing)) { it / 6 },
     ) { content() }
+}
+
+internal sealed interface IrisRefreshStatus {
+    data object Hidden : IrisRefreshStatus
+    data object Syncing : IrisRefreshStatus
+    data class Notice(val text: String) : IrisRefreshStatus
+    data class Success(val text: String) : IrisRefreshStatus
+}
+
+/** A status change leaves already loaded rows mounted and keeps their scroll position. */
+@Composable
+internal fun IrisRefreshStatusBar(
+    status: IrisRefreshStatus,
+    noticeColor: Color,
+    modifier: Modifier = Modifier,
+    topPadding: Dp = 0.dp,
+) {
+    val iris = IrisKeepsake.palette
+    val duration = if (LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER) 0 else MotionDurations.Status
+    AnimatedContent(
+        targetState = status,
+        modifier = modifier.fillMaxWidth(),
+        contentKey = { it::class },
+        transitionSpec = {
+            (fadeIn(tween(duration)) togetherWith fadeOut(tween(duration)))
+                .using(SizeTransform { _, _ -> tween(duration) })
+        },
+        label = "Refresh status",
+    ) { current ->
+        when (current) {
+            IrisRefreshStatus.Hidden -> Unit
+            IrisRefreshStatus.Syncing -> LinearProgressIndicator(
+                modifier = Modifier.padding(top = topPadding).fillMaxWidth().height(3.dp).clip(CircleShape),
+                color = iris.iris,
+                trackColor = iris.chip,
+            )
+            is IrisRefreshStatus.Success -> Text(
+                text = current.text,
+                modifier = Modifier.padding(top = topPadding).semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+                color = iris.iris,
+            )
+            is IrisRefreshStatus.Notice -> Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = noticeColor.copy(alpha = 0.14f),
+                border = BorderStroke(0.8.dp, noticeColor.copy(alpha = 0.3f)),
+                modifier = Modifier.padding(top = topPadding).fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+            ) {
+                Text(
+                    text = current.text,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = iris.body,
+                )
+            }
+        }
+    }
 }

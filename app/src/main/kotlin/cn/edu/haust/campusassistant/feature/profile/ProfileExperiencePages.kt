@@ -335,7 +335,12 @@ internal fun PushRemindersPage(
         ExperienceCard("系统权限与 10 秒实测") {
             if (pushStatus != null) {
                 val promotedSuffix = if (Build.VERSION.SDK_INT >= 36) {
-                    " · 实况通知${if (pushStatus.live.promotedUpdatesAllowed) "已允许" else "未允许"}"
+                    val charNote = when (pushStatus.live.lastPromotableCharacteristics) {
+                        true -> "（特征达标）"
+                        false -> "（特征未达标）"
+                        null -> ""
+                    }
+                    " · 实况通知${if (pushStatus.live.promotedUpdatesAllowed) "已允许" else "未允许"}$charNote"
                 } else ""
                 ExperienceText(
                     "已排程 ${pushStatus.scheduledReminderCount} 条提醒 · 精确闹钟${if (pushStatus.exactAlarmsAllowed) "已允许" else "未允许"} · 电池白名单${if (pushStatus.ignoringBatteryOptimizations) "已开启" else "未开启"}$promotedSuffix",

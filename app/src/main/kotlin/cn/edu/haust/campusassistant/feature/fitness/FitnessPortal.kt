@@ -15,7 +15,11 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -209,11 +213,28 @@ internal fun FitnessPortal(
     var statusNote by remember(startUrl) { mutableStateOf("正在连接体测系统…") }
     var usingDirect by remember(startUrl) { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var canGoBack by remember(startUrl) { mutableStateOf(false) }
+    val webBackProgress = remember { Animatable(0f) }
     val casTokenRedeemed = remember(startUrl) { mutableSetOf<String>() }
 
-    BackHandler {
-        val wv = webViewRef
-        if (wv != null && wv.canGoBack()) wv.goBack() else onClose()
+    PredictiveBackHandler(enabled = canGoBack) { progressFlow ->
+        try {
+            progressFlow.collect { event ->
+                webBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+            }
+            val wv = webViewRef
+            if (wv != null && wv.canGoBack()) {
+                wv.goBack()
+                canGoBack = wv.canGoBack()
+            } else {
+                onClose()
+            }
+            scope.launch { webBackProgress.snapTo(0f) }
+        } catch (_: CancellationException) {
+            scope.launch {
+                webBackProgress.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 560f))
+            }
+        }
     }
 
     LaunchedEffect(webViewRef) {
@@ -305,7 +326,21 @@ internal fun FitnessPortal(
                 )
             }
         }
-        Box(Modifier.fillMaxWidth().weight(1f).background(Color.White)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .background(Color.White)
+                .graphicsLayer {
+                    val p = webBackProgress.value.coerceIn(0f, 1f)
+                    if (p > 0.001f) {
+                        translationX = p * size.width * 0.14f
+                        val s = 1f - p * 0.06f
+                        scaleX = s
+                        scaleY = s
+                    }
+                },
+        ) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -348,6 +383,7 @@ internal fun FitnessPortal(
                             }
 
                             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                canGoBack = view.canGoBack()
                                 val host = Uri.parse(url).host.orEmpty()
                                 statusNote = when {
                                     host.contains("vpn.haust.edu.cn") -> "正在通过 WebVPN 安全验证…"
@@ -379,6 +415,7 @@ internal fun FitnessPortal(
                             }
 
                             override fun onPageFinished(view: WebView, url: String) {
+                                canGoBack = view.canGoBack()
                                 CookieManager.getInstance().flush()
                                 diag.recordNote("fitness", "portal finish url=$url")
                                 // 若跳转至 CAS 登录页且本机有记住凭据，自动带 X-Id-Token 尝试一次免密通过

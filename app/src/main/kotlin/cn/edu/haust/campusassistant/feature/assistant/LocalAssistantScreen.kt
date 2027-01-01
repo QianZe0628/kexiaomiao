@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imeNestedScroll
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -164,6 +166,7 @@ internal fun AssistantContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AssistantSession(
     data: CampusSnapshot,
@@ -267,7 +270,7 @@ private fun AssistantSession(
         when (tab) {
             0 -> {
                 LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth().hapticOverscroll(),
+                    modifier = Modifier.weight(1f).fillMaxWidth().hapticOverscroll().imeNestedScroll(),
                     state = chatState,
                     contentPadding = PaddingValues(horizontal = IrisDimens.SidePadding, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -430,6 +433,7 @@ private fun AssistantInput(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ByokAiChatPane(
     config: ByokConfig,
@@ -474,7 +478,7 @@ private fun ByokAiChatPane(
             )
         }
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth().hapticOverscroll(),
+            modifier = Modifier.weight(1f).fillMaxWidth().hapticOverscroll().imeNestedScroll(),
             state = listState,
             contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),

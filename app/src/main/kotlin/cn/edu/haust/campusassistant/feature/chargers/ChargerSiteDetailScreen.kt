@@ -127,7 +127,6 @@ internal fun ChargerSiteDetailScreen(
     val activeLive by ChargeLiveIslandController.activeTarget.collectAsStateWithLifecycle()
     LaunchedEffect(context) { ChargeLiveIslandController.loadTarget(context) }
 
-
     val allConnectors = remember(detail) { detail?.devices?.flatMap { it.connectors.orEmpty() }.orEmpty() }
     val totalCount = detail?.totalPorts ?: row.totalPorts
     val freeCount = detail?.freePorts ?: row.freePorts

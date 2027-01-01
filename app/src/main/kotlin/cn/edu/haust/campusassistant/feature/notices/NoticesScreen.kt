@@ -26,7 +26,10 @@ import cn.edu.haust.campusassistant.core.network.SchoolHttpClient
 import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
+import cn.edu.haust.campusassistant.core.designsystem.MiuixNavSpecs
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,6 +46,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.imeNestedScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -50,7 +54,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import cn.edu.haust.campusassistant.core.designsystem.CatPullToRefreshContainer
+import cn.edu.haust.campusassistant.core.designsystem.CatRefreshOutcome
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatus
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatusBar
+import cn.edu.haust.campusassistant.core.designsystem.rememberLazyListCollapseProgress
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -323,7 +333,7 @@ fun NoticesEmbeddedContent(
     }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize().hapticOverscroll(),
+        modifier = modifier.fillMaxSize().hapticOverscroll().imeNestedScroll(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(
             start = 18.dp,
@@ -816,10 +826,13 @@ fun NoticesScreen(
         if (activeFilterSummary.isNotEmpty()) append(" · $activeFilterSummary")
     }
 
+    val listState = rememberLazyListState()
+    val collapseProgress = rememberLazyListCollapseProgress(listState)
     LiquidDetailScaffold(
         title = "校园通知",
         subtitle = subtitle,
         onBack = onBack,
+        scrollCollapseProgress = { collapseProgress.value },
         modifier = modifier,
         actions = {
             LiquidCircleButton(
@@ -911,6 +924,11 @@ fun NoticesScreen(
                         query = state.query,
                         onQueryChange = viewModel::setQuery,
                         placeholder = "搜索标题、来源或订阅关键词",
+                        expanded = searchOpen || state.query.isNotBlank(),
+                        onExpandedChange = { next ->
+                            searchOpen = next
+                            if (!next) viewModel.setQuery("")
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -981,7 +999,26 @@ fun NoticesScreen(
             }
         },
     ) { insets ->
+        var prevLoading by remember { mutableStateOf(state.loading) }
+        var catOutcome by remember { mutableStateOf(CatRefreshOutcome.IDLE) }
+        LaunchedEffect(state.loading, state.listError) {
+            if (state.loading && !prevLoading) {
+                catOutcome = CatRefreshOutcome.REFRESHING
+            } else if (!state.loading && prevLoading) {
+                catOutcome = if (state.listError != null) CatRefreshOutcome.FAILURE else CatRefreshOutcome.SUCCESS
+            }
+            prevLoading = state.loading
+        }
+        CatPullToRefreshContainer(
+            refreshing = state.loading,
+            enabled = !state.loading,
+            outcome = catOutcome,
+            indicatorTopPadding = insets.calculateTopPadding() + 4.dp,
+            onRefresh = viewModel::refresh,
+            modifier = Modifier.fillMaxSize(),
+        ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize().hapticOverscroll(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(
@@ -991,6 +1028,14 @@ fun NoticesScreen(
                 bottom = 24.dp,
             ),
         ) {
+            item("notice_refresh_status") {
+                val status = when {
+                    state.loading -> IrisRefreshStatus.Syncing
+                    state.listError != null -> IrisRefreshStatus.Notice("通知同步失败，显示上次内容")
+                    else -> IrisRefreshStatus.Hidden
+                }
+                IrisRefreshStatusBar(status, noticeColor = iris.hueRose, topPadding = 0.dp)
+            }
             state.subscriptionError?.let { err -> item("sub_err") { NoticeError(err) } }
             if (state.loading) {
                 item("loading_bar") {
@@ -1013,15 +1058,23 @@ fun NoticesScreen(
                         )
                     }
                     items(notices, key = NoticeListItem::key) { notice ->
-                        NoticeCard(
-                            notice = notice,
-                            unread = notice.key !in readKeys,
-                            today = today,
-                            matchedKeywords = keywordMatchMap[notice.key].orEmpty(),
-                            selectedCampus = selectedCampus,
+                        Box(
+                            Modifier.animateItem(
+                                fadeInSpec = tween(260),
+                                placementSpec = MiuixNavSpecs.listPlacementSpring,
+                                fadeOutSpec = tween(220),
+                            ),
                         ) {
-                            markRead(listOf(notice.key))
-                            viewModel.openNotice(notice)
+                            NoticeCard(
+                                notice = notice,
+                                unread = notice.key !in readKeys,
+                                today = today,
+                                matchedKeywords = keywordMatchMap[notice.key].orEmpty(),
+                                selectedCampus = selectedCampus,
+                            ) {
+                                markRead(listOf(notice.key))
+                                viewModel.openNotice(notice)
+                            }
                         }
                     }
                 }
@@ -1051,6 +1104,7 @@ fun NoticesScreen(
                     }
                 }
             }
+        }
         }
     }
 

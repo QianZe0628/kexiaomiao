@@ -32,10 +32,12 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imeNestedScroll
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -124,6 +126,14 @@ import cn.edu.haust.campusassistant.core.designsystem.IrisRetryCard
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
+import cn.edu.haust.campusassistant.core.designsystem.CatPullToRefreshContainer
+import cn.edu.haust.campusassistant.core.designsystem.CatRefreshOutcome
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatus
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatusBar
+import cn.edu.haust.campusassistant.core.designsystem.rememberLazyListCollapseProgress
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatFeedbackBus
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatFeedbackEvent
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatReaction
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidMorphMenuItem
@@ -274,6 +284,7 @@ fun ChaoxingScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChaoxingContent(
     state: ChaoxingUiState,
@@ -506,6 +517,24 @@ fun ChaoxingContent(
     val listState = key(section, todoFilter.takeIf { section == ChaoxingSection.TODO }) {
         rememberLazyListState()
     }
+    val headerCollapse = rememberLazyListCollapseProgress(listState)
+    var prevRefreshing by remember { mutableStateOf(isRefreshing) }
+    var catOutcome by remember { mutableStateOf(CatRefreshOutcome.IDLE) }
+    LaunchedEffect(isRefreshing, state.error, state.authExpired, fetchedAt) {
+        if (isRefreshing && !prevRefreshing) {
+            catOutcome = CatRefreshOutcome.REFRESHING
+        } else if (!isRefreshing && prevRefreshing) {
+            catOutcome = when {
+                state.authExpired || state.error != null -> CatRefreshOutcome.FAILURE
+                loggedIn && fetchedAt > 0L -> CatRefreshOutcome.SUCCESS
+                else -> CatRefreshOutcome.NEUTRAL_DONE
+            }
+            if (catOutcome == CatRefreshOutcome.FAILURE) {
+                KxmCatFeedbackBus.emit(KxmCatFeedbackEvent("chaoxing_err:${System.currentTimeMillis()}", KxmCatReaction.FAILURE_DROOP))
+            }
+        }
+        prevRefreshing = isRefreshing
+    }
     val todoExamTodos = remember(todos) { todos.filter { it.kind == ChaoxingTodoKind.EXAM } }
     val onlineExamGroups = remember(todoExamTodos) { courseGroups(todoExamTodos) }
     val labels = listOf(
@@ -518,6 +547,7 @@ fun ChaoxingContent(
     LiquidDetailScaffold(
         title = "学习通",
         subtitle = subtitle,
+        scrollCollapseProgress = { headerCollapse.value },
         modifier = modifier.background(iris.ground),
         actions = {
             if (!settings.examSafeMode && !state.loggingOut) LiquidCircleButton(
@@ -580,8 +610,16 @@ fun ChaoxingContent(
             }
         },
     ) { insets ->
+        CatPullToRefreshContainer(
+            refreshing = isRefreshing,
+            enabled = !settings.examSafeMode && !state.loggingOut && !isRefreshing,
+            outcome = catOutcome,
+            indicatorTopPadding = insets.calculateTopPadding() + 4.dp,
+            onRefresh = { onRefresh(section, todoFilter) },
+            modifier = Modifier.fillMaxSize(),
+        ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize().imePadding(),
+            modifier = Modifier.fillMaxSize().imePadding().imeNestedScroll(),
             state = listState,
             contentPadding = PaddingValues(
                 start = IrisDimens.SidePadding,
@@ -591,6 +629,15 @@ fun ChaoxingContent(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item(key = "cx_refresh_status", contentType = "cx_refresh_status") {
+                val status = when {
+                    isRefreshing && loggedIn -> IrisRefreshStatus.Syncing
+                    state.authExpired && loggedIn && !settings.examSafeMode -> IrisRefreshStatus.Notice("登录已过期，当前显示缓存")
+                    hasActivityError && loggedIn && !settings.examSafeMode -> IrisRefreshStatus.Notice("部分学习通内容未同步")
+                    else -> IrisRefreshStatus.Hidden
+                }
+                IrisRefreshStatusBar(status, noticeColor = iris.hueRose, topPadding = 0.dp)
+            }
             if (settings.examSafeMode) {
                 item(key = "banner_exam_safe", contentType = "banner_exam_safe") {
                     StatusBanner(
@@ -1232,6 +1279,7 @@ fun ChaoxingContent(
                     }
                 }
             }
+        }
         }
     }
 

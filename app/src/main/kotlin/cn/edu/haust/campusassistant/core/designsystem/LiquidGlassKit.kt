@@ -6,10 +6,20 @@ import kotlinx.coroutines.CancellationException
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.lerp
+import kotlin.coroutines.coroutineContext
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -78,6 +88,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.Job
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -1265,6 +1276,7 @@ fun LiquidGlassCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiquidExpandableSearchBar(
     query: String,
@@ -1273,6 +1285,10 @@ fun LiquidExpandableSearchBar(
     modifier: Modifier = Modifier,
     expanded: Boolean? = null,
     onExpandedChange: ((Boolean) -> Unit)? = null,
+    onSubmit: (() -> Unit)? = null,
+    handleBack: Boolean = true,
+    collapseOnBack: Boolean = true,
+    expandAlignment: Alignment = Alignment.CenterStart,
 ) {
     var internalExpanded by rememberSaveable { mutableStateOf(false) }
     val isExpanded = expanded ?: internalExpanded
@@ -1282,89 +1298,194 @@ fun LiquidExpandableSearchBar(
     }
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val imeVisible = WindowInsets.isImeVisible
     val iris = IrisKeepsake.palette
-    val collapse = {
+    var isFocused by remember { mutableStateOf(false) }
+    val collapse: () -> Unit = {
         focusManager.clearFocus()
+        keyboardController?.hide()
         setExpanded(false)
     }
-    var backScale by remember { mutableStateOf(1f) }
-    PredictiveBackHandler(enabled = isExpanded) { progressFlow ->
-        try {
-            progressFlow.collect { event ->
-                backScale = (1f - event.progress.coerceIn(0f, 1f) * 0.06f)
-            }
-            backScale = 1f
-            collapse()
-        } catch (_: CancellationException) {
-            backScale = 1f
+
+    val morphScope = rememberCoroutineScope()
+    val morph = remember { Animatable(if (isExpanded) 1f else 0f) }
+    val focusGlow = remember { Animatable(0f) }
+    var isBackDragging by remember { mutableStateOf(false) }
+    var morphJob by remember { mutableStateOf<Job?>(null) }
+
+    // Single interruptible timeline: rapid expand -> collapse -> expand continues smoothly from morph.value.
+    LaunchedEffect(isExpanded) {
+        if (isBackDragging) return@LaunchedEffect
+        morphJob?.cancel()
+        val scale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+        val target = if (isExpanded) 1f else 0f
+        if (scale <= 0f) {
+            morph.snapTo(target)
+        } else {
+            morph.animateTo(
+                targetValue = target,
+                animationSpec = tween(durationMillis = if (isExpanded) 300 else 250, easing = CubicBezierEasing(0.25f, 0f, 0.20f, 1f)),
+            )
+        }
+        if (isExpanded && !isBackDragging) {
+            runCatching { focusRequester.requestFocus() }
         }
     }
 
-    BoxWithConstraints(modifier.graphicsLayer { scaleX = backScale; scaleY = backScale }) {
+    LaunchedEffect(isFocused, isExpanded) {
+        val target = if (isFocused && isExpanded) 1f else 0f
+        val scale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+        if (scale <= 0f) {
+            focusGlow.snapTo(target)
+        } else {
+            focusGlow.animateTo(target, tween(180))
+        }
+    }
+
+    // Predictive back directly scrubs the capsule width; cancel restores 100% preserving query & focus;
+    // commit hides keyboard & collapses search ONLY without bubbling to the host page.
+    PredictiveBackHandler(enabled = handleBack && isExpanded) { progressFlow ->
+        morphJob?.cancel()
+        isBackDragging = true
+        val startValue = morph.value.coerceIn(0f, 1f)
+        val wasFocused = isFocused
+        try {
+            progressFlow.collect { event ->
+                val raw = event.progress.coerceIn(0f, 1f)
+                val target = (startValue * (1f - raw * 0.65f)).coerceIn(0.32f, 1f)
+                morph.snapTo(target)
+            }
+            isBackDragging = false
+            if (imeVisible) {
+                keyboardController?.hide()
+            }
+            if (collapseOnBack) {
+                collapse()
+            } else {
+                morphJob = morphScope.launch {
+                    morph.animateTo(1f, spring(dampingRatio = 0.90f, stiffness = 420f))
+                }
+            }
+        } catch (_: CancellationException) {
+            isBackDragging = false
+            morphJob = morphScope.launch {
+                val scale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+                if (scale <= 0f) morph.snapTo(1f)
+                else morph.animateTo(1f, spring(dampingRatio = 0.90f, stiffness = 420f))
+            }
+            if (wasFocused) {
+                runCatching { focusRequester.requestFocus() }
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier, contentAlignment = expandAlignment) {
         val expandedWidth = if (maxWidth == Dp.Infinity) 320.dp else maxWidth
-        val width by animateDpAsState(
-            targetValue = if (isExpanded) expandedWidth else minOf(42.dp, expandedWidth),
-            animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
-            label = "Search width",
-        )
-        val showInput = isExpanded && width >= minOf(expandedWidth, 148.dp) - 1.dp
+        val collapsedWidth = minOf(42.dp, expandedWidth)
+        val p = morph.value.coerceIn(0f, 1f)
+        val width = lerp(collapsedWidth, expandedWidth, p)
+        val inputAlpha = ((p - 0.22f) / 0.50f).coerceIn(0f, 1f)
+        val trailingScale = ((p - 0.35f) / 0.45f).coerceIn(0f, 1f)
+        val interactiveExpanded = isExpanded || p > 0.2f
+        val iconStartPad = lerp(((collapsedWidth - 19.dp) / 2f).coerceAtLeast(0.dp), 14.dp, p)
+        val iconTint = lerp(iris.ink, if (isFocused) iris.iris else iris.grey, p)
+        val focusRingAlpha = focusGlow.value * 0.48f
+
         LiquidSurface(
-            modifier = Modifier.width(width).defaultMinSize(minHeight = 42.dp),
+            modifier = Modifier
+                .width(width)
+                .defaultMinSize(minHeight = 42.dp)
+                .border(
+                    width = 1.dp,
+                    color = iris.iris.copy(alpha = focusRingAlpha),
+                    shape = CircleShape,
+                ),
             shape = CircleShape,
             shadowElevation = 6.dp,
-            onClick = if (showInput) null else ({ setExpanded(true) }),
-            role = Role.Button,
+            onClick = if (interactiveExpanded) null else ({ setExpanded(true) }),
+            role = if (interactiveExpanded) null else Role.Button,
         ) {
-            if (showInput) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.Search, contentDescription = null, tint = iris.grey, modifier = Modifier.size(18.dp))
-                    BasicTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        modifier = Modifier.weight(1f).padding(start = 8.dp).focusRequester(focusRequester),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = iris.ink),
-                        singleLine = true,
-                        cursorBrush = SolidColor(iris.iris),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                        decorationBox = { input ->
-                            Box {
-                                if (query.isEmpty()) {
-                                    Text(
-                                        text = placeholder,
-                                        color = iris.grey,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                input()
-                            }
-                        },
-                    )
-                    IrisIconAction(
-                        onClick = { if (query.isEmpty()) collapse() else onQueryChange("") },
-                        modifier = Modifier.size(36.dp),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 42.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                // Persistent leading search icon glides smoothly from center to leading edge
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = if (interactiveExpanded) null else "搜索",
+                    tint = iconTint,
+                    modifier = Modifier
+                        .padding(start = iconStartPad)
+                        .size(19.dp),
+                )
+
+                // Input field & trailing clear/collapse control cross-fade continuously inside capsule
+                if (interactiveExpanded) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 41.dp, end = 2.dp)
+                            .graphicsLayer { alpha = inputAlpha },
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            Icons.Rounded.Close,
-                            contentDescription = if (query.isEmpty()) "收起搜索" else "清除搜索内容",
-                            tint = iris.grey,
-                            modifier = Modifier.size(18.dp),
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            enabled = isExpanded,
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(focusRequester)
+                                .onFocusChanged { isFocused = it.isFocused },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = iris.ink),
+                            singleLine = true,
+                            cursorBrush = SolidColor(iris.iris),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onSubmit?.invoke()
+                                },
+                            ),
+                            decorationBox = { input ->
+                                Box {
+                                    if (query.isEmpty()) {
+                                        Text(
+                                            text = placeholder,
+                                            color = iris.grey,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    input()
+                                }
+                            },
                         )
+                        IrisIconAction(
+                            onClick = { if (query.isEmpty()) collapse() else onQueryChange("") },
+                            enabled = trailingScale > 0.2f,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .graphicsLayer {
+                                    alpha = trailingScale
+                                    scaleX = 0.72f + 0.28f * trailingScale
+                                    scaleY = scaleX
+                                    rotationZ = (1f - trailingScale) * -45f
+                                },
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = if (query.isEmpty()) "收起搜索" else "清除搜索内容",
+                                tint = iris.grey,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
-                LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
-            } else {
-                Icon(
-                    Icons.Rounded.Search,
-                    contentDescription = "搜索",
-                    tint = iris.ink,
-                    modifier = Modifier.align(Alignment.Center).size(19.dp),
-                )
             }
         }
     }

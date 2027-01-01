@@ -1,0 +1,18 @@
+# 从手机竖屏经典地图首页开始。先让上滑查看卡片入口可见。
+appId: ${APP_ID}
+---
+- assertVisible: "上滑查看卡片"
+- tapOn: "上滑查看卡片"
+- waitForAnimationToEnd
+- assertVisible: "收起卡片"
+- swipe:
+    start: 50%, 5%
+    end: 50%, 35%
+    duration: 190
+- waitForAnimationToEnd
+- assertVisible: "上滑查看卡片"
+- tapOn: "上滑查看卡片"
+- waitForAnimationToEnd
+- back
+- waitForAnimationToEnd
+- assertVisible: "上滑查看卡片"

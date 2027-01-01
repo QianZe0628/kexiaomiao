@@ -28,6 +28,12 @@ object XiaomiFocusIslandHelper {
         }
     }
 
+    internal fun shouldAttachXiaomiFocus(
+        sdkInt: Int,
+        isXiaomi: Boolean,
+        promotedAllowed: Boolean,
+    ): Boolean = isXiaomi && (sdkInt < 36 || !promotedAllowed)
+
     fun attachFocusParams(
         ctx: Context,
         builder: Notification.Builder,
@@ -37,8 +43,9 @@ object XiaomiFocusIslandHelper {
         shortChip: String,
         progress: Int,
         accentColorHex: String,
+        promotedAllowed: Boolean = false,
     ) {
-        if (Build.VERSION.SDK_INT >= 36 || !isXiaomiDevice()) return
+        if (!shouldAttachXiaomiFocus(Build.VERSION.SDK_INT, isXiaomiDevice(), promotedAllowed)) return
         runCatching {
             val param = buildFocusParamJson(business, title, content, shortChip, progress, accentColorHex)
             val extras = builder.extras

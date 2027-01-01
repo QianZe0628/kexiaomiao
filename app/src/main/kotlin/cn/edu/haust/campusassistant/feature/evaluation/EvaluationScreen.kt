@@ -1,5 +1,9 @@
 package cn.edu.haust.campusassistant.feature.evaluation
 
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatFeedbackBus
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatFeedbackEvent
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatReaction
+
 import androidx.activity.compose.PredictiveBackHandler
 import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.BorderStroke
@@ -372,6 +376,7 @@ fun EvaluationRouteScreen(
                     ),
                 )
                 if (res.ok) {
+                    KxmCatFeedbackBus.emit(KxmCatFeedbackEvent("eval_ok:${System.currentTimeMillis()}", KxmCatReaction.SUCCESS_NOD))
                     activeForm = null
                     uiState = uiState.copy(
                         status = EvaluationUiStatus.DONE,

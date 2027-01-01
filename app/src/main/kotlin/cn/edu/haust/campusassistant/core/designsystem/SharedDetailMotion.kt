@@ -155,7 +155,7 @@ internal fun <T> SharedDetailLayout(
                 }
                 if (!ticked && fraction >= 0.25f) {
                     ticked = true
-                    haptics.perform(HapticKind.TICK)
+                    haptics.perform(HapticKind.GESTURE_THRESHOLD)
                 } else if (fraction < 0.16f) {
                     ticked = false
                 }

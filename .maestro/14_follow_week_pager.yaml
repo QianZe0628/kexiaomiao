@@ -1,0 +1,18 @@
+# 从测试账号的本周周课表开始。确保课表格可见且本周不是第 20 周。
+appId: ${APP_ID}
+---
+- assertVisible: "课表"
+- assertNotVisible: "回本周"
+- swipe:
+    start: 82%, 48%
+    end: 18%, 48%
+    duration: 240
+- waitForAnimationToEnd
+- assertVisible: "回本周"
+- tapOn: "回本周"
+- waitForAnimationToEnd
+- assertNotVisible: "回本周"
+- tapOn: "日"
+- assertVisible: ".*月.*日 周.*"
+- tapOn: "周"
+- assertVisible: "课表"

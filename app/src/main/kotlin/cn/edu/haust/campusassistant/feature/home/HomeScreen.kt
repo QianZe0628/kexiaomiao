@@ -1,12 +1,19 @@
 package cn.edu.haust.campusassistant.feature.home
 
+import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
+import cn.edu.haust.campusassistant.core.designsystem.LocalVisualEffectMode
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.draw.drawBehind
+import android.os.Build
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.animation.core.Animatable
 import cn.edu.haust.campusassistant.core.designsystem.HapticKind
+import cn.edu.haust.campusassistant.core.designsystem.PredictiveBackEasing
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import kotlinx.coroutines.CancellationException
 import androidx.activity.result.contract.ActivityResultContracts
@@ -94,7 +101,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -104,7 +110,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -211,7 +216,8 @@ fun HomeScreen(
     val dark = LocalIsDarkTheme.current
     val adaptive = LocalAdaptiveLayout.current
     val focus = LocalFocusManager.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberNativeHaptics()
+    val reduceMotion = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
 
     val now by produceState(System.currentTimeMillis(), mapPaused) {
         value = System.currentTimeMillis()
@@ -414,11 +420,14 @@ fun HomeScreen(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val totalHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-        val sheet = remember(totalHeightPx, scope) { HomeSheetMotion(totalHeightPx, scope, sheetOpen) }
+        val stretchLimit = if (adaptive.isTablet || reduceMotion) 0f else with(density) { 26.dp.toPx() }
+        val sheet = remember(totalHeightPx, scope, stretchLimit) {
+            HomeSheetMotion(totalHeightPx, scope, sheetOpen, stretchLimit)
+        }
         val showSheet by remember(sheet) { derivedStateOf { sheet.offset < totalHeightPx } }
-        fun settleSheet(open: Boolean, initialVelocity: Float = 0f) {
+        fun settleSheet(open: Boolean, initialVelocity: Float = 0f, feedback: Boolean = true) {
             if (open != sheetOpen) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (feedback) haptics.perform(HapticKind.TICK)
                 if (open) closeTools()
             }
             sheetOpen = open
@@ -427,12 +436,55 @@ fun HomeScreen(
         fun finishDrag(velocity: Float) {
             settleSheet(shouldOpenDrawer(sheetOpen, sheet.offset, totalHeightPx, velocity, density.density), velocity)
         }
-        BackHandler(enabled = backHandlerEnabled && (sheetOpen || selectedPoi != null || poiDockExpanded)) {
-            when {
-                sheetOpen -> settleSheet(false)
-                selectedPoi != null -> showPlace(null)
-                expandedPoiCategory != null -> expandedPoiCategory = null
-                else -> closeTools()
+        val poiBackProgress = remember { Animatable(0f) }
+        val sheetBackProgress = remember { Animatable(0f) }
+        PredictiveBackHandler(enabled = backHandlerEnabled && (sheetOpen || selectedPoi != null || poiDockExpanded)) { progressFlow ->
+            val closingSheet = sheetOpen
+            var ticked = false
+            if (closingSheet && !adaptive.isTablet) sheet.stop()
+            try {
+                progressFlow.collect { event ->
+                    val p = event.progress.coerceIn(0f, 1f)
+                    if (closingSheet) {
+                        sheetBackProgress.snapTo(p)
+                    } else {
+                        poiBackProgress.snapTo(p)
+                    }
+                    if (!ticked && p >= 0.25f) {
+                        ticked = true
+                        haptics.perform(HapticKind.GESTURE_THRESHOLD)
+                    } else if (ticked && p < 0.16f) {
+                        ticked = false
+                    }
+                }
+                when {
+                    closingSheet -> {
+                        if (!adaptive.isTablet) {
+                            val offset = drawerPreviewOffset(
+                                sheet.offset, totalHeightPx, PredictiveBackEasing.transform(sheetBackProgress.value),
+                            )
+                            sheet.adoptPreview(offset)
+                            sheetBackProgress.snapTo(0f)
+                        }
+                        settleSheet(false, feedback = !ticked)
+                    }
+                    selectedPoi != null -> showPlace(null)
+                    expandedPoiCategory != null -> expandedPoiCategory = null
+                    else -> closeTools()
+                }
+                scope.launch {
+                    sheetBackProgress.snapTo(0f)
+                    poiBackProgress.snapTo(0f)
+                }
+            } catch (_: CancellationException) {
+                scope.launch {
+                    if (closingSheet) {
+                        sheetBackProgress.animateTo(0f, SleepDownMotionSpecs.pageSettle)
+                        if (!adaptive.isTablet) settleSheet(true, feedback = false)
+                    } else {
+                        poiBackProgress.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 560f))
+                    }
+                }
             }
         }
         val drawerPullDownConnection = remember(sheet, density) {
@@ -470,6 +522,25 @@ fun HomeScreen(
             focusSeq = focusSeq,
         )
         val railSpace = (maxHeight - viewport.top.dp - viewport.bottom.dp - 16.dp).coerceAtLeast(44.dp)
+        fun coveredFraction(): Float {
+            val preview = PredictiveBackEasing.transform(sheetBackProgress.value.coerceIn(0f, 1f))
+            return (1f - drawerPreviewOffset(sheet.offset, totalHeightPx, preview) / totalHeightPx).coerceIn(0f, 1f)
+        }
+        val blurSteps = remember(density, reduceMotion, adaptive.isTablet) {
+            if (adaptive.isTablet || reduceMotion || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) emptyList()
+            else (1..4).map { step ->
+                val radius = with(density) { (2 * step).dp.toPx() }
+                BlurEffect(radius, radius, TileMode.Clamp)
+            }
+        }
+        val mapMotion = if (adaptive.isTablet || reduceMotion) Modifier else Modifier.graphicsLayer {
+            val coverage = coveredFraction()
+            scaleX = 1f - 0.055f * coverage
+            scaleY = scaleX
+            translationY = -size.height * 0.025f * coverage
+            val blurIndex = (coverage * blurSteps.size).roundToInt() - 1
+            renderEffect = blurSteps.getOrNull(blurIndex)
+        }
         CompositionLocalProvider(LocalMapViewport provides viewport) {
             Campus3DMapView(
                 repository = campusMapRepository,
@@ -481,7 +552,7 @@ fun HomeScreen(
                 focusCoord = focusCoord,
                 focusCoordSeq = focusCoordSeq,
                 paused = mapPaused || sheetOpen,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(mapMotion),
                 onLoaded = { loadedMap = it },
                 onSelectPoi = ::showPlace,
                 onTapEmpty = { showPlace(null) },
@@ -542,11 +613,6 @@ fun HomeScreen(
                         BoxWithConstraints(
                             modifier = Modifier.fillMaxWidth().height(44.dp),
                         ) {
-                            val searchWidth by androidx.compose.animation.core.animateDpAsState(
-                                targetValue = if (isSearching) maxWidth else 44.dp,
-                                animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
-                                label = "homeSearchBarWidth",
-                            )
                             if (dateAlpha > 0.01f) {
                                 Box(
                                     modifier = Modifier
@@ -590,12 +656,9 @@ fun HomeScreen(
                                     }
                                 }
                             }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .width(searchWidth),
-                            ) {
+                            Box(Modifier.fillMaxWidth().align(Alignment.CenterEnd)) {
                                 LiquidExpandableSearchBar(
+                                    expandAlignment = Alignment.CenterEnd,
                                     query = searchQuery,
                                     onQueryChange = { searchQuery = it },
                                     placeholder = "查找教学楼、快递点、澡堂…",
@@ -838,7 +901,17 @@ fun HomeScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(start = safeTopStartPad, end = safeTopEndPad, bottom = bottomPadding + 6.dp),
+                            .padding(start = safeTopStartPad, end = safeTopEndPad, bottom = bottomPadding + 6.dp)
+                            .graphicsLayer {
+                                val p = PredictiveBackEasing.transform(poiBackProgress.value.coerceIn(0f, 1f))
+                                if (p > 0.001f) {
+                                    val s = 1f - p * 0.10f
+                                    scaleX = s
+                                    scaleY = s
+                                    translationY = p * 20.dp.toPx()
+                                    alpha = 1f - p * 0.28f
+                                }
+                            },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -1113,6 +1186,11 @@ fun HomeScreen(
         }
 
         val tabletPanel = adaptive.isTablet
+        if (!tabletPanel && showSheet) {
+            Box(Modifier.fillMaxSize().drawBehind {
+                drawRect(Color.Black, alpha = 0.24f * coveredFraction())
+            })
+        }
         val railOnRight = adaptive.sideRailPosition == SideRailPosition.RIGHT
         val drawerStartPad by animateDpAsState(
             targetValue = if (tabletPanel && !railOnRight) adaptive.contentStartInset.coerceAtLeast(12.dp) else 0.dp,
@@ -1162,10 +1240,28 @@ fun HomeScreen(
                     )
                     .width(396.dp)
                     .fillMaxHeight()
+                    .graphicsLayer {
+                        val p = PredictiveBackEasing.transform(sheetBackProgress.value.coerceIn(0f, 1f))
+                        if (p > 0.001f) {
+                            val s = 1f - p * 0.08f
+                            scaleX = s
+                            scaleY = s
+                            translationX = (if (railOnRight) 1f else -1f) * p * 36.dp.toPx()
+                            alpha = 1f - p * 0.2f
+                        }
+                    }
             } else {
                 Modifier
                     .fillMaxSize()
-                    .offset { IntOffset(0, sheet.offset.roundToInt()) }
+                    .offset {
+                        val p = PredictiveBackEasing.transform(sheetBackProgress.value.coerceIn(0f, 1f))
+                        IntOffset(0, drawerPreviewOffset(sheet.offset, totalHeightPx, p).coerceAtLeast(0f).roundToInt())
+                    }
+                    .graphicsLayer {
+                        val stretchPx = -sheet.offset.coerceAtMost(0f)
+                        scaleY = 1f + stretchPx / size.height.coerceAtLeast(1f)
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                    }
             }
             Surface(
                 modifier = panelModifier

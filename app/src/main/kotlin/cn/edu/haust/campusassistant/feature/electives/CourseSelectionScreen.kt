@@ -1,5 +1,9 @@
 package cn.edu.haust.campusassistant.feature.electives
 
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatFeedbackBus
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatFeedbackEvent
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatReaction
+
 import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -7,6 +11,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import cn.edu.haust.campusassistant.core.designsystem.MiuixNavSpecs
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imeNestedScroll
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -546,6 +556,7 @@ fun CourseSelectionScreen(
                 operatingId = null
                 if (res.ok) {
                     haptics.perform(if (elect) HapticKind.CONFIRM else HapticKind.HEAVY)
+                    KxmCatFeedbackBus.emit(KxmCatFeedbackEvent("elective_ok:$lessonId:${System.currentTimeMillis()}", KxmCatReaction.SUCCESS_NOD))
                     Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
                     courses = courses.map {
                         if (it.lessonId == lessonId) {
@@ -1221,8 +1232,25 @@ fun CourseSelectionContent(
             }
         },
     ) { insets ->
+        val density = LocalDensity.current
+        var prevTabOrdinal by remember { mutableIntStateOf(activeTab.ordinal) }
+        val tabSlideX = remember { Animatable(0f) }
+        LaunchedEffect(activeTab) {
+            val prev = prevTabOrdinal
+            val next = activeTab.ordinal
+            if (next != prev) {
+                val shiftPx = with(density) { (if (next > prev) 44.dp else (-44).dp).toPx() }
+                prevTabOrdinal = next
+                tabSlideX.snapTo(shiftPx)
+                tabSlideX.animateTo(0f, MiuixNavSpecs.tabSlideSpring)
+            }
+        }
         LazyColumn(
-            modifier = Modifier.fillMaxSize().imePadding(),
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .imeNestedScroll()
+                .graphicsLayer { translationX = tabSlideX.value },
             contentPadding = PaddingValues(
                 start = IrisDimens.SidePadding,
                 top = insets.calculateTopPadding() + 8.dp,
@@ -1676,12 +1704,20 @@ fun CourseSelectionContent(
                             }
                             if (!collapsed) {
                                 items(group.courses.take(flatLimit), key = { "pub_${it.course.lessonId}" }) { item ->
-                                    AnnotatedCourseCard(
-                                        item = item,
-                                        busy = operatingId == item.course.lessonId,
-                                        anyBusy = operatingId != null,
-                                        onAction = { onCourseAction(item) },
-                                    )
+                                    Box(
+                                        Modifier.animateItem(
+                                            fadeInSpec = tween(260),
+                                            placementSpec = MiuixNavSpecs.listPlacementSpring,
+                                            fadeOutSpec = tween(220),
+                                        ),
+                                    ) {
+                                        AnnotatedCourseCard(
+                                            item = item,
+                                            busy = operatingId == item.course.lessonId,
+                                            anyBusy = operatingId != null,
+                                            onAction = { onCourseAction(item) },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1703,13 +1739,21 @@ fun CourseSelectionContent(
                         }
                     } else {
                         items(filteredCourses.take(flatLimit), key = { "c_${it.course.lessonId}" }) { item ->
-                            AnnotatedCourseCard(
-                                item = item,
-                                busy = operatingId == item.course.lessonId,
-                                anyBusy = operatingId != null,
-                                isPendingRetake = item.course.lessonId in pendingRetakeIds,
-                                onAction = { onCourseAction(item) },
-                            )
+                            Box(
+                                Modifier.animateItem(
+                                    fadeInSpec = tween(260),
+                                    placementSpec = MiuixNavSpecs.listPlacementSpring,
+                                    fadeOutSpec = tween(220),
+                                ),
+                            ) {
+                                AnnotatedCourseCard(
+                                    item = item,
+                                    busy = operatingId == item.course.lessonId,
+                                    anyBusy = operatingId != null,
+                                    isPendingRetake = item.course.lessonId in pendingRetakeIds,
+                                    onAction = { onCourseAction(item) },
+                                )
+                            }
                         }
                         if (filteredCourses.size > flatLimit) {
                             item(key = "cs_more") {
@@ -1735,7 +1779,15 @@ fun CourseSelectionContent(
                             )
                         }
                         items(otherElectedCourses, key = { "other_${it.lessonId}" }) { course ->
-                            OtherRoundCourseCard(course)
+                            Box(
+                                Modifier.animateItem(
+                                    fadeInSpec = tween(260),
+                                    placementSpec = MiuixNavSpecs.listPlacementSpring,
+                                    fadeOutSpec = tween(220),
+                                ),
+                            ) {
+                                OtherRoundCourseCard(course)
+                            }
                         }
                     }
                 }

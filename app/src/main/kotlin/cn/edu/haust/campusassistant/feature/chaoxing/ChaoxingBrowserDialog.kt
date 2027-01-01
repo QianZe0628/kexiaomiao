@@ -49,7 +49,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import cn.edu.haust.campusassistant.core.designsystem.DownloadIconState
+import cn.edu.haust.campusassistant.core.designsystem.DownloadVisualState
 import cn.edu.haust.campusassistant.core.designsystem.IrisCard
+import cn.edu.haust.campusassistant.core.designsystem.MorphingDownloadIcon
 import cn.edu.haust.campusassistant.core.designsystem.IrisIconAction
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.IrisRetryCard
@@ -280,7 +283,17 @@ internal fun ChaoxingBrowserDialog(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(Icons.Outlined.Download, null, tint = iris.iris, modifier = Modifier.size(18.dp))
+                                    val iconState = when {
+                                        state.error != null -> DownloadIconState(DownloadVisualState.FAILED)
+                                        state.completedRecord != null -> DownloadIconState(DownloadVisualState.SUCCESS, 1f)
+                                        state.progress != null && state.progress >= 0f -> DownloadIconState(DownloadVisualState.PROGRESS, state.progress)
+                                        else -> DownloadIconState(DownloadVisualState.INDETERMINATE)
+                                    }
+                                    MorphingDownloadIcon(
+                                        itemId = state.fileName,
+                                        state = iconState,
+                                        size = 19.dp,
+                                    )
                                     Text(
                                         text = state.fileName,
                                         style = MaterialTheme.typography.titleSmall,

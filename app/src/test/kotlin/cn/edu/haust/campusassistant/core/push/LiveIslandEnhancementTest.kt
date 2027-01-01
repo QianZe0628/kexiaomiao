@@ -110,4 +110,30 @@ class LiveIslandEnhancementTest {
         assertEquals(listOf(Settings.ACTION_APP_NOTIFICATION_SETTINGS), legacy.map { it.action })
         assertTrue((modern + legacy).all { it.getStringExtra(Settings.EXTRA_APP_PACKAGE) == packageName })
     }
+
+    @Test
+    fun hyperOs3FallbackOnlySkipsFocusParamsWhenPromotedOngoingIsAllowed() {
+        assertTrue(XiaomiFocusIslandHelper.shouldAttachXiaomiFocus(sdkInt = 35, isXiaomi = true, promotedAllowed = false))
+        assertTrue(XiaomiFocusIslandHelper.shouldAttachXiaomiFocus(sdkInt = 35, isXiaomi = true, promotedAllowed = true))
+        assertTrue(XiaomiFocusIslandHelper.shouldAttachXiaomiFocus(sdkInt = 36, isXiaomi = true, promotedAllowed = false))
+        assertFalse(XiaomiFocusIslandHelper.shouldAttachXiaomiFocus(sdkInt = 36, isXiaomi = true, promotedAllowed = true))
+        assertFalse(XiaomiFocusIslandHelper.shouldAttachXiaomiFocus(sdkInt = 36, isXiaomi = false, promotedAllowed = false))
+    }
+
+    @Test
+    fun startPreviewCreatesActiveSegmentedInClassSession() {
+        val alarms = PushAlarms(context)
+        val notifications = PushNotifications(context)
+        notifications.ensureChannels()
+        val live = LiveCourseController(context, alarms, notifications, CourseQuietController(context))
+        live.startPreview()
+        val raw = context.pushPreferences().getString("live_preview_session_json", null)
+        assertNotNull(raw)
+        val json = JSONObject(raw!!)
+        assertTrue(json.getBoolean("preview"))
+        assertEquals(2, json.getJSONArray("segments").length())
+        val now = System.currentTimeMillis()
+        assertTrue(json.getLong("startAt") <= now)
+        assertTrue(json.getLong("endAt") > now)
+    }
 }

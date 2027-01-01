@@ -1,5 +1,26 @@
 package cn.edu.haust.campusassistant.feature.chargers
 
+import cn.edu.haust.campusassistant.core.designsystem.CatPullToRefreshContainer
+import cn.edu.haust.campusassistant.core.designsystem.CatRefreshOutcome
+import cn.edu.haust.campusassistant.core.designsystem.MorphingFavoriteIcon
+import cn.edu.haust.campusassistant.core.designsystem.MotionDurations
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatusBar
+import cn.edu.haust.campusassistant.core.designsystem.IrisRefreshStatus
+import cn.edu.haust.campusassistant.core.designsystem.rememberLazyListCollapseProgress
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatFeedbackBus
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatFeedbackEvent
+import cn.edu.haust.campusassistant.feature.assistant.KxmCatReaction
+import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
+import cn.edu.haust.campusassistant.core.designsystem.LocalVisualEffectMode
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
@@ -26,6 +47,14 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.imeNestedScroll
+import cn.edu.haust.campusassistant.core.designsystem.MiuixNavSpecs
+import cn.edu.haust.campusassistant.core.designsystem.SharedDetailLayout
+import cn.edu.haust.campusassistant.core.designsystem.RollingCounterText
+import cn.edu.haust.campusassistant.core.designsystem.bouncyPress
+import cn.edu.haust.campusassistant.core.designsystem.sharedDetailBounds
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -72,7 +101,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -98,13 +126,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,8 +154,6 @@ import cn.edu.haust.campusassistant.core.designsystem.LiquidCircleButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidDetailScaffold
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
 import cn.edu.haust.campusassistant.core.designsystem.LocalIsDarkTheme
-import cn.edu.haust.campusassistant.core.designsystem.SharedDetailLayout
-import cn.edu.haust.campusassistant.core.designsystem.sharedDetailBounds
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.data.ChargeAdStage
 import cn.edu.haust.campusassistant.data.ChargeTrackEventName
@@ -409,7 +432,7 @@ fun ChargersScreen(
         state = state,
         bottomPadding = bottomPadding,
         onRefresh = {
-            viewModel.refresh(poll = false)
+            viewModel.refresh(userInitiated = true)
             scope.launch { viewModel.pollWatches() }
         },
         onRefreshSite = viewModel::refreshSiteDetail,
@@ -562,7 +585,7 @@ private sealed interface ChargerNavKey {
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ChargersPage(
     selectedCampus: MapCampusId? = null,
@@ -798,10 +821,31 @@ private fun ChargersPage(
                 }
                 ChargerNavKey.List -> {
     val winter = LocalUiStyle.current == UiStyle.WINTER
+    val headerCollapse = rememberLazyListCollapseProgress(listState)
+    var prevRefreshing by remember { mutableStateOf(state.refreshing) }
+    var catOutcome by remember { mutableStateOf(CatRefreshOutcome.IDLE) }
+    LaunchedEffect(state.refreshing, state.refreshSucceeded, snap.error, snap.stale) {
+        if (state.refreshing && !prevRefreshing) {
+            catOutcome = CatRefreshOutcome.REFRESHING
+        } else if (!state.refreshing && prevRefreshing) {
+            catOutcome = when {
+                state.refreshSucceeded -> CatRefreshOutcome.SUCCESS
+                snap.error != null -> CatRefreshOutcome.FAILURE
+                else -> CatRefreshOutcome.NEUTRAL_DONE
+            }
+            if (state.refreshSucceeded) {
+                KxmCatFeedbackBus.emit(KxmCatFeedbackEvent("chargers_ok:${System.currentTimeMillis()}", KxmCatReaction.SUCCESS_NOD))
+            } else if (snap.error != null) {
+                KxmCatFeedbackBus.emit(KxmCatFeedbackEvent("chargers_err:${System.currentTimeMillis()}", KxmCatReaction.FAILURE_DROOP))
+            }
+        }
+        prevRefreshing = state.refreshing
+    }
     LiquidDetailScaffold(
         title = "充电桩",
         subtitle = if (snap.error != null && snap.rows.isEmpty()) "暂未取得站点数据 · 由 谴责 维护"
         else "空闲 $freePorts / $totalPorts · 由 谴责 维护",
+        scrollCollapseProgress = { headerCollapse.value },
         modifier = modifier.background(iris.ground),
         actions = {
             ContributorSupportHeaderPill(
@@ -841,9 +885,17 @@ private fun ChargersPage(
             }
         },
     ) { insets ->
+        CatPullToRefreshContainer(
+            refreshing = state.refreshing,
+            enabled = !state.refreshing,
+            outcome = catOutcome,
+            indicatorTopPadding = insets.calculateTopPadding() + 4.dp,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize(),
+        ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().imePadding(),
+            modifier = Modifier.fillMaxSize().imePadding().imeNestedScroll(),
             contentPadding = PaddingValues(
                 start = IrisDimens.SidePadding,
                 end = IrisDimens.SidePadding,
@@ -880,54 +932,39 @@ private fun ChargersPage(
             }
 
             item(key = "campus_filter") {
-                LiquidSegmentedControl(
-                    items = ChargerCampus.entries.map { it.label },
-                    selectedIndex = campus.ordinal,
-                    onSelect = { index ->
-                        val next = ChargerCampus.entries[index]
-                        campus = next
-                        next.mapCampus?.let { onSelectCampus?.invoke(it) }
-                        preferences.edit().putString("campus", campus.name).apply()
-                        val campusKey = when (next) {
-                            ChargerCampus.KAIYUAN -> "kaiyuan"
-                            ChargerCampus.XIYUAN -> "xiyuan"
-                            ChargerCampus.ALL -> "all"
-                        }
-                        onTrackCampusSwitch?.invoke(campusKey)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            if (state.refreshing) {
-                item(key = "loading_bar") {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
-                        color = iris.iris,
-                        trackColor = iris.chip,
-                    )
-                }
-            }
-
-            if (snap.error != null || snap.stale) {
-                item(key = "cache_notice") {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = busy.copy(alpha = 0.14f),
-                        border = BorderStroke(0.8.dp, busy.copy(alpha = 0.3f)),
+                Column {
+                    LiquidSegmentedControl(
+                        items = ChargerCampus.entries.map { it.label },
+                        selectedIndex = campus.ordinal,
+                        onSelect = { index ->
+                            val next = ChargerCampus.entries[index]
+                            campus = next
+                            next.mapCampus?.let { onSelectCampus?.invoke(it) }
+                            preferences.edit().putString("campus", campus.name).apply()
+                            val campusKey = when (next) {
+                                ChargerCampus.KAIYUAN -> "kaiyuan"
+                                ChargerCampus.XIYUAN -> "xiyuan"
+                                ChargerCampus.ALL -> "all"
+                            }
+                            onTrackCampusSwitch?.invoke(campusKey)
+                        },
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = when {
-                                snap.localCache && snap.rows.isNotEmpty() -> "${snap.error ?: "刷新失败"}，当前显示本机离线缓存。"
-                                snap.error != null -> snap.error
+                    )
+                    val unavailable = snap.error
+                    val status = when {
+                        state.refreshing -> IrisRefreshStatus.Syncing
+                        unavailable != null || snap.stale -> IrisRefreshStatus.Notice(
+                            when {
+                                snap.localCache && snap.rows.isNotEmpty() ->
+                                    "${unavailable ?: "刷新失败"}，当前显示本机离线缓存。"
+                                unavailable != null -> unavailable
                                 else -> "部分平台采集延迟，当前显示服务端上次同步数据。"
                             },
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = iris.body,
                         )
+                        state.refreshSucceeded -> IrisRefreshStatus.Success("充电桩数据已更新")
+                        else -> IrisRefreshStatus.Hidden
                     }
+                    IrisRefreshStatusBar(status, noticeColor = busy, topPadding = 11.dp)
                 }
             }
 
@@ -1214,6 +1251,11 @@ private fun ChargersPage(
                         watchBusyKey = state.watchBusyKey,
                         sharedTransitionScope = this@SharedDetailLayout,
                         animatedVisibilityScope = this@AnimatedContent,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(260),
+                            placementSpec = MiuixNavSpecs.listPlacementSpring,
+                            fadeOutSpec = tween(220),
+                        ),
                         onClick = {
                             haptics.perform(HapticKind.CLICK)
                             selectedPort = null
@@ -1240,6 +1282,7 @@ private fun ChargersPage(
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
                 )
             }
+        }
         }
     }
                 }
@@ -1407,17 +1450,15 @@ private fun KpiCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text(
-                value,
+            RollingCounterText(
+                text = value,
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontSize = valueFontSize,
                     lineHeight = 24.sp,
-                    fontFeatureSettings = "tnum",
                 ),
                 fontWeight = FontWeight.Bold,
                 color = valueColor,
                 maxLines = 1,
-                softWrap = false,
             )
             Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = labelColor, maxLines = 1, softWrap = false)
         }
@@ -1611,6 +1652,7 @@ private fun StationCard(
     watchBusyKey: String?,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleWatch: () -> Unit,
@@ -1627,9 +1669,17 @@ private fun StationCard(
         occupancy >= 90 -> busy
         else -> idle
     }
+    val reduceMotion = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
+    val occupancyFill = animateFloatAsState(
+        occupancy / 100f, if (reduceMotion) snap() else tween(MotionDurations.Data), label = "Station occupancy",
+    )
+    val meterColor = animateColorAsState(
+        occupancyColor, if (reduceMotion) snap() else tween(MotionDurations.Color), label = "Station meter color",
+    )
     val orange = Color(0xFFFF9500)
     val shape = CouiShape(20.dp, 2.5f)
     val watchLoading = watchBusyKey == row.key
+    val pressInteraction = remember { MutableInteractionSource() }
     val sharedMod = Modifier.sharedDetailBounds(
         sharedTransitionScope, animatedVisibilityScope, "charger_site_card_${row.key}",
     )
@@ -1637,13 +1687,18 @@ private fun StationCard(
         sharedTransitionScope, animatedVisibilityScope, "charger_provider_${row.key}", badge = true,
     )
 
-    IrisCard(modifier = Modifier.fillMaxWidth().then(sharedMod), shape = shape) {
+    IrisCard(modifier = modifier.fillMaxWidth().then(sharedMod).bouncyPress(pressInteraction, pressedScale = 0.968f), shape = shape) {
         Column(Modifier.fillMaxWidth().clip(shape)) {
             // Main clickable area
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Button, onClick = onClick)
+                    .clickable(
+                        interactionSource = pressInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onClick,
+                    )
                     .padding(start = 16.dp, end = 16.dp, top = 15.dp, bottom = 13.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1689,12 +1744,11 @@ private fun StationCard(
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
+                        RollingCounterText(
                             text = row.freePorts.toString(),
                             style = MaterialTheme.typography.headlineMedium.copy(
                                 fontSize = 26.sp,
                                 lineHeight = 27.sp,
-                                fontFeatureSettings = "tnum",
                             ),
                             fontWeight = FontWeight.Bold,
                             color = if (row.freePorts > 0) idle else muted,
@@ -1744,16 +1798,17 @@ private fun StationCard(
 
                 // Occupancy progress bar + meta row
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Box(Modifier.fillMaxWidth().height(6.dp).background(iris.chip, CircleShape)) {
-                        if (occupancy > 0) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth(occupancy / 100f)
-                                    .fillMaxHeight()
-                                    .background(occupancyColor, CircleShape),
-                            )
-                        }
-                    }
+                    Box(
+                        Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(iris.chip)
+                            .drawBehind {
+                                val width = size.width * occupancyFill.value.coerceIn(0f, 1f)
+                                if (width > 0f) drawRoundRect(
+                                    color = meterColor.value,
+                                    size = Size(width, size.height),
+                                    cornerRadius = CornerRadius(size.height / 2f),
+                                )
+                            },
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1800,10 +1855,13 @@ private fun StationCard(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = if (favorited) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = null,
-                        tint = if (favorited) orange else iris.slate,
+                    MorphingFavoriteIcon(
+                        itemId = row.key,
+                        selected = favorited,
+                        onToggle = null,
+                        activeTint = orange,
+                        inactiveTint = iris.slate,
+                        iconSize = 14.dp,
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
@@ -1933,6 +1991,7 @@ internal fun DevicePortCard(
     val fault = chargerFaultInk()
     val muted = Color(0xFF8E8E93)
     val connectors = device.connectors.orEmpty()
+    val reduceMotion = LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER
     val free = device.freePorts ?: connectors.count { it.status == "AVAILABLE" }
     val total = device.totalPorts ?: connectors.size
     val rec = remember(connectors) { ChargerCore.recommendPort(connectors) }
@@ -2032,6 +2091,20 @@ internal fun DevicePortCard(
                                     val fillRatio = if (isCharging) {
                                         (ChargerCore.capProgress(c.elapsedMinutes) / 100f).coerceIn(0.15f, 1f)
                                     } else 1f
+                                    val paintedColor = animateColorAsState(
+                                        barColor, if (reduceMotion) snap() else tween(MotionDurations.Color), label = "Connector state",
+                                    )
+                                    val paintedFill = animateFloatAsState(
+                                        fillRatio, if (reduceMotion) snap() else tween(MotionDurations.Data), label = "Connector duration",
+                                    )
+                                    val releaseHalo = remember(siteKey, device.stationId, c.connectorId) { Animatable(0f) }
+                                    var wasFree by remember(siteKey, device.stationId, c.connectorId) { mutableStateOf(isFree) }
+                                    LaunchedEffect(isFree, reduceMotion) {
+                                        val becameFree = isFree && !wasFree
+                                        wasFree = isFree
+                                        releaseHalo.snapTo(if (becameFree && !reduceMotion) 1f else 0f)
+                                        if (becameFree && !reduceMotion) releaseHalo.animateTo(0f, tween(420))
+                                    }
                                     val statusText = when (statusUpper) {
                                         "AVAILABLE" -> "空闲"
                                         "CHARGING" -> "充电中"
@@ -2069,9 +2142,21 @@ internal fun DevicePortCard(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .fillMaxHeight(fillRatio)
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(barColor),
+                                                    .fillMaxHeight()
+                                                    .drawBehind {
+                                                        val h = size.height * paintedFill.value.coerceIn(0f, 1f)
+                                                        drawRoundRect(
+                                                            color = paintedColor.value,
+                                                            topLeft = Offset(0f, size.height - h),
+                                                            size = Size(size.width, h),
+                                                            cornerRadius = CornerRadius(4.dp.toPx()),
+                                                        )
+                                                        val halo = releaseHalo.value
+                                                        if (halo > 0f) drawCircle(
+                                                            color = Color.White.copy(alpha = 0.36f * halo),
+                                                            radius = size.height * (0.12f + (1f - halo) * 0.6f),
+                                                        )
+                                                    },
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 if (isFault || isOffline) {

@@ -87,6 +87,9 @@ import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import cn.edu.haust.campusassistant.core.designsystem.DownloadIconState
+import cn.edu.haust.campusassistant.core.designsystem.DownloadVisualState
+import cn.edu.haust.campusassistant.core.designsystem.MorphingDownloadIcon
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -130,6 +133,7 @@ internal fun NativeDocumentPreviewDialog(
     var report by remember(resource.id) { mutableStateOf(false) }
     var opening by remember(resource.id) { mutableStateOf(false) }
     var saving by remember(resource.id) { mutableStateOf(false) }
+    var actionDownloadState by remember(resource.id) { mutableStateOf(DownloadIconState()) }
     val requests = remember(resource.id) { MutableStateFlow(0) }
     val requested by requests.collectAsState()
     val fetching = !failed && when {
@@ -219,7 +223,7 @@ internal fun NativeDocumentPreviewDialog(
                                     }
                                 }
                             }
-                            FavoriteAction(favorited, onToggleFavorite)
+                            FavoriteAction(favorited, onToggleFavorite, itemId = resource.id)
                             IrisIconAction({ report = true }) {
                                 Icon(Icons.Outlined.Flag, "举报异常资料", tint = iris.grey, modifier = Modifier.size(19.dp))
                             }
@@ -284,12 +288,17 @@ internal fun NativeDocumentPreviewDialog(
                                     LiquidButton(
                                         if (saving) "正在保存" else "保存原图",
                                         {
+                                            if (saving) return@LiquidButton
                                             val raw = frame?.takeIf { it.page == requested }?.original ?: return@LiquidButton
                                             saving = true
+                                            actionDownloadState = DownloadIconState(DownloadVisualState.INDETERMINATE)
                                             scope.launch {
                                                 try {
                                                     val name = "${resource.course.ifBlank { resource.title }}_${requested + 1}"
                                                     val ok = saveImageBytesToGallery(context, raw, name)
+                                                    actionDownloadState = DownloadIconState(
+                                                        if (ok) DownloadVisualState.SUCCESS else DownloadVisualState.FAILED,
+                                                    )
                                                     onToast(if (ok) "原图已保存到相册" else "保存失败，请检查相册权限")
                                                 } finally { saving = false }
                                             }
@@ -301,14 +310,19 @@ internal fun NativeDocumentPreviewDialog(
                                     LiquidButton(
                                         "系统应用打开",
                                         {
+                                            if (opening) return@LiquidButton
                                             opening = true
+                                            actionDownloadState = DownloadIconState(DownloadVisualState.INDETERMINATE)
                                             scope.launch {
                                                 try {
                                                     val cached = file ?: onDownloadDocument(resource).getOrThrow().also { file = it }
+                                                    actionDownloadState = DownloadIconState(DownloadVisualState.SUCCESS)
                                                     onOpenFileWithSystem(cached, resource.documentMimeType())
                                                 } catch (cancelled: CancellationException) {
+                                                    actionDownloadState = DownloadIconState(DownloadVisualState.IDLE)
                                                     throw cancelled
                                                 } catch (_: Exception) {
+                                                    actionDownloadState = DownloadIconState(DownloadVisualState.FAILED)
                                                     onOpenExternalUrl(external)
                                                 } finally { opening = false }
                                             }
@@ -316,6 +330,13 @@ internal fun NativeDocumentPreviewDialog(
                                         Modifier.weight(1f), primary = false, height = 41.dp,
                                         enabled = !opening && (!fetching || file != null),
                                         contentPadding = PaddingValues(horizontal = 4.dp),
+                                    )
+                                }
+                                if (actionDownloadState.status != DownloadVisualState.IDLE) {
+                                    MorphingDownloadIcon(
+                                        itemId = resource.id,
+                                        state = actionDownloadState,
+                                        size = 18.dp,
                                     )
                                 }
                                 LiquidButton(

@@ -63,6 +63,7 @@ import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
 import cn.edu.haust.campusassistant.core.designsystem.LiquidButton
 import cn.edu.haust.campusassistant.core.designsystem.LiquidChip
 import cn.edu.haust.campusassistant.core.designsystem.LiquidSegmentedControl
+import cn.edu.haust.campusassistant.core.designsystem.RollingCounterText
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
 import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.scraper.eams.CourseItem
@@ -628,13 +629,12 @@ private fun GradesHeroSummaryCard(
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White.copy(alpha = 0.88f),
                     )
-                    Text(
+                    RollingCounterText(
                         text = String.format(Locale.ROOT, "%.2f", summary.haustGpa),
                         style = MaterialTheme.typography.displaySmall.copy(
                             fontSize = 36.sp,
                             lineHeight = 40.sp,
                             letterSpacing = (-1).sp,
-                            fontFeatureSettings = "tnum",
                         ),
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
@@ -680,11 +680,10 @@ private fun GradesHeroSummaryCard(
                     label = "总学分绩点",
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(
+                    RollingCounterText(
                         text = String.format(Locale.ROOT, "%.2f", summary.totalCreditPoints),
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontSize = 16.sp,
-                            fontFeatureSettings = "tnum",
                         ),
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,

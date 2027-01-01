@@ -1,0 +1,22 @@
+# 搜索框连续形变 + 标题折叠 + 预测性返回契约
+# 前提：从首页启动（西苑/开元冬夜版或经典版），设备已安装测试包
+appId: ${APP_ID}
+---
+- tapOn: "资料"
+- waitForAnimationToEnd
+- assertVisible: "河科汇资料库"
+- scroll:
+    direction: DOWN
+- assertVisible: "河科汇资料库"
+- scroll:
+    direction: UP
+- assertVisible: "河科汇资料库"
+- tapOn: "校园消息"
+- waitForAnimationToEnd
+- tapOn: "搜索通知"
+- waitForAnimationToEnd
+- inputText: "教务"
+- assertVisible: "清除搜索内容"
+- back
+- waitForAnimationToEnd
+- assertVisible: "校园通知"

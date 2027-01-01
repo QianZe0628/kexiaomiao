@@ -22,7 +22,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -31,7 +31,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -90,6 +93,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -664,11 +668,34 @@ internal fun SoftwareUpdatePage(versionName: String, versionCode: Int, onCheckUp
     val dark = LocalIsDarkTheme.current
     var showMenu by rememberSaveable { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
-    BackHandler(showHistory) { showHistory = false }
+    val historyBackScope = rememberCoroutineScope()
+    val historyBackProgress = remember { Animatable(0f) }
+    PredictiveBackHandler(enabled = showHistory) { progressFlow ->
+        try {
+            progressFlow.collect { event ->
+                historyBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+            }
+            showHistory = false
+            historyBackScope.launch { historyBackProgress.snapTo(0f) }
+        } catch (_: CancellationException) {
+            historyBackScope.launch {
+                historyBackProgress.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 560f))
+            }
+        }
+    }
     AnimatedContent(
         targetState = showHistory,
         transitionSpec = { fadeIn(tween(230)) togetherWith fadeOut(tween(120)) },
         label = "发布日志切换",
+        modifier = Modifier.graphicsLayer {
+            val p = historyBackProgress.value.coerceIn(0f, 1f)
+            if (p > 0.001f) {
+                val s = 1f - p * 0.10f
+                scaleX = s
+                scaleY = s
+                translationX = p * size.width * 0.10f
+            }
+        },
     ) { history ->
         if (history) {
             ChangelogHistoryPage(runtime.includeBetaUpdates) { showHistory = false }
