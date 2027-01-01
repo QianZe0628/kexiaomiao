@@ -54,6 +54,7 @@ internal fun MotionBottomPanel(
         onDismiss = onDismiss,
         source = source,
         dismissOnScrim = true,
+        blurBehind = true,
         dimAmount = { 1f - (offset / extent).coerceIn(0f, 0.9f) },
         destination = { it.copy(top = it.bottom - it.height * fraction) },
     ) { close, _ ->

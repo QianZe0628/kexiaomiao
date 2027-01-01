@@ -60,7 +60,6 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -68,8 +67,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -87,6 +84,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.foundation.pager.HorizontalPager
+import cn.edu.haust.campusassistant.core.designsystem.rememberSectionPager
+import cn.edu.haust.campusassistant.core.designsystem.LocalMotionPageVisible
+import cn.edu.haust.campusassistant.core.designsystem.WinterSearchBar
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.clip
@@ -272,6 +277,7 @@ fun ChaoxingScreen(
         onLoadProgress = { viewModel.loadProgress(force = false) },
         onClearDownloadHistory = viewModel::clearDownloadHistory,
         onRemoveDownloadHistory = viewModel::removeDownloadHistory,
+        onRestoreDownloadHistory = viewModel::restoreDownloadHistory,
         onOpenDownload = openDownload,
     )
     }
@@ -324,6 +330,7 @@ fun ChaoxingContent(
     onLoadProgress: () -> Unit = {},
     onClearDownloadHistory: () -> Unit = {},
     onRemoveDownloadHistory: (String) -> Unit = {},
+    onRestoreDownloadHistory: (List<ChaoxingDownloadRecord>) -> Unit = {},
     onOpenDownload: (ChaoxingDownloadRecord) -> Unit = {},
     navigation: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
@@ -371,6 +378,21 @@ fun ChaoxingContent(
     val ignored = settings.ignoredCourses
     // Persist on tap. Only removal from this list is deferred until the ring and strike have settled.
     val scope = rememberCoroutineScope()
+    val historySnackbar = remember { SnackbarHostState() }
+    var removedHistory by remember { mutableStateOf(emptyList<ChaoxingDownloadRecord>()) }
+    LaunchedEffect(state.loggingOut, state.showLogin, state.authExpired) {
+        if (state.loggingOut || state.showLogin || state.authExpired) removedHistory = emptyList()
+    }
+    LaunchedEffect(removedHistory) {
+        if (removedHistory.isEmpty()) return@LaunchedEffect
+        val records = removedHistory
+        val result = historySnackbar.showSnackbar(
+            if (records.size == 1) "已移除下载记录" else "已清空下载记录",
+            "撤销", duration = SnackbarDuration.Short,
+        )
+        removedHistory = emptyList()
+        if (result == SnackbarResult.ActionPerformed) onRestoreDownloadHistory(records)
+    }
     val finishing = remember(loggedIn, state.loggingOut) { mutableStateMapOf<String, Job>() }
     val manualDoneKeys = remember(state.manualDone, finishing.toMap()) { state.manualDone.keys - finishing.keys }
     val toggle: (String, String) -> Unit = { key, title ->
@@ -528,6 +550,9 @@ fun ChaoxingContent(
     }
     val listState = if (section == ChaoxingSection.TODO) todoLists.getValue(todoFilter)
         else sectionLists.getValue(section)
+    val pager = rememberSectionPager(ChaoxingSection.entries.size, section.ordinal) { page ->
+        section = ChaoxingSection.entries[page]
+    }
     val headerCollapse = rememberLazyListCollapseProgress(listState)
     var prevRefreshing by remember { mutableStateOf(isRefreshing) }
     var catOutcome by remember { mutableStateOf(CatRefreshOutcome.IDLE) }
@@ -612,19 +637,26 @@ fun ChaoxingContent(
                         selectedIndex = section.ordinal,
                         onSelect = { section = ChaoxingSection.entries[it] },
                         evenlySpaced = true,
-                        swipeToSelect = true,
+                        pagerPosition = { pager.currentPage + pager.currentPageOffsetFraction },
                     ) else LiquidSegmentedControl(
                         items = labels,
                         selectedIndex = section.ordinal,
                         onSelect = { section = ChaoxingSection.entries[it] },
+                        pagerPosition = pager.currentPage + pager.currentPageOffsetFraction,
                         modifier = Modifier.fillMaxWidth(),
                     )
             }
         },
     ) { insets ->
+        Box(Modifier.fillMaxSize()) {
+        HorizontalPager(pager, Modifier.fillMaxSize(), key = { ChaoxingSection.entries[it].name }) { page ->
+        val section = ChaoxingSection.entries[page]
+        val listState = if (section == ChaoxingSection.TODO) todoLists.getValue(todoFilter) else sectionLists.getValue(section)
+        val active = page == pager.settledPage && LocalMotionPageVisible.current
+        CompositionLocalProvider(LocalMotionPageVisible provides active) {
         CatPullToRefreshContainer(
             refreshing = isRefreshing,
-            enabled = !settings.examSafeMode && !state.loggingOut && !isRefreshing,
+            enabled = active && !settings.examSafeMode && !state.loggingOut && !isRefreshing,
             outcome = catOutcome,
             indicatorTopPadding = insets.calculateTopPadding() + 4.dp,
             onRefresh = { onRefresh(section, todoFilter) },
@@ -1066,27 +1098,10 @@ fun ChaoxingContent(
 
                     ChaoxingSection.MATERIALS -> {
                         item(key = "material_search", contentType = "search") {
-                            OutlinedTextField(
-                                value = materialQuery,
-                                onValueChange = { materialQuery = it },
-                                placeholder = { Text("搜索课程或老师", style = MaterialTheme.typography.bodyMedium, color = iris.grey) },
-                                leadingIcon = { Icon(Icons.Outlined.Search, null, tint = iris.grey, modifier = Modifier.size(18.dp)) },
-                                trailingIcon = if (materialQuery.isNotEmpty()) {
-                                    {
-                                        IrisIconAction({ materialQuery = "" }) {
-                                            Icon(Icons.Outlined.Close, "清空搜索", tint = iris.ink, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                } else null,
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = iris.card,
-                                    unfocusedContainerColor = iris.card,
-                                    focusedBorderColor = iris.iris.copy(alpha = 0.5f),
-                                    unfocusedBorderColor = iris.hairline,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
+                            WinterSearchBar(
+                                query = materialQuery,
+                                onQueryChange = { materialQuery = it },
+                                placeholder = "搜索课程或老师",
                             )
                         }
 
@@ -1134,7 +1149,10 @@ fun ChaoxingContent(
                                     Text("最近下载", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = iris.grey)
                                     LiquidButton(
                                         text = "清空记录",
-                                        onClick = onClearDownloadHistory,
+                                        onClick = {
+                                            removedHistory = state.downloadHistory
+                                            onClearDownloadHistory()
+                                        },
                                         primary = false,
                                         height = 36.dp,
                                     )
@@ -1142,7 +1160,10 @@ fun ChaoxingContent(
                             }
                             items(downloads, key = { "saved:${it.id}" }, contentType = { "history" }) { record ->
                                 IrisCard(Modifier.fillMaxWidth().animateItem()) {
-                                    DownloadHistoryRow(record, clock, { onOpenDownload(record) }, { onRemoveDownloadHistory(record.id) })
+                                    DownloadHistoryRow(record, clock, { onOpenDownload(record) }) {
+                                        removedHistory = (removedHistory + record).distinctBy { it.id }
+                                        onRemoveDownloadHistory(record.id)
+                                    }
                                 }
                             }
                             if (state.downloadHistory.size > 3) {
@@ -1251,6 +1272,10 @@ fun ChaoxingContent(
             }
         }
 
+        }
+        }
+        }
+        SnackbarHost(historySnackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottomPadding))
         val lastToast = remember { mutableStateOf<ChaoxingUndoToast?>(null) }
         SideEffect { if (state.undoToast != null) lastToast.value = state.undoToast }
         IrisPanelTransition(

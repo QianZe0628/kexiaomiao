@@ -1,0 +1,17 @@
+# The first page of the library is the starting point. Drag the list body.
+appId: ${APP_ID}
+---
+- launchApp
+- tapOn: "资料"
+- assertVisible: "河科汇资料库"
+- tapOn: "资料"
+- swipe:
+    start: 83%, 58%
+    end: 16%, 58%
+    duration: 380
+- assertVisible: "AI 助手对话"
+- swipe:
+    start: 16%, 58%
+    end: 83%, 58%
+    duration: 380
+- assertVisible: "搜课程或资料|搜索课程、讲义或刷题码"

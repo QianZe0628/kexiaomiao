@@ -79,6 +79,10 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.runtime.CompositionLocalProvider
+import cn.edu.haust.campusassistant.core.designsystem.rememberSectionPager
+import cn.edu.haust.campusassistant.core.designsystem.LocalMotionPageVisible
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -424,8 +428,10 @@ fun ResourcesContent(
         }
     }
     val tabs = shownTabs.map { it.label }
-
     val focus = LocalFocusManager.current
+    val selectTab: (Int) -> Unit = { index -> focus.clearFocus(); hubTab = shownTabs[index] }
+    val pager = key(shownTabs) { rememberSectionPager(shownTabs.size, shownTabs.indexOf(hubTab).coerceAtLeast(0), selectTab) }
+
     val offline = state.syncNote == "离线缓存" || state.ugcCatalogOffline
 
 
@@ -537,17 +543,23 @@ fun ResourcesContent(
             if (winter) WinterUnderlineTabs(
                 tabs = shownTabs.map { WinterTabItem(it.label, unreadDot = it == ResourcesHubTab.NOTICES && noticeUnreadCount > 0) },
                 evenlySpaced = true,
-                swipeToSelect = true,
+                pagerPosition = { pager.currentPage + pager.currentPageOffsetFraction },
                 selectedIndex = shownTabs.indexOf(hubTab).coerceAtLeast(0),
-                onSelect = { focus.clearFocus(); hubTab = shownTabs[it] },
+                onSelect = selectTab,
             ) else LiquidSegmentedControl(
                 items = tabs,
                 selectedIndex = shownTabs.indexOf(hubTab).coerceAtLeast(0),
-                onSelect = { focus.clearFocus(); hubTab = shownTabs[it] },
+                onSelect = selectTab,
+                pagerPosition = pager.currentPage + pager.currentPageOffsetFraction,
                 modifier = Modifier.fillMaxWidth(),
             )
         },
     ) { insets ->
+        HorizontalPager(pager, Modifier.fillMaxSize(), key = { shownTabs[it].name }) { page ->
+        val hubTab = shownTabs[page]
+        val list = sectionLists.getValue(hubTab)
+        val active = page == pager.settledPage && LocalMotionPageVisible.current
+        CompositionLocalProvider(LocalMotionPageVisible provides active) section@{
         if (hubTab == ResourcesHubTab.NOTICES || hubTab == ResourcesHubTab.MENTORS) {
             Box(Modifier.fillMaxSize().padding(top = insets.calculateTopPadding())) {
                 embeddedState.SaveableStateProvider(hubTab.name) {
@@ -555,12 +567,12 @@ fun ResourcesContent(
                     else mentorsContent?.invoke(bottomPadding)
                 }
             }
-            return@LiquidDetailScaffold
+            return@section
         }
         val resRefreshing = if (hubTab == ResourcesHubTab.GPA) gradesRefreshing else state.syncing
         CatPullToRefreshContainer(
             refreshing = resRefreshing,
-            enabled = !resRefreshing,
+            enabled = active && !resRefreshing,
             outcome = when {
                 resRefreshing -> CatRefreshOutcome.REFRESHING
                 state.syncNote == "离线缓存" -> CatRefreshOutcome.FAILURE
@@ -954,6 +966,8 @@ fun ResourcesContent(
         }
     }
 
+    }
+    }
     if (ugcOpen) {
         HekehuiUgcSheet(
             requestCourse = requestedCourse,

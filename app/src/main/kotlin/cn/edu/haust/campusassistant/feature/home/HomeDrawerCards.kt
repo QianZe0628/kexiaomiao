@@ -1,6 +1,8 @@
 package cn.edu.haust.campusassistant.feature.home
 
 import android.content.Context
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -1077,7 +1079,9 @@ internal fun HomeCampusCardDialog(
     source: Rect? = null,
 ) {
     val iris = IrisKeepsake.palette
-    MotionBottomPanel(source, onDismiss, fraction = 0.38f) { close ->
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    MotionBottomPanel(source, onDismiss, fraction = 0.48f) { close ->
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1086,7 +1090,15 @@ internal fun HomeCampusCardDialog(
             Text("校园卡", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(summary.headline, style = MaterialTheme.typography.titleMedium, color = iris.ink)
             Text(summary.detail, style = MaterialTheme.typography.bodySmall, color = iris.grey, lineHeight = 20.sp)
-            LiquidButton(text = "知道了", onClick = close, modifier = Modifier.fillMaxWidth())
+            LiquidButton(
+                text = "打开我i科大",
+                onClick = {
+                    runCatching { uriHandler.openUri("https://i.haust.edu.cn") }
+                        .onFailure { Toast.makeText(context, "无法打开我i科大，请检查浏览器", Toast.LENGTH_SHORT).show() }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            LiquidButton(text = "关闭", onClick = close, primary = false, modifier = Modifier.fillMaxWidth())
         }
     }
 }

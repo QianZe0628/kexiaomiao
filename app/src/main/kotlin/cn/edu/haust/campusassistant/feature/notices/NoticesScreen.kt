@@ -27,7 +27,13 @@ import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
+import cn.edu.haust.campusassistant.core.designsystem.LocalVisualEffectMode
+import cn.edu.haust.campusassistant.core.designsystem.VisualEffectMode
 import androidx.compose.animation.expandVertically
 import cn.edu.haust.campusassistant.core.designsystem.MiuixNavSpecs
 import androidx.compose.animation.shrinkVertically
@@ -74,7 +80,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
+import cn.edu.haust.campusassistant.core.designsystem.IrisLoadingState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -93,6 +99,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.geometry.Rect
 import cn.edu.haust.campusassistant.core.designsystem.MotionBottomPanel
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -1567,39 +1574,44 @@ private fun NoticeInlineImageCard(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        when {
-            loading -> {
-                Box(Modifier.fillMaxWidth().heightIn(min = 120.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = iris.iris, modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
+        val duration = if (LocalVisualEffectMode.current == VisualEffectMode.LOW_POWER) 0 else 170
+        AnimatedContent(
+            targetState = loading to bitmap,
+            transitionSpec = { fadeIn(tween(duration)) togetherWith fadeOut(tween(duration / 2)) },
+            label = "通知图片加载",
+        ) { (busy, image) ->
+            when {
+                busy -> {
+                    IrisLoadingState("正在读取通知图片…", Modifier.heightIn(min = 120.dp))
                 }
-            }
-            bitmap != null -> {
-                Image(
-                    bitmap = bitmap!!,
-                    contentDescription = "通知图片，点击全屏缩放查看",
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)
-                        .onGloballyPositioned { imageCoordinates[0] = it }.clip(CouiShape(12.dp, 2.5f)),
-                    contentScale = ContentScale.Fit,
-                )
-                Text("点击图片可全屏双指缩放 / 双击放大", style = MaterialTheme.typography.labelSmall, color = iris.grey)
-            }
-            else -> {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LiquidButton(
-                        text = "应用内查看图片",
-                        onClick = onOpenInApp,
-                        primary = false,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
+                image != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Image(
+                        bitmap = image,
+                        contentDescription = "通知图片，点击全屏缩放查看",
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 360.dp)
+                            .onGloballyPositioned { imageCoordinates[0] = it }.clip(CouiShape(12.dp, 2.5f)),
+                        contentScale = ContentScale.Fit,
                     )
-                    LiquidButton(
-                        text = "浏览器打开",
-                        onClick = onOpenExternal,
-                        primary = false,
-                        trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    )
+                    Text("点击图片可全屏双指缩放 / 双击放大", style = MaterialTheme.typography.labelSmall, color = iris.grey)
+                }
+                else -> {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiquidButton(
+                            text = "应用内查看图片",
+                            onClick = onOpenInApp,
+                            primary = false,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        )
+                        LiquidButton(
+                            text = "浏览器打开",
+                            onClick = onOpenExternal,
+                            primary = false,
+                            trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1939,16 +1951,11 @@ private fun CampusNoticeFilterSheet(
     onDismiss: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = iris.ground,
-        contentColor = iris.ink,
-        shape = sheetShape,
-    ) {
+    MotionBottomPanel(source = null, onDismiss = onDismiss, fraction = 0.84f) { close ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -2050,7 +2057,7 @@ private fun CampusNoticeFilterSheet(
                 )
                 LiquidButton(
                     text = "查看 $visibleCount 条结果",
-                    onClick = onDismiss,
+                    onClick = close,
                     modifier = Modifier.weight(1f),
                 )
             }

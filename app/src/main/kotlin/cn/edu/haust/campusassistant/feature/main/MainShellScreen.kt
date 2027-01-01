@@ -120,7 +120,6 @@ import cn.edu.haust.campusassistant.data.CampusSnapshot
 import cn.edu.haust.campusassistant.data.CampusZone
 import cn.edu.haust.campusassistant.data.ChaoxingSummary
 import cn.edu.haust.campusassistant.data.termMonday
-import androidx.compose.ui.platform.LocalContext
 import cn.edu.haust.campusassistant.core.shortcuts.AppShortcutsManager
 import cn.edu.haust.campusassistant.feature.academics.AcademicsScreen
 import cn.edu.haust.campusassistant.feature.academics.PublicElectiveBucketId
@@ -559,7 +558,7 @@ fun MainShellScreen(
                                 // 常驻页面保活避免重建（零重组、零 WebView 重载），但彻底跳过不可见页的绘制调用，
                                 // 让 layerBackdrop 每帧只录制当前可见页，实现满帧切页！
                                 val pos = pager.currentPage + pager.currentPageOffsetFraction
-                                if (kotlin.math.abs(pos - page) < 1.02f) {
+                                if (kotlin.math.abs(pos - page) < 1f) {
                                     drawContent()
                                 }
                             }

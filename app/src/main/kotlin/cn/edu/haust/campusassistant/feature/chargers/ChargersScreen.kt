@@ -98,6 +98,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHostState
 import cn.edu.haust.campusassistant.core.designsystem.rememberFavoriteToggleWithUndo
 import androidx.compose.material3.AlertDialog
@@ -450,6 +452,7 @@ fun ChargersScreen(
         onToggleFavorite = viewModel::toggleFavorite,
         onToggleWatch = viewModel::toggleWatch,
         onTogglePortWatch = viewModel::togglePortWatch,
+        onSettleWatchRemoval = viewModel::settleWatchRemoval,
         onOpenSite = { row ->
             viewModel.track(
                 name = ChargeTrackEventName.STATION_VIEW,
@@ -611,6 +614,7 @@ private fun ChargersPage(
     onLocateDistance: () -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleWatch: (ChargerSiteRow) -> Unit,
+    onSettleWatchRemoval: (ChargeWatchRemoval, Boolean) -> Unit = { _, _ -> },
     onTogglePortWatch: ((ChargerSiteRow, String, String) -> Unit)? = null,
     onOpenSite: (ChargerSiteRow) -> Unit,
     onCloseSite: () -> Unit,
@@ -663,6 +667,13 @@ private fun ChargersPage(
     val favKeys = state.favorites
     val favoriteSnackbar = remember { SnackbarHostState() }
     val toggleFavorite = rememberFavoriteToggleWithUndo(favKeys, onToggleFavorite, favoriteSnackbar, "已取消收藏站点")
+    LaunchedEffect(state.watchRemoval) {
+        val removal = state.watchRemoval ?: return@LaunchedEffect
+        favoriteSnackbar.currentSnackbarData?.dismiss()
+        val message = if (removal.connectorId == null) "已关闭站点提醒" else "已关闭插口提醒"
+        val choice = favoriteSnackbar.showSnackbar(message, "撤销", duration = SnackbarDuration.Short)
+        onSettleWatchRemoval(removal, choice == SnackbarResult.ActionPerformed)
+    }
     val favFreeRows = remember(campusRows, favKeys) {
         campusRows.filter { it.key in favKeys && it.freePorts > 0 }
     }

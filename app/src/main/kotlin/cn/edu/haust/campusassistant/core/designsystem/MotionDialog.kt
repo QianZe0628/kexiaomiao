@@ -10,6 +10,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.runtime.SideEffect
 import android.view.WindowManager
+import android.os.Build
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.snapshotFlow
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +33,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
@@ -50,6 +55,7 @@ internal fun MotionDialog(
     scrim: Color = Color.Black.copy(alpha = 0.40f),
     dimAmount: () -> Float = { 1f },
     dismissOnScrim: Boolean = false,
+    blurBehind: Boolean = false,
     destination: (Rect) -> Rect = { it },
     content: @Composable BoxScope.(close: () -> Unit, progress: () -> Float) -> Unit,
 ) {
@@ -64,12 +70,30 @@ internal fun MotionDialog(
         ),
     ) {
         val view = LocalView.current
+        val window = (view.parent as? DialogWindowProvider)?.window
+        val blurLimit = with(LocalDensity.current) { 12.dp.toPx() }
         SideEffect {
-            val window = (view.parent as? DialogWindowProvider)?.window
             window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             window?.setWindowAnimations(0)
         }
         val progress = remember(reduced) { Animatable(if (reduced) 1f else 0f) }
+        LaunchedEffect(window, blurBehind, reduced, blurLimit) {
+            if (window == null || !blurBehind || reduced || Build.VERSION.SDK_INT < 31) return@LaunchedEffect
+            if (!window.windowManager.isCrossWindowBlurEnabled) return@LaunchedEffect
+            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            try {
+                snapshotFlow { (progress.value.coerceIn(0f, 1f) * blurLimit / 3f).roundToInt() * 3 }
+                    .collect { radius ->
+                        val attrs = window.attributes
+                        if (attrs.blurBehindRadius != radius) {
+                            attrs.blurBehindRadius = radius
+                            window.attributes = attrs
+                        }
+                    }
+            } finally {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            }
+        }
         var viewport by remember { mutableStateOf<Rect?>(null) }
         var closing by remember { mutableStateOf(false) }
         var seeking by remember { mutableStateOf(false) }

@@ -32,6 +32,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -117,8 +119,13 @@ internal fun MotionImageViewer(
 }
 
 @Composable
-internal fun MotionZoomableImage(bitmap: ImageBitmap, label: String, modifier: Modifier = Modifier) {
-    MotionZoomableImage(bitmap, label, remember(bitmap) { ImageMotionState() }, modifier)
+internal fun MotionZoomableImage(
+    bitmap: ImageBitmap,
+    label: String,
+    modifier: Modifier = Modifier,
+    onOpen: (() -> Unit)? = null,
+) {
+    MotionZoomableImage(bitmap, label, remember(bitmap) { ImageMotionState() }, modifier, onOpen = onOpen)
 }
 
 @Composable
@@ -128,16 +135,21 @@ private fun MotionZoomableImage(
     state: ImageMotionState,
     modifier: Modifier = Modifier,
     onDismiss: (() -> Unit)? = null,
+    onOpen: (() -> Unit)? = null,
     onHeight: (Float) -> Unit = {},
     transformFraction: () -> Float = { 1f },
 ) {
     val scope = rememberCoroutineScope()
     val dismiss by rememberUpdatedState(onDismiss)
+    val open by rememberUpdatedState(onOpen)
     Box(
         modifier.fillMaxSize()
+            .then(if (onOpen != null) Modifier.semantics {
+                onClick(label = "全屏查看图片") { open?.invoke(); true }
+            } else Modifier)
             .pointerInput(bitmap) {
                 detectTapGestures(
-                    onTap = { if (state.zoom <= 1.01f) dismiss?.invoke() },
+                    onTap = { if (state.zoom <= 1.01f) (open ?: dismiss)?.invoke() },
                     onDoubleTap = { center ->
                         state.animation?.cancel()
                         val target = if (state.zoom > 1.05f) 1f else 2.5f

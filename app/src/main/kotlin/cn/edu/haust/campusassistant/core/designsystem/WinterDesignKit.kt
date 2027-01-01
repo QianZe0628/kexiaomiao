@@ -361,6 +361,7 @@ fun WinterUnderlineTabs(
     modifier: Modifier = Modifier,
     evenlySpaced: Boolean = false,
     swipeToSelect: Boolean = false,
+    pagerPosition: (() -> Float)? = null,
 ) {
     if (tabs.isEmpty()) return
     val iris = IrisKeepsake.palette
@@ -387,7 +388,7 @@ fun WinterUnderlineTabs(
                     if (live != null || reduced) marker.snapTo(next)
                     else marker.animateTo(next, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow))
                 }
-                val indicatorOffset = tabWidth * (draggedIndex ?: marker.value) + (tabWidth - indicatorWidth) / 2f
+                val indicatorOffset = tabWidth * (draggedIndex ?: pagerPosition?.invoke() ?: marker.value) + (tabWidth - indicatorWidth) / 2f
                 Row(
                     modifier = Modifier.fillMaxSize().draggable(
                         state = dragState,

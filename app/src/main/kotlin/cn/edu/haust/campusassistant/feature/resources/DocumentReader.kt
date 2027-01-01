@@ -50,6 +50,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import cn.edu.haust.campusassistant.core.designsystem.MotionImage
+import cn.edu.haust.campusassistant.core.designsystem.MotionImageViewer
+import cn.edu.haust.campusassistant.core.designsystem.fitMotionImage
+import cn.edu.haust.campusassistant.core.designsystem.motionBoundsOnScreen
 import androidx.compose.ui.geometry.Rect
 import cn.edu.haust.campusassistant.core.designsystem.MotionDialog
 import cn.edu.haust.campusassistant.core.designsystem.MotionZoomableImage
@@ -124,6 +130,8 @@ internal fun NativeDocumentPreviewDialog(
             else -> emptyList()
         }
     }
+    var fullImage by remember(resource.id) { mutableStateOf<MotionImage?>(null) }
+    val imageCoordinates = remember(resource.id) { arrayOfNulls<LayoutCoordinates>(1) }
     val isImageGallery = galleryImages.isNotEmpty()
     val isPdf = !isImageGallery && resource.fileType.equals("pdf", ignoreCase = true)
     val isDocx = !isImageGallery && resource.fileType.equals("docx", ignoreCase = true)
@@ -260,8 +268,17 @@ internal fun NativeDocumentPreviewDialog(
                             frame != null -> key(frame!!.page) {
                                 val image = checkNotNull(frame)
                                 val label = "${resource.title} 第 ${image.page + 1} 页"
-                                if (isImageGallery) MotionZoomableImage(image.bitmap, label)
-                                else ZoomablePage(image.bitmap, label)
+                                if (isImageGallery) {
+                                    MotionZoomableImage(
+                                        image.bitmap,
+                                        label,
+                                        modifier = Modifier.onGloballyPositioned { imageCoordinates[0] = it },
+                                        onOpen = {
+                                            val bounds = imageCoordinates[0]?.motionBoundsOnScreen()
+                                            fullImage = MotionImage(image.bitmap, bounds?.let { fitMotionImage(it, image.bitmap) })
+                                        },
+                                    )
+                                } else ZoomablePage(image.bitmap, label)
                             }
                             fetching -> IrisLoadingState(if (isImageGallery) "正在加载图片…" else "正在打开 $title…")
                             else -> IrisEmptyState("$title 资料", "请用系统应用打开或下载原文件。", icon = Icons.Outlined.Description)
@@ -370,6 +387,9 @@ internal fun NativeDocumentPreviewDialog(
                 }
             }
         }
+    }
+    fullImage?.let { image ->
+        MotionImageViewer(image, resource.title, onDismiss = { fullImage = null })
     }
 }
 
