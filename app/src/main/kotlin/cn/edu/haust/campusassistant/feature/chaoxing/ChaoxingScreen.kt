@@ -87,6 +87,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -196,6 +198,7 @@ fun ChaoxingScreen(
         }
     }
 
+    var browserSource by remember { mutableStateOf<Rect?>(null) }
     var inAppBrowser by remember(state.loggingOut, state.showLogin, state.settings.examSafeMode, state.dashboard != null) {
         mutableStateOf<Triple<String, String, String>?>(null)
     }
@@ -220,6 +223,7 @@ fun ChaoxingScreen(
         )
     }
 
+    CompositionLocalProvider(LocalTaskBrowserSource provides { browserSource = it }) {
     ChaoxingContent(
         state = state,
         timetableCourseNames = timetableCourseNames,
@@ -270,16 +274,18 @@ fun ChaoxingScreen(
         onRemoveDownloadHistory = viewModel::removeDownloadHistory,
         onOpenDownload = openDownload,
     )
+    }
 
     inAppBrowser?.let { (url, title, courseHint) ->
         ChaoxingBrowserDialog(
             url = url,
             title = title,
             courseName = courseHint,
+            source = browserSource,
             onDownloadSaved = viewModel::recordDownload,
             onOpenDownload = openDownload,
             onOpenExternal = { externalUrl -> context.openChaoxingLink(externalUrl) },
-            onDismiss = { inAppBrowser = null },
+            onDismiss = { inAppBrowser = null; browserSource = null },
         )
     }
 }
@@ -514,9 +520,14 @@ fun ChaoxingContent(
         else -> "${lastSync}同步"
     }
 
-    val listState = key(section, todoFilter.takeIf { section == ChaoxingSection.TODO }) {
-        rememberLazyListState()
+    val sectionLists = ChaoxingSection.entries.associateWith { page ->
+        key(page) { rememberLazyListState() }
     }
+    val todoLists = ChaoxingTodoFilter.entries.associateWith { filter ->
+        key(filter) { rememberLazyListState() }
+    }
+    val listState = if (section == ChaoxingSection.TODO) todoLists.getValue(todoFilter)
+        else sectionLists.getValue(section)
     val headerCollapse = rememberLazyListCollapseProgress(listState)
     var prevRefreshing by remember { mutableStateOf(isRefreshing) }
     var catOutcome by remember { mutableStateOf(CatRefreshOutcome.IDLE) }
@@ -601,6 +612,7 @@ fun ChaoxingContent(
                         selectedIndex = section.ordinal,
                         onSelect = { section = ChaoxingSection.entries[it] },
                         evenlySpaced = true,
+                        swipeToSelect = true,
                     ) else LiquidSegmentedControl(
                         items = labels,
                         selectedIndex = section.ordinal,

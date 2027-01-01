@@ -50,6 +50,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import cn.edu.haust.campusassistant.core.designsystem.MotionDialog
+import cn.edu.haust.campusassistant.core.designsystem.MotionZoomableImage
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -108,6 +111,7 @@ internal fun NativeDocumentPreviewDialog(
     onReport: suspend (reason: String, detail: String) -> Boolean,
     onDismiss: () -> Unit,
     loadPdf: suspend (File, StateFlow<Int>, Int, (ReaderFrame) -> Unit) -> Unit = ::readPdf,
+    source: Rect? = null,
 ) {
     val iris = IrisKeepsake.palette
     val context = LocalContext.current
@@ -146,18 +150,18 @@ internal fun NativeDocumentPreviewDialog(
 
     var sending by remember(resource.id) { mutableStateOf(false) }
     val showPanel = info || report
-    fun closeLayer() {
-        when {
-            sending -> Unit
-            report -> report = false
-            info -> info = false
-            else -> onDismiss()
-        }
-    }
-    Dialog(
-        onDismissRequest = ::closeLayer,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
+    MotionDialog(
+        source = source,
+        onDismiss = onDismiss,
+        canClose = { !sending && !report && !info },
+        onBackLayer = {
+            when {
+                sending -> Unit
+                report -> report = false
+                info -> info = false
+            }
+        },
+    ) { close, _ ->
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             BoxWithConstraints(
                 Modifier.fillMaxSize().background(iris.ground).systemBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp),
@@ -227,7 +231,7 @@ internal fun NativeDocumentPreviewDialog(
                             IrisIconAction({ report = true }) {
                                 Icon(Icons.Outlined.Flag, "举报异常资料", tint = iris.grey, modifier = Modifier.size(19.dp))
                             }
-                            IrisIconAction(onDismiss) {
+                            IrisIconAction(close) {
                                 Icon(Icons.Outlined.Close, "关闭预览", tint = iris.ink, modifier = Modifier.size(21.dp))
                             }
                         }
@@ -253,7 +257,12 @@ internal fun NativeDocumentPreviewDialog(
                                 pageCount = count
                                 if (requested >= count) requests.value = (count - 1).coerceAtLeast(0)
                             }
-                            frame != null -> key(frame!!.page) { ZoomablePage(frame!!.bitmap, "${resource.title} 第 ${frame!!.page + 1} 页") }
+                            frame != null -> key(frame!!.page) {
+                                val image = checkNotNull(frame)
+                                val label = "${resource.title} 第 ${image.page + 1} 页"
+                                if (isImageGallery) MotionZoomableImage(image.bitmap, label)
+                                else ZoomablePage(image.bitmap, label)
+                            }
                             fetching -> IrisLoadingState(if (isImageGallery) "正在加载图片…" else "正在打开 $title…")
                             else -> IrisEmptyState("$title 资料", "请用系统应用打开或下载原文件。", icon = Icons.Outlined.Description)
                         }
@@ -350,7 +359,7 @@ internal fun NativeDocumentPreviewDialog(
             }
             if (showPanel) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.46f)).pointerInput(Unit) {
-                    detectTapGestures { closeLayer() }
+                    detectTapGestures { if (!sending) { if (report) report = false else if (info) info = false else close() } }
                 })
                 Box(
                     Modifier.systemBarsPadding().imePadding().widthIn(max = 452.dp).padding(18.dp)

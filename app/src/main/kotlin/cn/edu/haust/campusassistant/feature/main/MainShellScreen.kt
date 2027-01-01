@@ -102,6 +102,7 @@ import cn.edu.haust.campusassistant.core.designsystem.SideRailPosition
 import cn.edu.haust.campusassistant.core.designsystem.computeMiuixSlideFrame
 import cn.edu.haust.campusassistant.core.designsystem.rememberAdaptiveLayoutSpec
 import cn.edu.haust.campusassistant.core.designsystem.rememberNativeHaptics
+import cn.edu.haust.campusassistant.core.designsystem.LocalMotionPageVisible
 import cn.edu.haust.campusassistant.core.designsystem.LocalTabSwitchPageIndex
 import cn.edu.haust.campusassistant.core.designsystem.LocalTabSwitchWave
 import cn.edu.haust.campusassistant.core.designsystem.SleepDownMotionSpecs
@@ -566,6 +567,7 @@ fun MainShellScreen(
                     ) {
                         CompositionLocalProvider(
                             LocalTabSwitchPageIndex provides page,
+                            LocalMotionPageVisible provides (pager.currentPage == page || pager.targetPage == page),
                             LocalNavChromeCollapse provides tabChromeStates[tabs[page]].takeIf { tabs[page] != AppTab.HOME },
                         ) {
                         when (tabs[page]) {

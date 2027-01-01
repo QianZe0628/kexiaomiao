@@ -97,6 +97,9 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import cn.edu.haust.campusassistant.core.designsystem.rememberFavoriteToggleWithUndo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -116,6 +119,12 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import cn.edu.haust.campusassistant.core.designsystem.MotionImage
+import cn.edu.haust.campusassistant.core.designsystem.WinterSearchBar
+import cn.edu.haust.campusassistant.core.designsystem.MotionImageViewer
+import cn.edu.haust.campusassistant.core.designsystem.motionBoundsOnScreen
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -652,6 +661,8 @@ private fun ChargersPage(
     val chargingPorts = if (wholeSchool && snap.totalPorts > 0) snap.chargingPorts else campusRows.sumOf { it.chargingPorts }
     val freeStationCount = remember(campusRows) { campusRows.count { it.freePorts > 0 } }
     val favKeys = state.favorites
+    val favoriteSnackbar = remember { SnackbarHostState() }
+    val toggleFavorite = rememberFavoriteToggleWithUndo(favKeys, onToggleFavorite, favoriteSnackbar, "已取消收藏站点")
     val favFreeRows = remember(campusRows, favKeys) {
         campusRows.filter { it.key in favKeys && it.freePorts > 0 }
     }
@@ -795,7 +806,7 @@ private fun ChargersPage(
                             predictiveBackEnabled = false,
                             onToggleFavorite = {
                                 haptics.perform(HapticKind.CONFIRM)
-                                onToggleFavorite(site.key)
+                                toggleFavorite(site.key)
                             },
                             onToggleWatch = {
                                 haptics.perform(HapticKind.CONFIRM)
@@ -1270,7 +1281,7 @@ private fun ChargersPage(
                         },
                         onToggleFavorite = {
                             haptics.perform(HapticKind.CONFIRM)
-                            onToggleFavorite(row.key)
+                            toggleFavorite(row.key)
                         },
                         onToggleWatch = {
                             haptics.perform(HapticKind.CONFIRM)
@@ -1297,6 +1308,9 @@ private fun ChargersPage(
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
+        SnackbarHost(favoriteSnackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottomPadding))
+    }
     val activeGuide = state.guideModal ?: localGuide
     activeGuide?.let { guide ->
         val dismiss = {
@@ -1552,51 +1566,7 @@ private fun ChargerFilterChip(
 
 @Composable
 private fun ChargerSearch(query: String, onQueryChange: (String) -> Unit, placeholder: String) {
-    val iris = IrisKeepsake.palette
-    val focus = LocalFocusManager.current
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = iris.chip,
-        border = BorderStroke(0.75.dp, iris.hairline),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(start = 13.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(Icons.Outlined.Search, null, modifier = Modifier.size(17.dp), tint = iris.grey)
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                modifier = Modifier.weight(1f).semantics { contentDescription = "搜索充电楼栋" },
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = iris.ink, fontSize = 13.5.sp),
-                singleLine = true,
-                cursorBrush = SolidColor(iris.iris),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-                decorationBox = { input ->
-                    Box {
-                        if (query.isEmpty()) {
-                            Text(
-                                placeholder,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                                color = iris.grey,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        input()
-                    }
-                },
-            )
-            if (query.isNotEmpty()) {
-                LiquidCircleButton(onClick = { onQueryChange("") }, size = 30.dp, contentDescription = "清空搜索") {
-                    Icon(Icons.Outlined.Close, null, modifier = Modifier.align(Alignment.Center).size(15.dp), tint = iris.ink)
-                }
-            }
-        }
-    }
+    WinterSearchBar(query, onQueryChange, placeholder, accessibilityLabel = "搜索充电楼栋")
 }
 
 @Composable
@@ -1988,6 +1958,7 @@ internal fun DevicePortCard(
     siteKey: String,
     device: ChargerStationItem,
     activeLive: ChargeLiveIslandController.LiveTarget? = null,
+    modifier: Modifier = Modifier,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onToggleSocketLive: (ChargerConnector) -> Unit = {},
@@ -2005,7 +1976,7 @@ internal fun DevicePortCard(
     val longest = remember(connectors) { ChargerCore.deviceLongestCharging(connectors) }
     val zoneDetail = ChargerCore.zoneDetailLabel(device.zone)
 
-    IrisCard(shape = CouiShape(18.dp, 2.5f), modifier = Modifier.fillMaxWidth()) {
+    IrisCard(shape = CouiShape(18.dp, 2.5f), modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2280,6 +2251,7 @@ private fun ChargerAnnouncementCarousel(
 ) {
     val iris = IrisKeepsake.palette
     var detailItem by remember { mutableStateOf<ChargerAnnouncement?>(null) }
+    var announcementImage by remember { mutableStateOf<MotionImage?>(null) }
     val items = remember(announcements) {
         if (announcements.isNotEmpty()) announcements
         else listOf(ChargerAnnouncement(label = "公告", title = "空闲状态由各运营商同步，实际使用以现场为准。"))
@@ -2310,6 +2282,7 @@ private fun ChargerAnnouncementCarousel(
                 item.label.isNotBlank() -> item.label
                 else -> "公告"
             }
+            val imageCoordinates = remember(item.imageUrl) { arrayOfNulls<LayoutCoordinates>(1) }
             var coverBitmap by remember(item.imageUrl) {
                 mutableStateOf(
                     item.imageUrl.trim().takeIf { it.startsWith("https://", ignoreCase = true) }?.let {
@@ -2329,7 +2302,11 @@ private fun ChargerAnnouncementCarousel(
                     .clickable {
                         if (announcements.isNotEmpty()) onItemClick?.invoke(item, index)
                         if (item.linkUrl.isNotBlank() && announcements.isNotEmpty()) onOpenLink(item.linkUrl)
-                        else if (announcements.isNotEmpty()) detailItem = item
+                        else if (announcements.isNotEmpty()) {
+                            val image = coverBitmap
+                            if (image != null) announcementImage = MotionImage(image, imageCoordinates[0]?.motionBoundsOnScreen())
+                            else detailItem = item
+                        }
                     },
                 shape = CouiShape(18.dp, 2.5f),
                 color = iris.card,
@@ -2341,7 +2318,7 @@ private fun ChargerAnnouncementCarousel(
                             bitmap = checkNotNull(coverBitmap),
                             contentDescription = item.title,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().onGloballyPositioned { imageCoordinates[0] = it },
                         )
                         Box(
                             modifier = Modifier
@@ -2436,6 +2413,7 @@ private fun ChargerAnnouncementCarousel(
         }
     }
 
+    announcementImage?.let { MotionImageViewer(it, "充电公告图片", onDismiss = { announcementImage = null }) }
     detailItem?.let { current ->
         Dialog(onDismissRequest = { detailItem = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(

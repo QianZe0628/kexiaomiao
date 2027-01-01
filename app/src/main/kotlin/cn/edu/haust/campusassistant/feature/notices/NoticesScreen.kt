@@ -35,8 +35,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -95,14 +93,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import cn.edu.haust.campusassistant.core.designsystem.MotionBottomPanel
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import cn.edu.haust.campusassistant.core.designsystem.MotionImage
+import cn.edu.haust.campusassistant.core.designsystem.MotionImageViewer
+import cn.edu.haust.campusassistant.core.designsystem.fitMotionImage
+import cn.edu.haust.campusassistant.core.designsystem.motionBoundsOnScreen
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -230,6 +233,8 @@ fun NoticesEmbeddedContent(
     viewModel: NoticesViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var readerSource by remember { mutableStateOf<Rect?>(null) }
+    val listState = rememberLazyListState()
     val iris = IrisKeepsake.palette
     val colors = rememberWinterColors()
     val context = LocalContext.current
@@ -333,6 +338,7 @@ fun NoticesEmbeddedContent(
     }
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize().hapticOverscroll().imeNestedScroll(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(
@@ -547,12 +553,15 @@ fun NoticesEmbeddedContent(
                 item(key = "emb_panel:$groupLabel") {
                     WinterPanel {
                         notices.forEachIndexed { idx, notice ->
+                            val anchor = remember(notice.key) { arrayOfNulls<LayoutCoordinates>(1) }
                             val unread = notice.key !in readKeys
                             if (idx > 0) IosDivider(startIndent = 16.dp, endIndent = 0.dp)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .onGloballyPositioned { anchor[0] = it }
                                     .clickable(role = Role.Button) {
+                                        readerSource = anchor[0]?.motionBoundsOnScreen()
                                         markRead(listOf(notice.key))
                                         viewModel.openNotice(notice)
                                     }
@@ -708,7 +717,7 @@ fun NoticesEmbeddedContent(
         DigestSettingsSheet(state, viewModel::setDigestEnabled, viewModel::previewDigest) { showDigest = false }
     }
     state.detail?.let { detail ->
-        NoticeReaderSheet(detail, onDismiss = viewModel::closeNotice, onRetry = { viewModel.openNotice(detail.item) })
+        NoticeReaderSheet(detail, onDismiss = viewModel::closeNotice, onRetry = { viewModel.openNotice(detail.item) }, source = readerSource)
     }
 }
 
@@ -721,6 +730,7 @@ fun NoticesScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val iris = IrisKeepsake.palette
+    var readerSource by remember { mutableStateOf<Rect?>(null) }
     val context = LocalContext.current
     val preferences = remember(context) {
         context.applicationContext.getSharedPreferences("haust_notice_display", Context.MODE_PRIVATE)
@@ -1058,8 +1068,9 @@ fun NoticesScreen(
                         )
                     }
                     items(notices, key = NoticeListItem::key) { notice ->
+                        val anchor = remember(notice.key) { arrayOfNulls<LayoutCoordinates>(1) }
                         Box(
-                            Modifier.animateItem(
+                            Modifier.onGloballyPositioned { anchor[0] = it }.animateItem(
                                 fadeInSpec = tween(260),
                                 placementSpec = MiuixNavSpecs.listPlacementSpring,
                                 fadeOutSpec = tween(220),
@@ -1072,6 +1083,7 @@ fun NoticesScreen(
                                 matchedKeywords = keywordMatchMap[notice.key].orEmpty(),
                                 selectedCampus = selectedCampus,
                             ) {
+                                readerSource = anchor[0]?.motionBoundsOnScreen()
                                 markRead(listOf(notice.key))
                                 viewModel.openNotice(notice)
                             }
@@ -1154,7 +1166,7 @@ fun NoticesScreen(
         DigestSettingsSheet(state, viewModel::setDigestEnabled, viewModel::previewDigest) { showDigest = false }
     }
     state.detail?.let { detail ->
-        NoticeReaderSheet(detail, onDismiss = viewModel::closeNotice, onRetry = { viewModel.openNotice(detail.item) })
+        NoticeReaderSheet(detail, onDismiss = viewModel::closeNotice, onRetry = { viewModel.openNotice(detail.item) }, source = readerSource)
     }
 }
 
@@ -1359,7 +1371,12 @@ private fun DigestSettingsSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NoticeReaderSheet(detail: NoticeDetailState, onDismiss: () -> Unit, onRetry: () -> Unit) {
+private fun NoticeReaderSheet(
+    detail: NoticeDetailState,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+    source: Rect? = null,
+) {
     val context = LocalContext.current
     val iris = IrisKeepsake.palette
     val result = detail.result
@@ -1369,18 +1386,12 @@ private fun NoticeReaderSheet(detail: NoticeDetailState, onDismiss: () -> Unit, 
         else -> null
     }
     val originalUrl = body?.originalUrl.orEmpty().ifBlank { detail.item.url.ifBlank { detail.item.fallbackUrl } }
-    var lightboxUrl by remember { mutableStateOf<String?>(null) }
+    var lightbox by remember { mutableStateOf<Pair<String, MotionImage>?>(null) }
     var inAppWebUrl by remember { mutableStateOf<String?>(null) }
     var downloadingUrl by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = sheetShape,
-        containerColor = iris.ground,
-        contentColor = iris.ink,
-    ) {
-        AmbientGlassBackground(Modifier.fillMaxHeight(0.82f)) {
+    MotionBottomPanel(source, onDismiss, covered = lightbox != null || inAppWebUrl != null) { close ->
+        AmbientGlassBackground(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
@@ -1394,7 +1405,7 @@ private fun NoticeReaderSheet(detail: NoticeDetailState, onDismiss: () -> Unit, 
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = iris.slate,
                     )
-                    LiquidCircleButton(onClick = onDismiss, contentDescription = "关闭通知正文") {
+                    LiquidCircleButton(onClick = close, contentDescription = "关闭通知正文") {
                         Icon(Icons.Rounded.Close, null, Modifier.align(Alignment.Center).size(19.dp), tint = iris.ink)
                     }
                 }
@@ -1428,7 +1439,7 @@ private fun NoticeReaderSheet(detail: NoticeDetailState, onDismiss: () -> Unit, 
                             NoticeInlineImageCard(
                                 url = url,
                                 refererUrl = originalUrl,
-                                onZoom = { lightboxUrl = url },
+                                onZoom = { lightbox = url to it },
                                 onOpenInApp = { inAppWebUrl = NoticeParser.toWebVpnUrl(url) },
                                 onOpenExternal = { context.openNoticeUrl(url) },
                             )
@@ -1507,12 +1518,11 @@ private fun NoticeReaderSheet(detail: NoticeDetailState, onDismiss: () -> Unit, 
             }
         }
     }
-    lightboxUrl?.let { activeUrl ->
-        NoticeImageLightboxDialog(
-            url = activeUrl,
-            refererUrl = originalUrl,
-            onOpenExternal = { context.openNoticeUrl(activeUrl) },
-            onDismiss = { lightboxUrl = null },
+    lightbox?.let { (url, image) ->
+        MotionImageViewer(
+            image, "通知原图预览",
+            onDismiss = { lightbox = null },
+            onOpenExternal = { context.openNoticeUrl(url) },
         )
     }
     inAppWebUrl?.let { targetUrl ->
@@ -1529,11 +1539,12 @@ private fun NoticeReaderSheet(detail: NoticeDetailState, onDismiss: () -> Unit, 
 private fun NoticeInlineImageCard(
     url: String,
     refererUrl: String,
-    onZoom: () -> Unit,
+    onZoom: (MotionImage) -> Unit,
     onOpenInApp: () -> Unit,
     onOpenExternal: () -> Unit,
 ) {
     val iris = IrisKeepsake.palette
+    val imageCoordinates = remember(url) { arrayOfNulls<LayoutCoordinates>(1) }
     var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
     var loading by remember(url) { mutableStateOf(true) }
     LaunchedEffect(url, refererUrl) {
@@ -1548,7 +1559,11 @@ private fun NoticeInlineImageCard(
             .clip(shape)
             .background(iris.card)
             .border(0.75.dp, iris.outline, shape)
-            .clickable(enabled = bitmap != null, onClick = onZoom)
+            .clickable(enabled = bitmap != null) {
+                bitmap?.let { image ->
+                    onZoom(MotionImage(image, imageCoordinates[0]?.motionBoundsOnScreen()?.let { fitMotionImage(it, image) }))
+                }
+            }
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1562,7 +1577,8 @@ private fun NoticeInlineImageCard(
                 Image(
                     bitmap = bitmap!!,
                     contentDescription = "通知图片，点击全屏缩放查看",
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).clip(CouiShape(12.dp, 2.5f)),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)
+                        .onGloballyPositioned { imageCoordinates[0] = it }.clip(CouiShape(12.dp, 2.5f)),
                     contentScale = ContentScale.Fit,
                 )
                 Text("点击图片可全屏双指缩放 / 双击放大", style = MaterialTheme.typography.labelSmall, color = iris.grey)
@@ -1586,106 +1602,6 @@ private fun NoticeInlineImageCard(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun NoticeImageLightboxDialog(
-    url: String,
-    refererUrl: String,
-    onOpenExternal: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
-    var loading by remember(url) { mutableStateOf(true) }
-    var scale by remember(url) { mutableFloatStateOf(1f) }
-    var offset by remember(url) { mutableStateOf(Offset.Zero) }
-
-    LaunchedEffect(url, refererUrl) {
-        loading = true
-        bitmap = loadRemoteImageBitmap(url, refererUrl)
-        loading = false
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.96f)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(url) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                if (scale > 1.1f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    scale = 2.5f
-                                }
-                            },
-                            onTap = { if (scale <= 1.05f) onDismiss() },
-                        )
-                    }
-                    .pointerInput(url) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scale * zoom).coerceIn(1f, 4.5f)
-                            scale = nextScale
-                            offset = if (nextScale <= 1.02f) Offset.Zero else offset + pan
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    loading -> CircularProgressIndicator(color = Color.White)
-                    bitmap != null -> Image(
-                        bitmap = bitmap!!,
-                        contentDescription = "通知原图预览",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                translationX = offset.x
-                                translationY = offset.y
-                            },
-                    )
-                    else -> Text("图片加载失败，可点击右上角在浏览器查看", color = Color.White.copy(alpha = 0.85f))
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 42.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LiquidButton(
-                    text = "浏览器打开",
-                    onClick = onOpenExternal,
-                    primary = false,
-                    trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
-                    height = 38.dp,
-                )
-                LiquidCircleButton(onClick = onDismiss, size = 40.dp, contentDescription = "关闭图片预览") {
-                    Icon(Icons.Rounded.Close, null, Modifier.align(Alignment.Center).size(20.dp), tint = Color.White)
-                }
-            }
-            Text(
-                text = "双指捏合缩放 · 双击放大/还原",
-                color = Color.White.copy(alpha = 0.72f),
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
-            )
         }
     }
 }
