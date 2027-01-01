@@ -1,5 +1,6 @@
 package cn.edu.haust.campusassistant.ui
 
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
@@ -13,13 +14,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import cn.edu.haust.campusassistant.core.designsystem.AppTab
 import cn.edu.haust.campusassistant.core.designsystem.IrisKeepsake
@@ -210,6 +215,69 @@ class ChargersVisualParityTest {
         composeRule.onNodeWithContentDescription("返回").performClick()
         composeRule.onNodeWithText("乾园8号楼").assertIsDisplayed()
         composeRule.onNodeWithText("充电详情").assertDoesNotExist()
+    }
+
+    @Test
+    fun middlePortRestoresFilteredListDuringBackPreviewAndAfterReturn() {
+        val base = sampleState(withDetail = true)
+        val detail = checkNotNull(base.siteDetail)
+        val template = detail.devices.single()
+        val devices = (1..30).map { id ->
+            template.copy(
+                stationId = "device-$id",
+                zone = if (id % 2 == 0) "south" else "north",
+                connectors = listOf(ChargerConnector("$id", "AVAILABLE")),
+            )
+        }
+        val site = base.copy(siteDetail = detail.copy(devices = devices))
+        lateinit var dispatcher: OnBackPressedDispatcher
+        composeRule.setContent {
+            dispatcher = checkNotNull(LocalOnBackPressedDispatcherOwner.current).onBackPressedDispatcher
+            KeXiaoMiaoTheme(darkTheme = false) { ChargersContent(state = site) }
+        }
+        composeRule.onNodeWithText("南区").performScrollTo().performClick()
+        composeRule.onNode(hasScrollToKeyAction()).performScrollToKey("zzsx|device-12")
+            .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 93f) }
+        fun port() = composeRule.onNodeWithContentDescription("16 号口，空闲")
+        val originalTop = port().assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        port().performClick()
+        fun detailButton() = composeRule.onNodeWithContentDescription("刷新插口详情")
+        detailButton().assertIsDisplayed()
+        port().assertDoesNotExist()
+
+        fun preview() {
+            composeRule.mainClock.autoAdvance = false
+            composeRule.runOnUiThread {
+                dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 100f, 0f, BackEventCompat.EDGE_LEFT))
+                dispatcher.dispatchOnBackProgressed(BackEventCompat(120f, 100f, .55f, BackEventCompat.EDGE_LEFT))
+            }
+            repeat(8) {
+                composeRule.mainClock.advanceTimeByFrame()
+                composeRule.waitForIdle()
+            }
+            detailButton().assertExists()
+            port().assertExists()
+            composeRule.onNodeWithText("device-15").assertDoesNotExist()
+        }
+        fun checkRestored() {
+            detailButton().assertDoesNotExist()
+            assertEquals(originalTop, port().assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
+            composeRule.onNodeWithText("device-15").assertDoesNotExist()
+        }
+
+        preview()
+        composeRule.runOnUiThread { dispatcher.dispatchOnBackCancelled() }
+        composeRule.mainClock.autoAdvance = true
+        detailButton().assertIsDisplayed()
+        port().assertDoesNotExist()
+        preview()
+        composeRule.runOnUiThread { dispatcher.onBackPressed() }
+        composeRule.mainClock.autoAdvance = true
+        checkRestored()
+        port().performClick()
+        detailButton().assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("返回").performClick()
+        checkRestored()
     }
 
     @Test
